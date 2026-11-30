@@ -1,5 +1,5 @@
 """The preflight of a Loop with the executor `fargate`: the agent image, the contract version of the
-Supervisor and the connections of the judges (sc-488).
+Supervisor and the connections of the evaluators (sc-488).
 
 The tests use the v1 routes, the real Loop steps, the fake Kitaru and the memory store. ECR and ECS
 are clients with the botocore Stubber.
@@ -24,10 +24,14 @@ IMAGE = {"registryId": "123456789012", "repositoryName": "agents", "imageIds": [
 DEFINITION_ARN = "arn:aws:ecs:us-east-1:123456789012:task-definition/evalve-loop-task-" + "d" * 32 + ":1"
 TASK_ARN = "arn:aws:ecs:us-east-1:123456789012:task/evalve/loop-task"
 # An evaluator that calls a model, so it needs a key.
-JUDGE = {"provider": "openai", "connection_schema": {"type": "object", "properties": {"OPENAI_API_KEY": {}}}}
+NEEDS_KEY = {"provider": "openai", "connection_schema": {"type": "object", "properties": {"OPENAI_API_KEY": {}}}}
 NEEDS_CONNECTION = ("The evaluator `policy` needs a connection for the provider `openai`. "
                     "Add a default connection for it, or give a `connection_id`.")
 CONNECTIONS = "/api/v1/connections"
+# As in Kitaru, the ID of a connection is a UUID.
+CONNECTION_ID = "5d6c1f1e-2b7a-4c8e-9f3d-0a1b2c3d4e51"
+OTHER_CONNECTION_ID = "5d6c1f1e-2b7a-4c8e-9f3d-0a1b2c3d4e52"
+MISSING_CONNECTION_ID = "5d6c1f1e-2b7a-4c8e-9f3d-0a1b2c3d4e40"
 
 
 def connection(connection_id: str, provider: str, *, default: bool) -> dict:
@@ -77,9 +81,9 @@ class FargatePreflightTest(StepsTest):
         self.ecs.assert_no_pending_responses()
 
     def test_a_setup_that_passes_each_check_starts_a_loop(self):
-        self.kitaru.evaluators[EVALUATOR_ID] |= JUDGE
-        self.kitaru.connections["connection-1"] = connection("connection-1", "openai", default=False)
-        self.starts(evaluators=[{"ref": "policy@1", "connection_id": "connection-1"}])
+        self.kitaru.evaluators[EVALUATOR_ID] |= NEEDS_KEY
+        self.kitaru.connections[CONNECTION_ID] = connection(CONNECTION_ID, "openai", default=False)
+        self.starts(evaluators=[{"ref": "policy@1", "connection_id": CONNECTION_ID}])
         self.assertEqual(self.aws_calls, ["ecr", "ecs"])
 
     def test_an_evaluator_with_no_connection_schema_needs_no_connection(self):
@@ -87,8 +91,8 @@ class FargatePreflightTest(StepsTest):
         self.assertEqual(self.kitaru.requests_to("GET", CONNECTIONS + ".*"), [])
 
     def test_an_evaluator_with_a_default_connection_for_its_provider_passes(self):
-        self.kitaru.evaluators[EVALUATOR_ID] |= JUDGE
-        self.kitaru.connections["connection-1"] = connection("connection-1", "openai", default=True)
+        self.kitaru.evaluators[EVALUATOR_ID] |= NEEDS_KEY
+        self.kitaru.connections[CONNECTION_ID] = connection(CONNECTION_ID, "openai", default=True)
         self.starts()
 
     def test_an_agent_image_that_is_not_in_the_repository_is_refused(self):
@@ -96,7 +100,7 @@ class FargatePreflightTest(StepsTest):
         self.refused(f"The agent image `{DIGEST}` of the agent version `{AGENT_ID}@2` is not in the repository. "
                      "Build the agent image again.", asks_ecr=True)
 
-    def test_an_other_aws_error_answers_503_and_makes_no_loop(self):
+    def test_another_aws_error_answers_503_and_makes_no_loop(self):
         for code in ("RepositoryNotFoundException", "AccessDeniedException", "ServerException"):
             with self.subTest(code=code):
                 self.ecr.add_client_error("describe_images", code)
@@ -124,27 +128,35 @@ class FargatePreflightTest(StepsTest):
     def test_an_agent_image_with_no_contract_version_or_one_that_is_not_an_integer_is_refused(self):
         detail = (f"The agent image of the agent version `{AGENT_ID}@2` has no contract version of the Supervisor. "
                   "Build the agent image again.")
-        for value in (None, "", "1.0", "one"):
-            with self.subTest(value=value):
+        for value in (None, "", "1.0", "one", "1" * 5000):
+            with self.subTest(value=None if value is None else value[:12]):
                 self.env["EVALVE_SUPERVISOR_CONTRACT_VERSION"] = value
                 if value is None:
                     del self.env["EVALVE_SUPERVISOR_CONTRACT_VERSION"]
                 self.refused(detail)
 
     def test_an_evaluator_that_needs_a_key_and_has_no_default_connection_is_refused(self):
-        self.kitaru.evaluators[EVALUATOR_ID] |= JUDGE
-        self.kitaru.connections["connection-1"] = connection("connection-1", "anthropic", default=True)
-        self.kitaru.connections["connection-2"] = connection("connection-2", "openai", default=False)
+        self.kitaru.evaluators[EVALUATOR_ID] |= NEEDS_KEY
+        self.kitaru.connections[CONNECTION_ID] = connection(CONNECTION_ID, "anthropic", default=True)
+        self.kitaru.connections[OTHER_CONNECTION_ID] = connection(OTHER_CONNECTION_ID, "openai", default=False)
         self.refused(NEEDS_CONNECTION)
         filters = [json.loads(request.url.params["filter"]) for request in self.kitaru.requests_to("GET", CONNECTIONS)]
         self.assertEqual(filters, [{"and": [{"field": "provider", "op": "eq", "value": "openai"},
                                             {"field": "default", "op": "eq", "value": True}]}])
 
     def test_a_connection_id_that_does_not_exist_is_refused(self):
-        self.kitaru.evaluators[EVALUATOR_ID] |= JUDGE
-        self.kitaru.connections["connection-1"] = connection("connection-1", "openai", default=True)
-        self.refused(NEEDS_CONNECTION, evaluators=[{"ref": "policy@1", "connection_id": "connection-404"}])
-        self.assertEqual(len(self.kitaru.requests_to("GET", r"/api/v1/connections/connection-404")), 1)
+        self.kitaru.evaluators[EVALUATOR_ID] |= NEEDS_KEY
+        self.kitaru.connections[CONNECTION_ID] = connection(CONNECTION_ID, "openai", default=True)
+        self.refused(NEEDS_CONNECTION, evaluators=[{"ref": "policy@1", "connection_id": MISSING_CONNECTION_ID}])
+        self.assertEqual(len(self.kitaru.requests_to("GET", f"{CONNECTIONS}/{MISSING_CONNECTION_ID}")), 1)
+
+    def test_a_connection_id_that_is_not_a_kitaru_id_is_refused_without_asking_kitaru(self):
+        self.kitaru.evaluators[EVALUATOR_ID] |= NEEDS_KEY
+        self.kitaru.connections[CONNECTION_ID] = connection(CONNECTION_ID, "openai", default=True)
+        for connection_id in ("openai key", "../agents/agent-1"):
+            with self.subTest(connection_id=connection_id):
+                self.refused(NEEDS_CONNECTION, evaluators=[{"ref": "policy@1", "connection_id": connection_id}])
+        self.assertEqual(self.kitaru.requests_to("GET", CONNECTIONS + ".*"), [])
 
     def test_a_contract_version_below_or_above_the_supported_range_is_refused(self):
         for version in ("0", "2"):
@@ -155,11 +167,11 @@ class FargatePreflightTest(StepsTest):
 
 
 class KitaruExecutorTest(StepsTest):
-    def test_with_the_kitaru_executor_the_checks_of_a_loop_task_do_not_run_and_no_aws_call_is_made(self):
+    def test_with_the_kitaru_executor_a_loop_with_no_agent_image_and_no_connection_starts_with_no_aws_call(self):
         aws_calls = []
         self.api = self.enterContext(client(self.kitaru, store=self.store,
                                             make_aws_client=lambda *arguments: aws_calls.append(arguments)))
-        self.kitaru.evaluators[EVALUATOR_ID] |= JUDGE
+        self.kitaru.evaluators[EVALUATOR_ID] |= NEEDS_KEY
         self.assertNotIn("EVALVE_AGENT_IMAGE_DIGEST", self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"])
         self.started()
         self.assertEqual(aws_calls, [])

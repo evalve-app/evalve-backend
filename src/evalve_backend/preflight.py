@@ -14,6 +14,7 @@ version: each start of a Loop task reads the agent version again.
 from __future__ import annotations
 
 import hashlib
+import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -97,14 +98,19 @@ def _estimate(cfg: dict, version: dict, members: list[dict]) -> Decimal:
 
 
 async def _check_connection(api: KitaruApi, evaluator: dict, connection_id: str | None) -> None:
-    # The workers of a Loop task claim no task that needs the key of the worker, so a judge with no
-    # connection would wait until the deadline of the Run. Kitaru resolves the connection the same way.
+    # The workers of a Loop task claim no task that needs the key of the worker, so an evaluator with
+    # no connection would wait until the deadline of the Run. Kitaru resolves the connection the same way.
     if evaluator.get("connection_schema") is None:
         return
     provider = evaluator.get("provider")
     missing = (f"The evaluator `{evaluator['name']}` needs a connection for the provider `{provider}`. "
                "Add a default connection for it, or give a `connection_id`.")
     if connection_id is not None:
+        try:
+            # A Kitaru ID is a UUID. The check also keeps the text of the caller out of the path.
+            connection_id = str(uuid.UUID(connection_id))
+        except ValueError:
+            raise PreflightRejected(missing) from None
         await _read(api.get_connection(connection_id), missing)
     elif provider is None or await _read(api.find_default_connection(provider), missing) is None:
         raise PreflightRejected(missing)

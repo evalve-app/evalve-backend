@@ -2,6 +2,9 @@
 
 The Supervisor in a Loop task polls the backend for its Assignments, and it shows the secret of the
 Loop task. The backend holds only the SHA-256 of the secret.
+
+The agent image of an agent version names the image of the Loop task and the contract version of its
+Supervisor. The preflight and the start of a Loop task read it with `agent_image`.
 """
 
 import re
@@ -33,9 +36,11 @@ def agent_image(agent_version: dict) -> AgentImage:
     env = env if isinstance(env, dict) else {}
     digest = env.get(DIGEST_VARIABLE)
     version = env.get(CONTRACT_VERSION_VARIABLE)
+    # Each Kitaru account can write the values. A contract version of more than 9 digits is not one
+    # that a Supervisor uses, and Python refuses to read a number of more than 4300 digits.
     return AgentImage(
         digest if isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) else None,
-        int(version) if isinstance(version, str) and re.fullmatch(r"-?[0-9]+", version) else None,
+        int(version) if isinstance(version, str) and re.fullmatch(r"-?[0-9]{1,9}", version) else None,
     )
 
 
