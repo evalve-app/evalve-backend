@@ -401,6 +401,59 @@ class FargateLaunchTest(StepsTest):
         self.assertNotEqual(first["secret_hash"], second["secret_hash"])
         self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
 
+    def test_only_a_driving_status_replaces_a_stale_task_for_the_open_run(self):
+        digest = "sha256:" + "c" * 64
+        family = "evalve-loop-task-" + "c" * 32
+        definition_arn = f"arn:aws:ecs:us-east-1:123456789012:task-definition/{family}:1"
+        task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/original"
+        replacement_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/replacement"
+        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = digest
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+
+        def poll(secret):
+            return self.api.post(f"{LOOPS}/{loop_id}/task/poll", json={"contract_version": 1},
+                                 headers={"Authorization": f"EvalveLoopTask {secret}"})
+
+        with Stubber(ecs) as stub, patch.object(ecs, "register_task_definition", wraps=ecs.register_task_definition) as register, \
+                patch("evalve_backend.fargate_loop_tasks.token_urlsafe", side_effect=["old-secret", "new-secret"]):
+            stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
+            stub.add_response("register_task_definition", {"taskDefinition": {"taskDefinitionArn": definition_arn}})
+            stub.add_response("run_task", {"tasks": [{"taskArn": task_arn}]})
+            loop_id = self.started()
+            run_id = self.latest_run()
+            first_poll = poll("old-secret")
+            self.assertEqual(first_poll.status_code, 200, first_poll.text)
+            self.assertTrue(first_poll.json()["assignments"])
+
+            first = self.store._tasks[loop_id][0]
+            first["created_at"] -= timedelta(days=2)
+            self.status(loop_id)
+            self.assertEqual(len(self.store._tasks[loop_id]), 1)
+
+            first["last_poll_at"] -= timedelta(minutes=1)
+            self.status(loop_id, SESSION)
+            self.assertEqual(first["state"], "alive")
+            self.assertEqual(len(self.store._tasks[loop_id]), 1)
+
+            stub.add_client_error("stop_task", "ServerException",
+                                  expected_params={"cluster": "evalve", "task": task_arn})
+            stub.add_response("describe_task_definition", {
+                "taskDefinition": register.call_args.kwargs | {"taskDefinitionArn": definition_arn},
+            }, {"taskDefinition": family})
+            stub.add_response("run_task", {"tasks": [{"taskArn": replacement_arn}]})
+            self.status(loop_id)
+            stub.assert_no_pending_responses()
+
+        self.assertEqual(first["state"], "stopped")
+        self.assertEqual(poll("old-secret").status_code, 401)
+        self.assertEqual(poll("new-secret").json(), first_poll.json())
+        replacement = self.store.latest_loop_task(loop_id)
+        self.assertEqual((replacement["attempt"], replacement["task_arn"]), (2, replacement_arn))
+        self.assertEqual((replacement["experiment_number"], replacement["run_number"]), (0, 1))
+        self.assertEqual(list(self.kitaru.runs), [run_id])
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
 
 class RestartSafetyTest(StepsTest):
     def test_a_lost_submit_reply_is_retried_with_the_same_key(self):

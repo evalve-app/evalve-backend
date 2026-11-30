@@ -1,6 +1,7 @@
 """The Fargate Loop task lifecycle used by driving calls."""
 
 from asyncio import to_thread
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import logging
@@ -33,19 +34,29 @@ class FargateLoopTaskLifecycle:
         self._repository = settings.agent_image_repository
         self._make_client = make_client
 
-    async def ensure_alive(self, loop: dict, agent_version: dict, *, before_submit: bool) -> None:
+    async def ensure_alive(self, loop: dict, agent_version: dict | Callable[[], Awaitable[dict]], *,
+                           before_submit: bool, open_run: tuple[int, int] | None = None) -> None:
         try:
-            await to_thread(self._ensure_alive, loop, agent_version, before_submit=before_submit)
+            attempt = await to_thread(self._store.latest_loop_task, loop["loop_id"])
+            if attempt is not None and self._can_reuse(attempt, datetime.now(timezone.utc), before_submit=before_submit):
+                return
+            if callable(agent_version):
+                agent_version = await agent_version()
+                # The Supervisor can poll while the request to Kitaru is in flight.
+                attempt = await to_thread(self._store.latest_loop_task, loop["loop_id"])
+                if attempt is not None and self._can_reuse(
+                    attempt, datetime.now(timezone.utc), before_submit=before_submit,
+                ):
+                    return
+            await to_thread(self._launch, loop, agent_version, attempt, open_run)
         except DatabaseError:
             # An ARN write may have failed after ECS accepted the launch. The next drive uses
             # the stored state and Supervisor heartbeat to decide whether it can reuse the task.
             raise StepUnavailable from None
 
-    def _ensure_alive(self, loop: dict, agent_version: dict, *, before_submit: bool) -> None:
+    def _launch(self, loop: dict, agent_version: dict, attempt: dict | None,
+                open_run: tuple[int, int] | None) -> None:
         loop_id = loop["loop_id"]
-        attempt = self._store.latest_loop_task(loop_id)
-        if attempt is not None and self._can_reuse(attempt, datetime.now(timezone.utc), before_submit=before_submit):
-            return
 
         run_spec = agent_version.get("run_spec") or {}
         env = run_spec.get("env") or {}
@@ -57,7 +68,10 @@ class FargateLoopTaskLifecycle:
             self._store.end_loop_task(loop_id, attempt["attempt"], "stopped")
 
         secret = token_urlsafe(32)
-        number = self._store.add_loop_task(loop["owner_account_id"], loop_id, hash_secret(secret))
+        experiment, run = open_run if open_run is not None else (None, None)
+        number = self._store.add_loop_task(
+            loop["owner_account_id"], loop_id, hash_secret(secret), experiment=experiment, run=run,
+        )
         if number is None:
             raise StepUnavailable
 

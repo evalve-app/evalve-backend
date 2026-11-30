@@ -60,11 +60,13 @@ def rules_state(loop: dict) -> dict:
 
 
 class LoopTaskLifecycle(Protocol):
-    async def ensure_alive(self, loop: dict, agent_version: dict, *, before_submit: bool) -> None: ...
+    async def ensure_alive(self, loop: dict, agent_version: dict | Callable[[], Awaitable[dict]], *,
+                           before_submit: bool, open_run: tuple[int, int] | None = None) -> None: ...
 
 
 class NoopLoopTaskLifecycle:
-    async def ensure_alive(self, loop: dict, agent_version: dict, *, before_submit: bool) -> None:
+    async def ensure_alive(self, loop: dict, agent_version: dict | Callable[[], Awaitable[dict]], *,
+                           before_submit: bool, open_run: tuple[int, int] | None = None) -> None:
         pass
 
 
@@ -198,7 +200,11 @@ class _Step:
         if decision["action"] == "collect":
             # An earlier drive can have failed before each job of the open Run had a worker.
             experiment = self.loop["experiments"][-1]
-            await self.register_workers(experiment["number"], experiment["runs"][-1])
+            run = experiment["runs"][-1]
+            await self.loop_task_lifecycle.ensure_alive(
+                self.loop, self.check_run_spec, before_submit=False, open_run=(experiment["number"], run["number"]),
+            )
+            await self.register_workers(experiment["number"], run)
         elif decision["action"] == "resume_start":
             await self.submit(decision["experiment"])
         elif decision["action"] in ("replay", "retry"):
