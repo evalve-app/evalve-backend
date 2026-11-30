@@ -3,15 +3,23 @@
 Preflight reads the cohort, the agent version, the evaluators and the costs from Kitaru, with the
 caller's key. It refuses a setup that cannot run, before anything is spent. What it finds is stored
 with the Loop, so later steps read it from the store and do not ask Kitaru again.
+
+With the executor `fargate`, it then refuses a setup that cannot run on a Loop task, in this order: an
+agent version with no agent image, a contract version of the Supervisor that the backend does not
+support, an evaluator that needs a key and has no connection, and an agent image that is not in the
+repository. Only the last check asks AWS. The preflight stores neither the digest nor the contract
+version: each start of a Loop task reads the agent version again.
 """
 
 from __future__ import annotations
 
 import hashlib
+import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from evalve_backend import loop_rules
+from evalve_backend import loop_rules, loop_tasks
+from evalve_backend.agent_images import AgentImageRepository
 from evalve_backend.auth import Account
 from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected
 from evalve_backend.loop_steps import PreflightRejected, PreparedStart
@@ -55,8 +63,9 @@ async def _agent_version(api: KitaruApi, cfg: dict, agent_id: str, members: list
     return version
 
 
-async def _evaluators(api: KitaruApi, cfg: dict, agent_id: str) -> list[dict]:
-    specs = []
+async def _evaluators(api: KitaruApi, cfg: dict, agent_id: str) -> tuple[list[dict], list[dict]]:
+    """The evaluator specs of the Loop, and the evaluator of Kitaru for each spec, in the same order."""
+    specs, parents = [], []
     for evaluator in cfg["evaluators"]:
         ref = evaluator["ref"]
         name, number = loop_rules.version_ref(ref)
@@ -70,9 +79,10 @@ async def _evaluators(api: KitaruApi, cfg: dict, agent_id: str) -> list[dict]:
             "evaluator": parent["name"], "version": number, "version_id": pinned["id"],
             "params": evaluator.get("params", {}), "connection_id": evaluator.get("connection_id"),
         })
+        parents.append(parent)
     if len({spec["version_id"] for spec in specs}) != len(specs):
         raise PreflightRejected("Select each evaluator version once.")
-    return specs
+    return specs, parents
 
 
 def _estimate(cfg: dict, version: dict, members: list[dict]) -> Decimal:
@@ -87,8 +97,57 @@ def _estimate(cfg: dict, version: dict, members: list[dict]) -> Decimal:
     return max(estimates)
 
 
-async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str) -> PreparedStart:
-    """Check a validated Loop config against Kitaru. Raises PreflightRejected or KitaruTransient."""
+async def _check_connection(api: KitaruApi, evaluator: dict, connection_id: str | None) -> str | None:
+    """Return the connection_id in the form that Kitaru writes a UUID, so the Runs send the ID that was
+    checked."""
+    # The workers of a Loop task claim no task that needs the key of the worker, so an evaluator with
+    # no connection would wait until the deadline of the Run. Kitaru resolves the connection the same way.
+    if evaluator.get("connection_schema") is None:
+        return connection_id
+    provider = evaluator.get("provider")
+    missing = (f"The evaluator `{evaluator['name']}` needs a connection for the provider `{provider}`. "
+               "Add a default connection for it, or give a `connection_id`.")
+    if connection_id is not None:
+        try:
+            # A Kitaru ID is a UUID. The check also keeps the text of the caller out of the path.
+            connection_id = str(uuid.UUID(connection_id))
+        except ValueError:
+            raise PreflightRejected(missing) from None
+        await _read(api.get_connection(connection_id), missing)
+    elif provider is None or await _read(api.find_default_connection(provider), missing) is None:
+        raise PreflightRejected(missing)
+    return connection_id
+
+
+async def _loop_task_checks(api: KitaruApi, agent_images: AgentImageRepository, ref: str, version: dict,
+                            specs: list[dict], parents: list[dict]) -> None:
+    """Refuse a setup that cannot run on a Loop task. The checks of Kitaru come first, so a setup that
+    they refuse makes no AWS call."""
+    image = loop_tasks.agent_image(version)
+    if image.digest is None:
+        raise PreflightRejected(
+            f"The agent version `{ref}` has no agent image. Build an agent image for it with `evalve build`.")
+    if image.contract_version is None:
+        raise PreflightRejected(f"The agent image of the agent version `{ref}` has no contract version of the "
+                                "Supervisor. Build the agent image again.")
+    if not loop_tasks.MIN_CONTRACT_VERSION <= image.contract_version <= loop_tasks.MAX_CONTRACT_VERSION:
+        raise PreflightRejected(
+            f"The agent image of the agent version `{ref}` uses contract version {image.contract_version} of the "
+            f"Supervisor. The backend supports versions {loop_tasks.MIN_CONTRACT_VERSION} to "
+            f"{loop_tasks.MAX_CONTRACT_VERSION}. Build the agent image again.")
+    for spec, evaluator in zip(specs, parents):
+        spec["connection_id"] = await _check_connection(api, evaluator, spec["connection_id"])
+    if not await agent_images.has_image(image.digest):
+        raise PreflightRejected(f"The agent image `{image.digest}` of the agent version `{ref}` is not in the "
+                                "repository. Build the agent image again.")
+
+
+async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str,
+                    agent_images: AgentImageRepository | None = None) -> PreparedStart:
+    """Check a validated Loop config against Kitaru. Raises PreflightRejected or KitaruTransient.
+
+    With the agent image repository (the executor `fargate`), the checks of a Loop task follow.
+    """
     if cfg.get("server_url") is not None and cfg["server_url"] != kitaru_url:
         raise PreflightRejected("server_url names a different Kitaru server from the one this backend uses.")
     cohort_version = await _read(api.get_cohort_version(cfg["cohort_version_id"]), "The cohort version was not found.")
@@ -106,11 +165,15 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     if capabilities.get("tool_policies") is False:
         # Live tools are refused before preflight, so every policy here needs tool policy support.
         raise PreflightRejected("The selected agent version cannot apply the configured tool policy.")
-    evaluators = await _evaluators(api, cfg, agent_id)
+    evaluators, parents = await _evaluators(api, cfg, agent_id)
     estimate = _estimate(cfg, version, members)
+    ref = f"{agent_id}@{version['version']}"
+    if agent_images is not None:
+        # The refusals name the agent version as the setup names it, so the caller knows which agent to build.
+        await _loop_task_checks(api, agent_images, cfg.get("agent_version") or ref, version, evaluators, parents)
 
     checked = {
-        "server_url": kitaru_url, "agent_id": agent_id, "agent_version": f"{agent_id}@{version['version']}",
+        "server_url": kitaru_url, "agent_id": agent_id, "agent_version": ref,
         "agent_version_id": version["id"], "run_spec_hash": run_spec_hash(version),
         "cohort_version_id": cfg["cohort_version_id"], "cohort_size": len(members),
         "members": {m["id"]: m.get("name") or m["id"] for m in members},

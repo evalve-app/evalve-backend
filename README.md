@@ -160,6 +160,17 @@ Authorization: EvalveLoopTask <secret>
 - **An AWS error gives `503`** ("AWS could not give a push credential. Try again."). The SDK does not repeat a call.
 - **No log line holds the password.** The backend logs the account ID and the expiry of each credential.
 
+### The preflight of a Loop on Fargate
+
+With the executor `fargate`, `POST /evalve/v1/loops` refuses a setup that cannot run on a Loop task. The checks come after the other checks of the preflight, in this order, and each refusal is a `422` with the text below. `<version>` is the `agent_version` of the setup as the caller wrote it, or `<agent ID>@<number>` when the setup has none.
+
+1. **The agent version has an agent image.** `evalve build` writes the digest in `run_spec.env.EVALVE_AGENT_IMAGE_DIGEST` (`sha256:<64 hex>`). "The agent version `<version>` has no agent image. Build an agent image for it with `evalve build`."
+2. **The backend supports the contract version of the Supervisor.** `evalve build` writes it in `run_spec.env.EVALVE_SUPERVISOR_CONTRACT_VERSION`, an integer as text. A value that is not an integer of at most 9 digits counts as no contract version: "The agent image of the agent version `<version>` has no contract version of the Supervisor. Build the agent image again." The backend supports the versions from `MIN_CONTRACT_VERSION` to `MAX_CONTRACT_VERSION`: "The agent image of the agent version `<version>` uses contract version N of the Supervisor. The backend supports versions A to B. Build the agent image again."
+3. **Each evaluator that needs a key has a connection.** An evaluator of Kitaru with a `connection_schema` needs one: the `connection_id` of the evaluator in the setup must be the ID of a connection, or with no `connection_id`, the provider of the evaluator must have a default connection. "The evaluator `<name>` needs a connection for the provider `<provider>`. Add a default connection for it, or give a `connection_id`." A `connection_id` that is not a UUID gets the same text, with no call to Kitaru. The Loop keeps a `connection_id` in the form that Kitaru writes a UUID (lowercase, with hyphens), so its Runs send the ID that was checked. The workers of a Loop task claim no evaluator task that needs the key of the worker, so without this check the Run would wait until its deadline.
+4. **The agent image is in the repository.** The backend calls `ecr:DescribeImages` on the repository of `EVALVE_AGENT_IMAGE_REPOSITORY` with the digest, with the instance role. "The agent image `<digest>` of the agent version `<version>` is not in the repository. Build the agent image again." Each other AWS error gives the `503` of a Kitaru error ("Kitaru could not finish the Loop request. Try again."), and no Loop is made.
+
+A setup that a check of Kitaru refuses makes no AWS call. With the executor `kitaru`, none of these checks runs and the preflight makes no AWS call. The checks do not prove who built the image, because each Kitaru account can write the two values. They also do not check that a connection holds a valid key, that a given connection is for the provider of the evaluator, or a connection that is deleted after the Loop starts.
+
 ## Settings
 
 Read from the environment when the process starts.

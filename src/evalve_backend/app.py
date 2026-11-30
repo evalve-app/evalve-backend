@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, FastAPI
 from fastapi.responses import JSONResponse
 
 from evalve_backend import __version__, aws, database
+from evalve_backend.agent_images import AgentImageRepository
 from evalve_backend.agent_images_api import router as agent_images_router
 from evalve_backend.auth import CSRF_HEADER, Account, require_account
 from evalve_backend.fargate_loop_tasks import FargateLoopTaskLifecycle
@@ -51,13 +52,14 @@ def create_app(
             kitaru.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
             app.state.kitaru = kitaru
             if loop_steps is None:
-                lifecycle = None
+                lifecycle = agent_images = None
                 if executor == "fargate" and settings.fargate is not None:
                     lifecycle = FargateLoopTaskLifecycle(app.state.loop_store, settings, make_aws_client)
+                    agent_images = AgentImageRepository(settings, make_aws_client)
                 # The Loop steps call the same Kitaru server with each caller's own key.
                 app.state.loop_steps = KitaruLoopSteps(
                     kitaru, app.state.loop_store, settings.kitaru_url,
-                    executor=executor, loop_task_lifecycle=lifecycle)
+                    executor=executor, loop_task_lifecycle=lifecycle, agent_images=agent_images)
             yield
 
     app = FastAPI(
