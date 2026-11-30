@@ -160,6 +160,17 @@ Authorization: EvalveLoopTask <secret>
 - **An AWS error gives `503`** ("AWS could not give a push credential. Try again."). The SDK does not repeat a call.
 - **No log line holds the password.** The backend logs the account ID and the expiry of each credential.
 
+### The preflight of a Loop on Fargate
+
+With the executor `fargate`, `POST /evalve/v1/loops` refuses a setup that cannot run on a Loop task. The checks come after the other checks of the preflight, in this order, and each refusal is a `422` with the text:
+
+1. **The agent version has an agent image.** `evalve build` writes the digest in `run_spec.env.EVALVE_AGENT_IMAGE_DIGEST` (`sha256:<64 hex>`). "The agent version `<agent ID>@<number>` has no agent image. Build an agent image for it with `evalve build`."
+2. **The backend supports the contract version of the Supervisor.** `evalve build` writes it in `run_spec.env.EVALVE_SUPERVISOR_CONTRACT_VERSION`, an integer as text. A value that is not an integer counts as no contract version. The backend supports the versions from `MIN_CONTRACT_VERSION` to `MAX_CONTRACT_VERSION`.
+3. **Each evaluator that needs a key has a connection.** An evaluator of Kitaru with a `connection_schema` needs one: the `connection_id` of the evaluator in the setup must exist, or with no `connection_id`, the provider of the evaluator must have a default connection. "The evaluator `<name>` needs a connection for the provider `<provider>`. Add a default connection for it, or give a `connection_id`." The workers of a Loop task claim no evaluator task that needs the key of the worker, so without this check the Run would wait until its deadline.
+4. **The agent image is in the repository.** The backend calls `ecr:DescribeImages` on the repository of `EVALVE_AGENT_IMAGE_REPOSITORY` with the digest, with the instance role. "The agent image `<digest>` of the agent version `<agent ID>@<number>` is not in the repository. Build the agent image again." Each other AWS error gives `503`, and no Loop is made.
+
+A setup that a check of Kitaru refuses makes no AWS call. With the executor `kitaru`, none of these checks runs and the preflight makes no AWS call. The checks do not prove who built the image, because each Kitaru account can write the two values. They also do not check that a connection holds a valid key, that a given connection is for the provider of the evaluator, or a connection that is deleted after the Loop starts.
+
 ## Settings
 
 Read from the environment when the process starts.

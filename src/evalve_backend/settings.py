@@ -14,7 +14,7 @@ Executor = Literal["kitaru", "fargate"]
 # An ECR repository URI: the registry host of an AWS account, then the repository name. The domain of
 # the host differs between the partitions of AWS, so only its start is checked.
 _ECR_REPOSITORY = re.compile(
-    r"(?P<registry>[0-9]{12}\.dkr[.-]ecr\.[a-z0-9-]+(?:\.[a-z0-9-]+)+)"
+    r"(?P<registry>(?P<registry_id>[0-9]{12})\.dkr[.-]ecr\.[a-z0-9-]+(?:\.[a-z0-9-]+)+)"
     r"/(?P<name>(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*)"
 )
 _IAM_ROLE_ARN = re.compile(r"arn:aws[a-z-]*:iam::[0-9]{12}:role/[\w+=,.@/-]{1,512}")
@@ -74,6 +74,11 @@ class Settings:
     @property
     def agent_image_registry(self) -> str | None:
         return _repository_part(self.agent_image_repository, "registry")
+
+    @property
+    def agent_image_registry_id(self) -> str | None:
+        """The AWS account ID of the registry, which ECR calls the registry ID."""
+        return _repository_part(self.agent_image_repository, "registry_id")
 
     @property
     def agent_image_repository_name(self) -> str | None:

@@ -56,7 +56,7 @@ def canonical(body: dict) -> bytes:
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
 
 
-def condition(field: str, value: str) -> dict:
+def condition(field: str, value: str | bool) -> dict:
     return {"field": field, "op": "eq", "value": value}
 
 
@@ -188,6 +188,15 @@ class KitaruApi:
 
     async def get_evaluator_version(self, evaluator_id: str, version: int) -> dict:
         return await self._get(f"/api/v1/evaluators/{evaluator_id}/versions/{version}")
+
+    async def get_connection(self, connection_id: str) -> dict:
+        return await self._get(f"/api/v1/connections/{connection_id}")
+
+    async def find_default_connection(self, provider: str) -> dict | None:
+        """Kitaru keeps at most one default connection for each provider."""
+        found = await self._list("/api/v1/connections", {"and": [condition("provider", provider),
+                                                                 condition("default", True)]})
+        return found[0] if found else None
 
     # Experiments and runs.
 
