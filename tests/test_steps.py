@@ -117,6 +117,12 @@ class DriveAndRefreshTest(StepsTest):
     def kitaru_calls_since(self, mark: int) -> set[str]:
         return {request.url.path for request in self.kitaru.requests[mark:]}
 
+    def test_the_kitaru_executor_returns_no_loop_task_status(self):
+        reply = self.start()
+        self.assertEqual(reply.status_code, 201, reply.text)
+        self.assertIsNone(reply.json()["loop_task"])
+        self.assertIsNone(self.status(reply.json()["loop_id"])["loop_task"])
+
     def test_a_dashboard_session_cannot_start_a_loop(self):
         reply = self.api.post(LOOPS, headers=SESSION | {"Idempotency-Key": "start"}, json=START)
         self.assertEqual((reply.status_code, reply.json()), (403, ONLY_BEARER))

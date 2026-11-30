@@ -530,6 +530,10 @@ class OpenApiTest(unittest.TestCase):
         schema = create_app(settings()).openapi()
         self.assertEqual(json.loads(path.read_text()), schema)
         models = schema["components"]["schemas"]
+        self.assertEqual(models["LoopDetail"]["properties"]["loop_task"]["anyOf"],
+                         [{"$ref": "#/components/schemas/LoopTaskStatus"}, {"type": "null"}])
+        self.assertEqual(models["LoopTaskStatus"]["properties"]["state"]["enum"],
+                         ["none", "starting", "alive", "start_failed"])
         self.assertEqual(set(models["LoopDetail"]["properties"]["status"]["enum"]), {"running", "completed", "failed", "cancelled"})
         self.assertIn("passed", models["LoopDetail"]["properties"]["outcome"]["anyOf"][0]["enum"])
         self.assertIn("needs_change", models["LoopNext"]["properties"]["action"]["enum"])

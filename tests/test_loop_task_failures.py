@@ -33,6 +33,14 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
         self.register = self.enterContext(patch.object(self.ecs, "register_task_definition", wraps=self.ecs.register_task_definition))
         self.stub = self.enterContext(Stubber(self.ecs))
         test_steps.FargateLaunchTest.configure_fargate(self, self.ecs)
+        self.addCleanup(self.assert_ended_loops_refuse_all_task_secrets)
+
+    def assert_ended_loops_refuse_all_task_secrets(self):
+        for loop_id, loop in self.store._loops.items():
+            if loop["status"] != "running":
+                for task in self.store.list_loop_tasks(loop_id):
+                    self.assertFalse(self.store.accepts_loop_task(loop_id, task["secret_hash"]),
+                                     f"Ended Loop {loop_id} retained task {task['attempt']} authentication.")
 
     def queue_launch(self, *, failure=None, task="original"):
         self.stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
@@ -52,12 +60,14 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
         detail = self.status(loop_id)
         self.assertEqual(detail["loop_task"]["state"], "start_failed")
         self.assertEqual(detail["loop_task"]["failed_starts"], 2)
-        self.assertIn("start 2 of 3 failed", detail["loop_task"]["message"])
+        self.assertEqual(detail["loop_task"]["message"],
+                         "The Loop task did not start (start 2 of 3 failed): "
+                         "ECS refused the Loop task launch: capacity unavailable. Call the status again in a minute.")
         self.queue_launch(failure="capacity unavailable")
         detail = self.status(loop_id)
         self.assertEqual((detail["status"], detail["outcome"]), ("failed", "error"))
-        self.assertIn("3 times", detail["reason"])
-        self.assertIn("capacity unavailable", detail["reason"])
+        self.assertEqual(detail["reason"], "The Loop task did not start 3 times. Last reason: "
+                         "ECS refused the Loop task launch: capacity unavailable")
         self.assertEqual(self.kitaru.requests_to("POST", test_steps.RUNS), [])
         self.assertFalse(self.store.accepts_loop_task(loop_id, self.store.latest_loop_task(loop_id)["secret_hash"]))
         self.stub.assert_no_pending_responses()
@@ -194,10 +204,16 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
         self.assertEqual(self.start().status_code, 503)
         (loop_id,) = self.store._loops
         before = self.store.list_loop_tasks(loop_id)
-        with patch.object(self.ecs, "describe_tasks", wraps=self.ecs.describe_tasks) as describe:
+        with patch.object(self.ecs, "_make_api_call", wraps=self.ecs._make_api_call) as aws_calls:
             detail = self.status(loop_id, test_steps.SESSION)
-            self.assertEqual(detail["loop_task"]["failed_starts"], 1)
-            describe.assert_not_called()
+            self.assertEqual(detail["loop_task"], {
+                "state": "start_failed", "failed_starts": 1, "failed_start_limit": 3,
+                "message": "The Loop task did not start (start 1 of 3 failed): "
+                           "ECS refused the Loop task launch: capacity unavailable. Call the status again in a minute.",
+            })
+            self.assertEqual(detail["status"], "running")
+            self.assertEqual(self.kitaru.requests_to("POST", test_steps.RUNS), [])
+            aws_calls.assert_not_called()
         self.assertEqual(self.store.list_loop_tasks(loop_id), before)
         self.assertEqual(self.launch.call_count, 1)
 
@@ -278,7 +294,10 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
                 loop_id = next(reversed(self.store._loops))
                 self.assertEqual(self.stored(loop_id)["status"], "failed" if terminal else "running")
                 self.assertIsNone(self.stored(loop_id)["experiments"][0]["runs"][0]["run_id"])
-                self.assertIn(code, self.store.latest_loop_task(loop_id)["stop_reason"])
+                task = self.store.latest_loop_task(loop_id)
+                self.assertIn(code, task["stop_reason"])
+                self.assertEqual(task["state"], "failed_start")
+                self.assertEqual(task["terminal_failure"], terminal)
                 self.stub.assert_no_pending_responses()
 
     def test_start_grace_expiration_counts_even_when_ecs_still_reports_running(self):
@@ -369,7 +388,11 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
             detail = self.status(loop_id)
             if index < 3:
                 self.ready(loop_id)
-        self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["outcome"], "incomplete")
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertEqual(result["run_error"], "Three Loop tasks stopped during this Run. Last reason: The ECS task stopped.")
+        self.assertEqual(len(self.kitaru.requests_to("POST", r"/api/v1/experiment-runs/[^/]+/cancel")), 1)
+        self.assertTrue(all(run["status"] == "canceled" for run in self.kitaru.runs.values()))
         self.assertEqual(detail["loop_task"]["failed_starts"], 0)
         self.assertEqual(self.launch.call_count, 3)
         self.stub.assert_no_pending_responses()
@@ -555,3 +578,96 @@ print(f"drained after {len(signals)} signal", flush=True)
                                     except ProcessLookupError:
                                         pass
                             process.communicate(timeout=3)
+
+    def test_unknown_ecs_stop_fields_are_one_failed_start_and_one_log_preserves_all_raw_values(self):
+        self.queue_launch()
+        loop_id = self.started()
+        self.stub.add_response("describe_tasks", {"tasks": [{
+            "taskArn": self.task_arn("original"), "lastStatus": "STOPPED", "stopCode": "UnrecognizedStopCode",
+            "stoppedReason": "unrecognized capacity or retirement detail",
+            "containers": [{"name": "supervisor", "reason": "unrecognized container detail", "exitCode": 19}],
+        }]})
+        self.stub.add_response("stop_task", {})
+        self.queue_launch(task="replacement")
+        with self.assertLogs("evalve_backend.fargate_loop_tasks", level="WARNING") as logs:
+            detail = self.status(loop_id)
+        self.assertEqual(detail["status"], "running")
+        self.assertEqual(detail["loop_task"]["failed_starts"], 1)
+        task = self.store.list_loop_tasks(loop_id)[0]
+        self.assertEqual(task["state"], "failed_start")
+        self.assertEqual(task["stop_reason"], "UnrecognizedStopCode; unrecognized capacity or retirement detail; "
+                         "unrecognized container detail")
+        self.assertEqual(len(logs.output), 1)
+        for value in ("UnrecognizedStopCode", "unrecognized capacity or retirement detail", "unrecognized container detail"):
+            self.assertIn(value, logs.output[0])
+        self.stub.assert_no_pending_responses()
+
+    def test_a_running_task_inside_start_grace_is_described_once_and_stays_starting(self):
+        self.queue_launch()
+        loop_id = self.started()
+        before = self.store.list_loop_tasks(loop_id)
+        self.stub.add_response("describe_tasks", {"tasks": [{
+            "taskArn": self.task_arn("original"), "lastStatus": "RUNNING",
+        }]}, {"cluster": "evalve", "tasks": [self.task_arn("original")]})
+        with patch.object(self.ecs, "describe_tasks", wraps=self.ecs.describe_tasks) as describe:
+            detail = self.status(loop_id)
+            self.assertEqual(describe.call_count, 1)
+        self.assertEqual(detail["loop_task"], {
+            "state": "starting", "failed_starts": 0, "failed_start_limit": 3, "message": "The Loop task starts.",
+        })
+        self.assertEqual(self.store.list_loop_tasks(loop_id), before)
+        self.assertEqual(self.launch.call_count, 1)
+        self.stub.assert_no_pending_responses()
+
+    def test_an_unclaimed_incomplete_run_uses_zero_budget_but_reaches_the_run_cap(self):
+        self.queue_launch()
+        loop_id = self.started(max_runs=1, required_consecutive_greens=1)
+        self.ready(loop_id)
+        self.finish("incomplete", cost="0.25")
+        for task in self.kitaru.tasks.values():
+            if task["kind"] == "agent":
+                task["attempt"] = 0
+        self.stub.add_response("stop_task", {})
+        detail = self.status(loop_id, test_steps.SESSION)
+        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "max_runs"))
+        self.assertEqual(detail["spend"]["accounted_usd"], "0")
+        self.assertEqual(detail["spend"]["recorded_usd"], "0.25")
+        self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["claimed_agent_tasks"], 0)
+        self.assertEqual(len(self.kitaru.requests_to("POST", test_steps.RUNS)), 1)
+        self.stub.assert_no_pending_responses()
+
+    def test_two_unclaimed_incomplete_runs_use_zero_budget_but_end_the_loop(self):
+        self.queue_launch()
+        loop_id = self.started()
+        self.ready(loop_id)
+        for number in (1, 2):
+            self.finish("incomplete", cost="0.01")
+            for task in self.kitaru.tasks.values():
+                if task["kind"] == "agent":
+                    task["attempt"] = 0
+            if number == 2:
+                self.stub.add_response("stop_task", {})
+            detail = self.status(loop_id, test_steps.SESSION)
+            if number == 1:
+                self.assertEqual(detail["status"], "running")
+                self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"]), ("failed", "error"))
+        self.assertEqual(detail["reason"], "Two Runs in a row could not be scored.")
+        self.assertEqual(detail["spend"]["accounted_usd"], "0")
+        self.assertEqual(len(self.kitaru.requests_to("POST", test_steps.RUNS)), 2)
+        for run in detail["experiments"][0]["runs"]:
+            self.assertEqual(run["result"]["claimed_agent_tasks"], 0)
+        self.stub.assert_no_pending_responses()
+
+    def test_one_claimed_agent_task_charges_recorded_cost_when_it_exceeds_the_estimate(self):
+        self.queue_launch()
+        loop_id = self.started()
+        self.finish("incomplete", cost="0.25")
+        tasks = [task for task in self.kitaru.tasks.values() if task["kind"] == "agent"]
+        for task in tasks:
+            task["attempt"] = 0
+        tasks[0]["attempt"] = 1
+        detail = self.status(loop_id, test_steps.SESSION)
+        self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["claimed_agent_tasks"], 1)
+        self.assertEqual(detail["spend"]["accounted_usd"], "0.25")
+        self.assertEqual(detail["spend"]["recorded_usd"], "0.25")
