@@ -14,7 +14,7 @@ import boto3
 from botocore.exceptions import ReadTimeoutError
 from botocore.stub import Stubber
 
-from fake_kitaru import AGENT_ID, AGENT_VERSION_ID, EVALUATOR_ID
+from fake_kitaru import AGENT_ID, AGENT_NAME, AGENT_VERSION_ID, EVALUATOR_ID
 from helpers import client
 from test_steps import FARGATE, RUNS, StepsTest
 
@@ -157,6 +157,22 @@ class FargatePreflightTest(StepsTest):
             with self.subTest(connection_id=connection_id):
                 self.refused(NEEDS_CONNECTION, evaluators=[{"ref": "policy@1", "connection_id": connection_id}])
         self.assertEqual(self.kitaru.requests_to("GET", CONNECTIONS + ".*"), [])
+
+    def test_a_connection_id_in_another_form_of_its_uuid_runs_with_the_id_that_kitaru_writes(self):
+        self.kitaru.evaluators[EVALUATOR_ID] |= NEEDS_KEY
+        self.kitaru.connections[CONNECTION_ID] = connection(CONNECTION_ID, "openai", default=False)
+        self.starts(evaluators=[{"ref": "policy@1", "connection_id": "{" + CONNECTION_ID.upper() + "}"}])
+        self.assertEqual(len(self.kitaru.requests_to("GET", f"{CONNECTIONS}/{CONNECTION_ID}")), 1)
+        sent = [spec["connection_id"] for experiment in self.kitaru.experiments.values()
+                for spec in experiment["evaluators"]]
+        self.assertEqual(sent, [CONNECTION_ID])
+
+    def test_the_refusals_name_the_agent_version_as_the_setup_names_it(self):
+        del self.env["EVALVE_AGENT_IMAGE_DIGEST"]
+        for agent_version in (f"{AGENT_NAME}@2", f"{AGENT_ID}@2"):
+            with self.subTest(agent_version=agent_version):
+                self.refused(f"The agent version `{agent_version}` has no agent image. "
+                             "Build an agent image for it with `evalve build`.", agent_version=agent_version)
 
     def test_a_contract_version_below_or_above_the_supported_range_is_refused(self):
         for version in ("0", "2"):

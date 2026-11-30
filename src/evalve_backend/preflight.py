@@ -97,11 +97,13 @@ def _estimate(cfg: dict, version: dict, members: list[dict]) -> Decimal:
     return max(estimates)
 
 
-async def _check_connection(api: KitaruApi, evaluator: dict, connection_id: str | None) -> None:
+async def _check_connection(api: KitaruApi, evaluator: dict, connection_id: str | None) -> str | None:
+    """Return the connection_id in the form that Kitaru writes a UUID, so the Runs send the ID that was
+    checked."""
     # The workers of a Loop task claim no task that needs the key of the worker, so an evaluator with
     # no connection would wait until the deadline of the Run. Kitaru resolves the connection the same way.
     if evaluator.get("connection_schema") is None:
-        return
+        return connection_id
     provider = evaluator.get("provider")
     missing = (f"The evaluator `{evaluator['name']}` needs a connection for the provider `{provider}`. "
                "Add a default connection for it, or give a `connection_id`.")
@@ -114,6 +116,7 @@ async def _check_connection(api: KitaruApi, evaluator: dict, connection_id: str 
         await _read(api.get_connection(connection_id), missing)
     elif provider is None or await _read(api.find_default_connection(provider), missing) is None:
         raise PreflightRejected(missing)
+    return connection_id
 
 
 async def _loop_task_checks(api: KitaruApi, agent_images: AgentImageRepository, ref: str, version: dict,
@@ -133,7 +136,7 @@ async def _loop_task_checks(api: KitaruApi, agent_images: AgentImageRepository, 
             f"Supervisor. The backend supports versions {loop_tasks.MIN_CONTRACT_VERSION} to "
             f"{loop_tasks.MAX_CONTRACT_VERSION}. Build the agent image again.")
     for spec, evaluator in zip(specs, parents):
-        await _check_connection(api, evaluator, spec["connection_id"])
+        spec["connection_id"] = await _check_connection(api, evaluator, spec["connection_id"])
     if not await agent_images.has_image(image.digest):
         raise PreflightRejected(f"The agent image `{image.digest}` of the agent version `{ref}` is not in the "
                                 "repository. Build the agent image again.")
@@ -166,7 +169,8 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     estimate = _estimate(cfg, version, members)
     ref = f"{agent_id}@{version['version']}"
     if agent_images is not None:
-        await _loop_task_checks(api, agent_images, ref, version, evaluators, parents)
+        # The refusals name the agent version as the setup names it, so the caller knows which agent to build.
+        await _loop_task_checks(api, agent_images, cfg.get("agent_version") or ref, version, evaluators, parents)
 
     checked = {
         "server_url": kitaru_url, "agent_id": agent_id, "agent_version": ref,
