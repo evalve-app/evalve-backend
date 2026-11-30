@@ -50,6 +50,10 @@ class LoopSteps(Protocol):
         """
         ...
 
+    async def expire_waiting(self, owner: str, loop_id: str, credential: Credential) -> str | None:
+        """End an expired wait under the Loop lock and return the reason if it ended."""
+        ...
+
     async def delete_workers(self, owner: str, loop_id: str, credential: Credential) -> None:
         """Under the Loop lock, delete from Kitaru each worker of the Loop that no Run needs.
 

@@ -454,6 +454,135 @@ class FargateLaunchTest(StepsTest):
         self.assertEqual(list(self.kitaru.runs), [run_id])
         self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
 
+    def test_cancel_settles_the_run_before_task_shutdown_and_worker_cleanup(self):
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        cancel_route = r"/api/v1/experiment-runs/[^/]+/cancel"
+        worker_route = r"/api/v1/workers/[^/]+"
+        task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/original"
+        secret = hash_secret("test-secret")
+
+        for stop_fails in (False, True):
+            with self.subTest(stop_fails=stop_fails), Stubber(ecs) as stub:
+                name = f"Cancellation stop failure {stop_fails}"
+                body = {"name": name}
+                self.assertEqual(self.start(body, key=name).status_code, 503)
+                loop_id = next(reversed(self.store._loops))
+                self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
+                self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+                self.assertEqual(self.start(body, key=name).status_code, 200)
+                run_id = self.latest_run()
+                self.kitaru.requests.clear()
+
+                for status in (503, 403):
+                    self.kitaru.fail("POST", cancel_route, status)
+                    failed = self.api.post(f"{LOOPS}/{loop_id}/cancel", headers=SESSION)
+                    self.assertEqual(failed.status_code, 503, failed.text)
+                    self.assertEqual(self.stored(loop_id)["status"], "running")
+                    self.assertTrue(self.store.accepts_loop_task(loop_id, secret))
+                    self.assertEqual(self.kitaru.requests_to("DELETE", worker_route), [])
+
+                self.kitaru.requests.clear()
+                params = {"cluster": "evalve", "task": task_arn}
+                if stop_fails:
+                    stub.add_client_error("stop_task", "ServerException", expected_params=params)
+                else:
+                    stub.add_response("stop_task", {"task": {"taskArn": task_arn}}, params)
+                stop_task = ecs.stop_task
+
+                def stop(**kwargs):
+                    self.assertEqual(self.kitaru.runs[run_id]["status"], "canceled")
+                    self.assertFalse(self.store.accepts_loop_task(loop_id, secret))
+                    self.assertEqual(self.kitaru.requests_to("DELETE", worker_route), [])
+                    return stop_task(**kwargs)
+
+                with patch.object(ecs, "stop_task", side_effect=stop):
+                    reply = self.api.post(f"{LOOPS}/{loop_id}/cancel", headers=SESSION)
+                self.assertEqual((reply.status_code, reply.json()["status"]), (200, "cancelled"))
+                self.assertEqual(self.store.latest_loop_task(loop_id)["state"], "stopped")
+                self.assertEqual(len(self.kitaru.requests_to("POST", cancel_route)), 1)
+                self.assertTrue(self.kitaru.requests_to("DELETE", worker_route))
+                stub.assert_no_pending_responses()
+
+
+    def test_collecting_the_final_run_stops_the_task_before_deleting_workers(self):
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        body = {"required_consecutive_greens": 1}
+        self.assertEqual(self.start(body).status_code, 503)
+        (loop_id,) = self.store._loops
+        secret = hash_secret("test-secret")
+        task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/original"
+        self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
+        self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+        self.assertEqual(self.start(body).status_code, 200)
+        self.finish("green")
+        self.kitaru.requests.clear()
+        worker_route = r"/api/v1/workers/[^/]+"
+        stop_task = ecs.stop_task
+
+        def stop(**kwargs):
+            self.assertEqual(self.outcomes(loop_id), [["green"]])
+            self.assertEqual(self.stored(loop_id)["status"], "running")
+            self.assertFalse(self.store.accepts_loop_task(loop_id, secret))
+            self.assertEqual(self.kitaru.requests_to("DELETE", worker_route), [])
+            return stop_task(**kwargs)
+
+        with Stubber(ecs) as stub, patch.object(ecs, "stop_task", side_effect=stop):
+            stub.add_response("stop_task", {"task": {"taskArn": task_arn}}, {"cluster": "evalve", "task": task_arn})
+            detail = self.status(loop_id, SESSION)
+            stub.assert_no_pending_responses()
+
+        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "already_passing"))
+        self.assertTrue(self.kitaru.requests_to("DELETE", worker_route))
+        self.assertEqual(self.kitaru.requests_to("POST", r"/api/v1/experiment-runs/[^/]+/cancel"), [])
+        self.assertEqual(self.published(loop_id)["status"], "stop_success")
+
+
+    def test_wait_limit_stops_the_task_from_dashboard_status_or_propose(self):
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/waiting"
+        secret = hash_secret("test-secret")
+        for route in ("status", "propose"):
+            with self.subTest(route=route), Stubber(ecs) as stub:
+                body = {"name": f"Wait limit via {route}"}
+                self.assertEqual(self.start(body, key=route).status_code, 503)
+                loop_id = next(reversed(self.store._loops))
+                self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
+                self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+                self.assertEqual(self.start(body, key=route).status_code, 200)
+                self.finish("red")
+                self.assertEqual(self.status(loop_id, SESSION)["next"]["action"], "needs_change")
+                self.store._loops[loop_id]["waiting_since"] -= timedelta(hours=25)
+                launches = len(self.kitaru.requests_to("POST", RUNS))
+
+                lock_loop = self.store.lock_loop
+
+                def acquire(loop_id):
+                    lock = lock_loop(loop_id)
+                    if lock is not None:
+                        self.store._loops[loop_id]["waiting_since"] += timedelta(hours=25)
+                    return lock
+
+                with patch.object(self.store, "lock_loop", side_effect=acquire):
+                    self.assertEqual(self.status(loop_id, SESSION)["status"], "running")
+                self.assertTrue(self.store.accepts_loop_task(loop_id, secret))
+                self.store._loops[loop_id]["waiting_since"] -= timedelta(hours=25)
+
+                stub.add_response("stop_task", {"task": {"taskArn": task_arn}}, {"cluster": "evalve", "task": task_arn})
+                if route == "status":
+                    self.assertEqual(self.status(loop_id, SESSION)["outcome"], "stopped_idle")
+                else:
+                    reply = self.propose(loop_id)
+                    self.assertEqual(reply.status_code, 409, reply.text)
+                    self.assertEqual(reply.json()["detail"], self.stored(loop_id)["reason"])
+                stub.assert_no_pending_responses()
+                self.assertEqual(self.end(loop_id), ("completed", "stopped_idle"))
+                self.assertFalse(self.store.accepts_loop_task(loop_id, secret))
+                self.assertEqual(self.store.latest_loop_task(loop_id)["state"], "stopped")
+                self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), launches)
+
 
 class RestartSafetyTest(StepsTest):
     def test_a_lost_submit_reply_is_retried_with_the_same_key(self):

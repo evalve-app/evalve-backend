@@ -79,7 +79,7 @@ class FargateLoopTaskLifecycle:
         try:
             ecs = self._make_client("ecs", self._region, None)
             if attempt is not None and attempt["task_arn"] and attempt["state"] != "stopped":
-                self._stop_previous(ecs, attempt["task_arn"])
+                self._stop_ecs_task(ecs, attempt["task_arn"])
             definition = self._task_definition(ecs, digest)
             if not self._store.record_loop_task_arns(loop_id, number, task_definition_arn=definition):
                 raise LaunchFailed
@@ -92,11 +92,30 @@ class FargateLoopTaskLifecycle:
             logger.warning("%s Loop %s, attempt %s.", reason, loop_id, number)
             raise StepUnavailable from None
 
-    def _stop_previous(self, ecs, task_arn: str) -> None:
+    async def stop(self, loop_id: str) -> None:
+        try:
+            await to_thread(self._stop, loop_id)
+        except DatabaseError:
+            raise StepUnavailable from None
+
+    def _stop(self, loop_id: str) -> None:
+        attempt = self._store.latest_loop_task(loop_id)
+        if attempt is None:
+            return
+        self._store.end_loop_task(loop_id, attempt["attempt"], "stopped")
+        if task_arn := attempt["task_arn"]:
+            try:
+                ecs = self._make_client("ecs", self._region, None)
+            except (BotoCoreError, ClientError):
+                logger.warning("Could not create the ECS client to stop Loop %s.", loop_id)
+                return
+            self._stop_ecs_task(ecs, task_arn)
+
+    def _stop_ecs_task(self, ecs, task_arn: str) -> None:
         try:
             ecs.stop_task(cluster=self._settings.cluster, task=task_arn)
         except (BotoCoreError, ClientError):
-            logger.warning("ECS could not stop the previous Loop task.")
+            logger.warning("ECS could not stop the Loop task.")
 
     def _task_definition(self, ecs, digest: str) -> str:
         settings = self._settings

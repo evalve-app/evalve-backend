@@ -190,12 +190,6 @@ def _choose(loop: dict, *, now: datetime | None = None) -> dict:
     return loop_rules.decide(loop["config"], loop, now, loop["waiting_since"])
 
 
-async def _expire(store: Store, loop: dict, decision: dict) -> bool:
-    return await to_thread(
-        store.expire_waiting_loop, loop["owner_account_id"], loop["loop_id"], loop["waiting_since"], decision["reason"],
-    )
-
-
 def _winner(loop: dict) -> dict | None:
     if loop["outcome"] != "passed":
         return None
@@ -357,9 +351,10 @@ async def loop_status(loop_id: str, caller: SignedIn, store: LoopStore, steps: S
     moved = False
     if owned and loop["status"] == "running":
         decision = _choose(loop, now=datetime.now(timezone.utc))
-        if decision["action"] == "stop_idle":
-            await _expire(store, loop, decision)
+        if steps is not None and decision["action"] == "stop_idle":
+            await _step(steps.expire_waiting(caller.id, loop_id, caller.credential))
             loop = await _load(store, loop_id)
+            moved = True
         elif steps is not None and decision["action"] != "needs_change":
             move = steps.advance if can_drive(caller, loop) else steps.refresh
             await _step(move(caller.id, loop_id, caller.credential))
@@ -428,18 +423,36 @@ async def propose_experiment(
         now = datetime.now(timezone.utc)
         decision = _choose(loop, now=now)
         if loop["status"] == "running" and decision["action"] == "stop_idle":
-            if await _expire(store, loop, decision):
-                raise HTTPException(409, decision["reason"])
+            reason = await _step(_execution(steps).expire_waiting(caller.id, loop_id, caller.credential))
+            if reason is not None:
+                raise HTTPException(409, reason)
             loop = await _load(store, loop_id, owner=caller.id)
             decision = _choose(loop, now=now)
         if loop["status"] == "running" and (decision["action"], decision.get("experiment")) == ("needs_change", body.experiment):
-            candidate, plan = _proposal(loop, body, override, now)
             _execution(steps)
-            await to_thread(
-                store.add_experiment, caller.id, loop_id, body.experiment, override, candidate["change"], plan,
-                control_model=candidate["control_model"],
-            )
+            # A proposal clears the wait. Serialize that write with expiry and task shutdown.
+            lock = await to_thread(store.lock_loop, loop_id)
+            if lock is None:
+                raise HTTPException(503, "The Loop is busy. Try again.")
+            try:
+                loop = await _load(store, loop_id, owner=caller.id)
+                now = datetime.now(timezone.utc)
+                decision = _choose(loop, now=now)
+                if (loop["status"] == "running"
+                        and (decision["action"], decision.get("experiment")) == ("needs_change", body.experiment)):
+                    candidate, plan = _proposal(loop, body, override, now)
+                    await to_thread(
+                        store.add_experiment, caller.id, loop_id, body.experiment, override, candidate["change"], plan,
+                        control_model=candidate["control_model"],
+                    )
+            finally:
+                await to_thread(lock.release)
             loop = await _load(store, loop_id, owner=caller.id)
+            if loop["status"] == "running" and decision["action"] == "stop_idle":
+                reason = await _step(_execution(steps).expire_waiting(caller.id, loop_id, caller.credential))
+                if reason is not None:
+                    raise HTTPException(409, reason)
+                loop = await _load(store, loop_id, owner=caller.id)
         existing = _existing_experiment(loop, body.experiment, override)
         if existing is None:
             raise HTTPException(409, "The Loop is not waiting for this Experiment.")

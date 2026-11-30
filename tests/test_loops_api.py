@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 
+from evalve_backend import loop_rules
 from evalve_backend.app import create_app
 from evalve_backend.loop_steps import PreflightRejected, PreparedStart, StepUnavailable
 from evalve_backend.store import RunPlan
@@ -101,6 +102,15 @@ class FakeSteps:
     async def refresh(self, owner, loop_id, credential):
         authorization = credential.headers.get("Authorization") or dict(credential.headers)
         self.calls.append(("refresh", owner, authorization))
+
+    async def expire_waiting(self, owner, loop_id, credential):
+        loop = self.store.get_loop(owner, loop_id)
+        decision = loop_rules.decide(loop["config"], loop, datetime.now(timezone.utc), loop["waiting_since"])
+        if decision["action"] == "stop_idle" and self.store.expire_waiting_loop(
+            owner, loop_id, loop["waiting_since"], decision["reason"],
+        ):
+            return decision["reason"]
+        return None
 
     async def cancel(self, owner, loop_id, credential):
         authorization = credential.headers.get("Authorization") or dict(credential.headers)
