@@ -81,8 +81,6 @@ Each tool takes the fields of the API body as typed parameters and returns the b
 
 When the next action is `needs_change`, read the failed Replays in `failed_cases` and propose an Experiment. The status includes the wait deadline in `needs.idle_deadline`. If the Loop waits more than 24 hours for a change, it ends as `stopped_idle`. If the outcome is `already_passing`, the agent passed without a change. When a change passes, `winner` shows the change.
 
-If the AWS Loop task shows `start_failed` in `loop_task.state`, read `loop_task.message` and call status again in a minute. Three consecutive failed starts end the Loop.
-
 - **Repeats.** On a `503`, a connection error or a time limit, the server repeats the call after 2 seconds and then after 5 seconds. Then the tool returns a message that says the Loop is not lost. The time limit is 60 seconds for a start and a proposal, and 15 seconds for each other call.
 - **One Loop for each start call.** The repeats of one `evalve_loop_start` call send the same `Idempotency-Key`. A second tool call sends a new key, and the backend then answers `409` because the name is in use.
 - **Versions.** At startup the server reads `version` from the health route. When the major or minor number differs from its own, each tool result starts with one line that names the two versions and the install command. The server continues to work.

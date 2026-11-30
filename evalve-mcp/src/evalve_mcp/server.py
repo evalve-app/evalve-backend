@@ -127,9 +127,7 @@ def build_server(backend: Backend) -> FastMCP:
         "Read one Loop: the status, the outcome, the next action and each Experiment with its Kitaru experiment id. "
         "When the next action is `needs_change`, `needs` has the failed Replays and `idle_deadline`, "
         "the time at which the wait limit ends the Loop. When a change passes, `winner` has the change. "
-        "For the Loop owner using a Bearer credential, this call can record a finished Run and start the next Run. "
-        "`loop_task` shows the AWS task that runs the Loop. When its state is `start_failed`, read `message` "
-        "and call again in a minute. Three consecutive failed starts end the Loop. " + POLL
+        "For the Loop owner using a Bearer credential, this call can record a finished Run and start the next Run. " + POLL
     )
     async def evalve_loop_status(loop_id: str) -> str:
         return await backend.loop_status(loop_id)
