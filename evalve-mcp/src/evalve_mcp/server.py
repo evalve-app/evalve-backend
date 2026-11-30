@@ -19,10 +19,13 @@ LoopStatus = Literal["running", "completed", "failed", "cancelled"]
 Money = Annotated[float | str, Field(description="An amount in US dollars, as a number or a decimal string.")]
 
 POLL = (
-    "No tool waits for a Loop to end. Call evalve_loop_status every minute or so. "
-    "When the next action is `needs_change`, read the failed cases and call evalve_loop_propose_experiment. "
-    "A Loop that waits for a change for more than 24 hours ends with the outcome `stopped_idle`. "
-    "The outcome `already_passing` means that the agent passed with no change, so there is nothing to propose."
+    "No tool waits for a Loop to end. Call evalve_loop_status with the same `loop_id` about once a minute "
+    "while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call "
+    "with the Loop owner's Bearer credential. The dashboard can refresh the Loop. "
+    "When the next action is `needs_change`, read the failed Replays in `failed_cases` and call "
+    "evalve_loop_propose_experiment. If the Loop waits more than 24 hours for a change, it ends as "
+    "`stopped_idle`. If the outcome is `already_passing`, the agent passed without a change and "
+    "there is nothing to propose."
 )
 
 
@@ -122,9 +125,11 @@ def build_server(backend: Backend) -> FastMCP:
 
     @tool(
         "Read one Loop: the status, the outcome, the next action and each Experiment with its Kitaru experiment id. "
-        "When the next action is `needs_change`, `needs` has the failed cases and `idle_deadline`, "
-        "the time at which the idle limit ends the Loop. When a change passes, `winner` has the change. "
-        "For the owner, this call also moves a running Loop forward one step. " + POLL
+        "When the next action is `needs_change`, `needs` has the failed Replays and `idle_deadline`, "
+        "the time at which the wait limit ends the Loop. When a change passes, `winner` has the change. "
+        "For the Loop owner using a Bearer credential, this call can record a finished Run and start the next Run. "
+        "`loop_task` shows the AWS task that runs the Loop. When its state is `start_failed`, read `message` "
+        "and call again in a minute. Three consecutive failed starts end the Loop. " + POLL
     )
     async def evalve_loop_status(loop_id: str) -> str:
         return await backend.loop_status(loop_id)
@@ -139,8 +144,7 @@ def build_server(backend: Backend) -> FastMCP:
     @tool(
         "Send one change for the next Experiment of a Loop and return the Kitaru experiment id. "
         "Call this tool only when the next action of the Loop is `needs_change`. "
-        "Send `system_prompt` or `model`. The backend starts the first run of the Experiment. "
-        "Then call evalve_loop_status every minute or so."
+        "Send `system_prompt` or `model`. The backend starts the first Run of the Experiment. " + POLL
     )
     async def evalve_loop_propose_experiment(
         loop_id: str,
@@ -161,8 +165,8 @@ def build_server(backend: Backend) -> FastMCP:
         return await backend.cancel_loop(loop_id)
 
     @tool(
-        "Read one run of one Experiment: each case, the failed cases and the evaluator explanations. "
-        "Use the failed cases to select the next change. Experiment 0 is the Control Experiment. The first run is 1."
+        "Read one Run of one Experiment, including each Replay, the failed Replays and the evaluator explanations. "
+        "Use the failed Replays to select the next change. Experiment 0 is the Control Experiment. The first Run is 1."
     )
     async def evalve_loop_run_evidence(loop_id: str, experiment: int, run: int) -> str:
         return await backend.run_evidence(loop_id, experiment, run)
