@@ -123,6 +123,27 @@ MIGRATIONS = (
 
         ALTER TABLE runs ADD COLUMN deadline_at timestamptz;
     """),
+    (5, """
+        ALTER TABLE runs ADD COLUMN loop_task_start_attempt integer;
+        ALTER TABLE runs ADD COLUMN interruption_reason text;
+        ALTER TABLE runs ADD CONSTRAINT runs_initial_loop_task
+            FOREIGN KEY (loop_id, loop_task_start_attempt) REFERENCES loop_tasks (loop_id, attempt);
+        ALTER TABLE loop_tasks ADD COLUMN terminal_failure boolean NOT NULL DEFAULT false;
+        ALTER TABLE loop_tasks ADD COLUMN supervisor_precheck boolean NOT NULL DEFAULT false;
+        ALTER TABLE loop_tasks ADD COLUMN failure_details jsonb;
+        ALTER TABLE loop_tasks ADD COLUMN secret_retained boolean NOT NULL DEFAULT false;
+        -- sc-283 associates replacement tasks with their open Run, but not its initial task.
+        -- Step timestamps precede the AWS launch, so they cannot identify the initial task.
+        UPDATE runs r SET loop_task_start_attempt = (
+            SELECT t.attempt FROM loop_tasks t
+            WHERE t.loop_id = r.loop_id AND t.attempt <= coalesce(
+                (SELECT min(replacement.attempt) - 1 FROM loop_tasks replacement
+                 WHERE replacement.loop_id = r.loop_id AND replacement.experiment_number = r.experiment_number
+                   AND replacement.run_number = r.number),
+                (SELECT max(latest.attempt) FROM loop_tasks latest WHERE latest.loop_id = r.loop_id)
+            ) ORDER BY t.attempt DESC LIMIT 1
+        ) WHERE r.run_id IS NOT NULL AND r.result IS NULL;
+    """),
 )
 
 

@@ -54,7 +54,8 @@ async def poll_loop_task(loop_id: str, body: models.TaskPoll, request: Request, 
     """The Assignments of the open Run of the Loop, for the Supervisor in the Loop task of the Loop.
 
     The poll reads state: a second poll gets the same Assignments. `run_deadline` is the timeout of
-    each worker process. A poll with `last` set to true ends the secret of the Loop task.
+    each worker process. A poll with `last` set to true ends a live task's secret. A task awaiting
+    failure cleanup keeps authentication, receives no Assignments, and cannot refresh its heartbeat.
     """
     reason = loop_tasks.refused_version_reason(body.contract_version)
     poll = await to_thread(

@@ -117,6 +117,12 @@ class DriveAndRefreshTest(StepsTest):
     def kitaru_calls_since(self, mark: int) -> set[str]:
         return {request.url.path for request in self.kitaru.requests[mark:]}
 
+    def test_the_kitaru_executor_returns_no_loop_task_status(self):
+        reply = self.start()
+        self.assertEqual(reply.status_code, 201, reply.text)
+        self.assertIsNone(reply.json()["loop_task"])
+        self.assertIsNone(self.status(reply.json()["loop_id"])["loop_task"])
+
     def test_a_dashboard_session_cannot_start_a_loop(self):
         reply = self.api.post(LOOPS, headers=SESSION | {"Idempotency-Key": "start"}, json=START)
         self.assertEqual((reply.status_code, reply.json()), (403, ONLY_BEARER))
@@ -287,7 +293,7 @@ class FargateLaunchTest(StepsTest):
 
     def start_with_a_refused_launch(self, stub: Stubber, body: dict, key: str) -> str:
         """Start a Loop while ECS refuses to launch its Loop task. Return the ID of the Loop, which has no Run in Kitaru."""
-        stub.add_client_error("describe_task_definition", "ServerException")
+        stub.add_client_error("describe_task_definition", "ServerException", http_status_code=500)
         self.assertEqual(self.start(body, key=key).status_code, 503)
         return next(reversed(self.store._loops))
 
@@ -328,9 +334,11 @@ class FargateLaunchTest(StepsTest):
                 task["last_poll_at"] = task["created_at"]
                 for field, value in changes.items():
                     task[field] = task[field] - value if isinstance(value, timedelta) else value
+                if task["state"] == "alive":
+                    task["first_poll_at"] = task["created_at"]
                 if expected_status == 503:
                     # The task cannot be reused, so the start launches a new one, and ECS refuses it.
-                    stub.add_client_error("describe_task_definition", "ServerException")
+                    stub.add_client_error("describe_task_definition", "ServerException", http_status_code=500)
                 reply = self.start(body, key=name)
                 self.assertEqual(reply.status_code, expected_status, reply.text)
                 stub.assert_no_pending_responses()
@@ -411,7 +419,7 @@ class FargateLaunchTest(StepsTest):
         self.configure_fargate(ecs)
         with Stubber(ecs) as stub, patch.object(ecs, "run_task", side_effect=ReadTimeoutError(endpoint_url="ecs")) as launch:
             stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
-            stub.add_client_error("register_task_definition", "AccessDeniedException")
+            stub.add_client_error("register_task_definition", "ServerException", http_status_code=500)
             self.assertEqual(self.start().status_code, 503)
             launch.assert_not_called()
             (loop_id,) = self.store._loops
@@ -465,6 +473,8 @@ class FargateLaunchTest(StepsTest):
             self.assertEqual(first["state"], "alive")
             self.assertEqual(len(self.store._tasks[loop_id]), 1)
 
+            stub.add_response("describe_tasks", {"tasks": [{"taskArn": task_arn, "lastStatus": "RUNNING"}]},
+                              {"cluster": "evalve", "tasks": [task_arn]})
             stub.add_client_error("stop_task", "ServerException",
                                   expected_params={"cluster": "evalve", "task": task_arn})
             stub.add_response("describe_task_definition", {
@@ -498,6 +508,7 @@ class FargateLaunchTest(StepsTest):
                 loop_id = self.start_with_a_refused_launch(stub, body, key=name)
                 attempt = self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
                 self.store.record_loop_task_arns(loop_id, attempt, task_arn=task_arn)
+                self.store.record_poll(loop_id, secret, 1, self.store.latest_loop_task(loop_id)["created_at"])
                 self.assertEqual(self.start(body, key=name).status_code, 200)
                 run_id = self.latest_run()
                 self.kitaru.requests.clear()
@@ -543,6 +554,7 @@ class FargateLaunchTest(StepsTest):
         task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/original"
         attempt = self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
         self.store.record_loop_task_arns(loop_id, attempt, task_arn=task_arn)
+        self.store.record_poll(loop_id, secret, 1, self.store.latest_loop_task(loop_id)["created_at"])
         self.assertEqual(self.start(body).status_code, 200)
         self.finish("green")
         self.kitaru.requests.clear()
@@ -578,6 +590,7 @@ class FargateLaunchTest(StepsTest):
                 loop_id = self.start_with_a_refused_launch(stub, body, key=route)
                 attempt = self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
                 self.store.record_loop_task_arns(loop_id, attempt, task_arn=task_arn)
+                self.store.record_poll(loop_id, secret, 1, self.store.latest_loop_task(loop_id)["created_at"])
                 self.assertEqual(self.start(body, key=route).status_code, 200)
                 self.finish("red")
                 self.assertEqual(self.status(loop_id, SESSION)["next"]["action"], "needs_change")

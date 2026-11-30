@@ -24,6 +24,7 @@ from evalve_backend import loop_models as models, loop_rules
 from evalve_backend.auth import Account, Credential, request_credential, require_account, verify_account
 from evalve_backend.loop_steps import LoopSteps, PreflightRejected, StepUnavailable
 from evalve_backend.store import LoopStart, RunPlan, Store
+from evalve_backend.task_failures import task_summary
 
 
 class LoopRoute(APIRoute):
@@ -52,7 +53,11 @@ class LoopRoute(APIRoute):
 
 
 def errors(*statuses: int) -> dict:
-    return {status: {"model": models.ApiError} for status in statuses}
+    responses = {status: {"model": models.ApiError} for status in statuses}
+    if 422 in responses:
+        # Python versions disagree on this HTTP phrase; the checked-in contract must not.
+        responses[422]["description"] = "Unprocessable Entity"
+    return responses
 
 
 router = APIRouter(
@@ -213,7 +218,7 @@ def _failed_cases(run: dict | None) -> list[dict]:
     return [row for row in (run or {}).get("evidence") or [] if row["passed"] is False]
 
 
-async def _detail(store: Store, loop: dict) -> dict:
+async def _detail(store: Store, loop: dict, request: Request) -> dict:
     decision = _choose(loop) if loop["status"] == "running" else None
     needs = None
     if decision and decision["action"] == "needs_change":
@@ -227,7 +232,12 @@ async def _detail(store: Store, loop: dict) -> dict:
             "overrides_tried": [e["override"] for e in loop["experiments"] if e["number"] > 0],
             "failed_cases": _failed_cases(evidence), "idle_deadline": since + loop_rules.IDLE_LIMIT if since else None,
         }
-    return {**loop, **_totals(loop), "setup": loop["config"], "next": decision, "needs": needs}
+    settings = request.app.state.settings
+    summary = None
+    if settings.executor == "fargate" and settings.fargate is not None:
+        tasks = await to_thread(store.list_loop_tasks, loop["loop_id"])
+        summary = task_summary(tasks, datetime.now(timezone.utc), settings.fargate.liveness_window_seconds)
+    return {**loop, **_totals(loop), "setup": loop["config"], "next": decision, "needs": needs, "loop_task": summary}
 
 
 def _list_item(loop: dict) -> dict:
@@ -278,7 +288,7 @@ async def _submit_first(
     responses={200: {"model": models.LoopDetail, "description": "Start request replayed"}, **errors(403, 409)},
 )
 async def start_loop(
-    body: models.StartLoop, response: Response, caller: SignedIn, store: LoopStore, steps: Steps,
+    body: models.StartLoop, response: Response, request: Request, caller: SignedIn, store: LoopStore, steps: Steps,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
 ):
     """Validate setup and start the Control Experiment. Repeat safely with the same key.
@@ -311,7 +321,7 @@ async def start_loop(
         response.status_code = 200
     elif loop["experiments"][0]["runs"][0]["run_id"] is None:
         raise HTTPException(422, loop["reason"] or "The Loop ended before the Control Run started.")
-    return await _detail(store, loop)
+    return await _detail(store, loop, request)
 
 
 @router.get("", response_model=models.LoopList)
@@ -337,7 +347,7 @@ async def list_loops(
 
 
 @router.get("/{loop_id}", response_model=models.LoopDetail, responses=errors(404))
-async def loop_status(loop_id: str, caller: SignedIn, store: LoopStore, steps: Steps):
+async def loop_status(loop_id: str, request: Request, caller: SignedIn, store: LoopStore, steps: Steps):
     """Read saved status. A call from the Loop owner also moves a running Loop.
 
     With a Bearer credential, the call can drive the Loop: it records a finished Run and starts the
@@ -363,7 +373,7 @@ async def loop_status(loop_id: str, caller: SignedIn, store: LoopStore, steps: S
     if owned and steps is not None and not moved:
         # A drive or a refresh also does this. It changes nothing that the status shows.
         await _step(steps.delete_workers(caller.id, loop_id, caller.credential))
-    return await _detail(store, loop)
+    return await _detail(store, loop, request)
 
 
 @router.get(
@@ -464,7 +474,7 @@ async def propose_experiment(
 
 
 @router.post("/{loop_id}/cancel", response_model=models.LoopDetail, responses=errors(404))
-async def cancel_loop(loop_id: str, caller: SignedIn, store: LoopStore, steps: Steps):
+async def cancel_loop(loop_id: str, request: Request, caller: SignedIn, store: LoopStore, steps: Steps):
     """Cancel a Loop that belongs to the caller. A terminal Loop stays terminal."""
     loop = await _load(store, loop_id, owner=caller.id)
     if loop["status"] == "running":
@@ -472,7 +482,7 @@ async def cancel_loop(loop_id: str, caller: SignedIn, store: LoopStore, steps: S
         loop = await _load(store, loop_id, owner=caller.id)
         if loop["status"] == "running":
             raise HTTPException(503, "Kitaru has not confirmed cancellation. Try again.")
-    return await _detail(store, loop)
+    return await _detail(store, loop, request)
 
 
 @router.get("/{loop_id}/report", response_model=models.LoopReport, responses=errors(404, 409))

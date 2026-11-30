@@ -73,7 +73,7 @@ class RunWorker:
     token_expires_at: datetime
 
 
-# The states in which the secret of a Loop task is valid, and the states that end it.
+# Normal live and ended states. Observed failures retain authentication only until cleanup.
 LIVE_TASK_STATES = ("starting", "alive")
 ENDED_TASK_STATES = ("exited", "stopped", "failed_start")
 
@@ -86,7 +86,8 @@ def validate_task_end(state: str) -> None:
 
 def task_accepts(task: dict | None, loop_status: str | None, secret_hash: str) -> bool:
     """The rule for the secret of a Loop task. `task` is the newest row of the Loop."""
-    return (task is not None and loop_status == "running" and task["state"] in LIVE_TASK_STATES
+    return (task is not None and loop_status == "running"
+            and (task["state"] in LIVE_TASK_STATES or task.get("secret_retained", False))
             and hmac.compare_digest(task["secret_hash"], secret_hash))
 
 
@@ -116,8 +117,17 @@ class Store(Protocol):
                        first_run: RunPlan, *, control_model: str | None = None) -> bool: ...
     def add_run(self, owner: str, loop_id: str, experiment: int, number: int, plan: RunPlan) -> bool: ...
     def record_experiment_id(self, owner: str, loop_id: str, experiment: int, kitaru_id: str) -> bool: ...
-    def record_start_sent(self, owner: str, loop_id: str, experiment: int, run: int, sent_at: datetime) -> bool: ...
+    def record_start_sent(self, owner: str, loop_id: str, experiment: int, run: int, sent_at: datetime, *,
+                          task_attempt: int | None = None) -> bool: ...
     def record_run_id(self, owner: str, loop_id: str, experiment: int, run: int, kitaru_id: str) -> bool: ...
+    def record_run_interruption(self, owner: str, loop_id: str, experiment: int, run: int, reason: str) -> bool:
+        """Checkpoint cancellation's cause before calling Kitaru, so a retry preserves it."""
+        ...
+
+    def record_run_task_attempt(self, owner: str, loop_id: str, experiment: int, run: int, attempt: int) -> bool:
+        """Pin the initial Loop-task attempt of a Run once, before its first submit."""
+        ...
+
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
                     collected_at: datetime, *, needs_change: bool) -> bool:
         """Store the result of a Run and erase the worker tokens of the Run, in one transaction."""
@@ -158,14 +168,22 @@ class Store(Protocol):
         """
         ...
 
-    def end_loop_task(self, loop_id: str, attempt: int, state: str, stop_reason: str | None = None) -> bool:
-        """End the secret of a Loop task that is starting or alive."""
+    def end_loop_task(self, loop_id: str, attempt: int, state: str, stop_reason: str | None = None, *,
+                      terminal_failure: bool = False) -> bool:
+        """Revoke a live or retained secret after replacement or settled cancellation."""
+        ...
+
+    def observe_loop_task(self, loop_id: str, attempt: int, last_poll_at: datetime | None, state: str,
+                          reason: str, *, terminal_failure: bool = False, details: dict | None = None) -> bool:
+        """Record a failure unless a newer poll invalidates it; retain authentication until cleanup."""
         ...
 
     def latest_loop_task(self, loop_id: str) -> dict | None: ...
 
+    def list_loop_tasks(self, loop_id: str) -> list[dict]: ...
+
     def record_loop_task_arns(self, loop_id: str, attempt: int, *, task_definition_arn: str | None = None,
-                              task_arn: str | None = None) -> bool: ...
+                              task_arn: str | None = None, supervisor_precheck: bool | None = None) -> bool: ...
 
     def accepts_loop_task(self, loop_id: str, secret_hash: str) -> bool:
         """Whether a poll with this secret is accepted now. Changes nothing."""
@@ -176,7 +194,8 @@ class Store(Protocol):
         """Record one poll of a Loop task and read its Assignments. None when the secret is refused.
 
         `refused_reason` says that the contract version is refused: the Loop task becomes a failed
-        start with that reason, and the poll gets no Assignment. `last` ends the secret.
+        start with that reason, and the poll gets no Assignment. `last` ends a live task's secret.
+        A task awaiting cleanup keeps authentication but receives no Assignments or heartbeat updates.
         """
         ...
 
@@ -365,7 +384,8 @@ class PostgresStore:
             by_loop[loop_id]["experiments"].append(experiment)
         for run in connection.execute("""
             SELECT loop_id, experiment_number, number, estimated_cost_usd, cohort_version_id,
-                   agent_version_id, submit_started_at, start_sent_at, run_id, result, collected_at, deadline_at
+                   agent_version_id, submit_started_at, start_sent_at, run_id, result, collected_at, deadline_at,
+                   loop_task_start_attempt, interruption_reason
             FROM runs WHERE loop_id = ANY(%s) ORDER BY loop_id, experiment_number, number
         """, (ids,)):
             experiments[run.pop("loop_id"), run.pop("experiment_number")]["runs"].append(run)
@@ -459,14 +479,36 @@ class PostgresStore:
                 WHERE loop_id = %s AND number = %s AND (experiment_id IS NULL OR experiment_id = %s)
             """, (kitaru_id, loop_id, experiment, kitaru_id)).rowcount == 1
 
-    def record_start_sent(self, owner: str, loop_id: str, experiment: int, run: int, sent_at: datetime) -> bool:
+    def record_start_sent(self, owner: str, loop_id: str, experiment: int, run: int, sent_at: datetime, *,
+                          task_attempt: int | None = None) -> bool:
         with self._connect() as connection:
             if _lock_running_loop(connection, owner, loop_id) is None:
                 return False
             return connection.execute("""
-                UPDATE runs SET start_sent_at = %s
+                UPDATE runs SET start_sent_at = %s, loop_task_start_attempt = coalesce(loop_task_start_attempt, %s)
                 WHERE loop_id = %s AND experiment_number = %s AND number = %s AND run_id IS NULL
-            """, (sent_at, loop_id, experiment, run)).rowcount == 1
+            """, (sent_at, task_attempt, loop_id, experiment, run)).rowcount == 1
+
+    def record_run_interruption(self, owner: str, loop_id: str, experiment: int, run: int, reason: str) -> bool:
+        with self._connect() as connection:
+            if _lock_running_loop(connection, owner, loop_id) is None:
+                return False
+            return connection.execute("""
+                UPDATE runs SET interruption_reason = coalesce(interruption_reason, %s)
+                WHERE loop_id = %s AND experiment_number = %s AND number = %s
+                  AND (run_id IS NOT NULL OR start_sent_at IS NOT NULL) AND result IS NULL
+            """, (reason, loop_id, experiment, run)).rowcount == 1
+
+    def record_run_task_attempt(self, owner: str, loop_id: str, experiment: int, run: int, attempt: int) -> bool:
+        with self._connect() as connection:
+            if _lock_running_loop(connection, owner, loop_id) is None:
+                return False
+            return connection.execute("""
+                UPDATE runs SET loop_task_start_attempt = %s
+                WHERE loop_id = %s AND experiment_number = %s AND number = %s AND result IS NULL
+                  AND (loop_task_start_attempt IS NULL OR loop_task_start_attempt = %s)
+                  AND EXISTS (SELECT 1 FROM loop_tasks WHERE loop_id = %s AND attempt = %s)
+            """, (attempt, loop_id, experiment, run, attempt, loop_id, attempt)).rowcount == 1
 
     def record_run_id(self, owner: str, loop_id: str, experiment: int, run: int, kitaru_id: str) -> bool:
         try:
@@ -591,26 +633,50 @@ class PostgresStore:
                 RETURNING attempt
             """, (loop_id, secret_hash, experiment, run, loop_id)).fetchone()["attempt"]
 
-    def end_loop_task(self, loop_id: str, attempt: int, state: str, stop_reason: str | None = None) -> bool:
+    def end_loop_task(self, loop_id: str, attempt: int, state: str, stop_reason: str | None = None, *,
+                      terminal_failure: bool = False) -> bool:
         validate_task_end(state)
         with self._connect() as connection:
             return connection.execute("""
-                UPDATE loop_tasks SET state = %s, stop_reason = %s
-                WHERE loop_id = %s AND attempt = %s AND state = ANY(%s)
-            """, (state, stop_reason, loop_id, attempt, list(LIVE_TASK_STATES))).rowcount == 1
+                UPDATE loop_tasks SET state = %s, stop_reason = %s, terminal_failure = %s, secret_retained = false
+                WHERE loop_id = %s AND attempt = %s AND (state = ANY(%s) OR secret_retained)
+            """, (state, stop_reason, terminal_failure, loop_id, attempt, list(LIVE_TASK_STATES))).rowcount == 1
 
     def latest_loop_task(self, loop_id: str) -> dict | None:
         with self._connect() as connection:
             return _newest_task(connection, loop_id, lock=False)[0]
 
+    def observe_loop_task(self, loop_id: str, attempt: int, last_poll_at: datetime | None, state: str,
+                          reason: str, *, terminal_failure: bool = False, details: dict | None = None) -> bool:
+        validate_task_end(state)
+        with self._connect() as connection:
+            task, status = _newest_task(connection, loop_id, lock=True)
+            if (status != "running" or task is None or task["attempt"] != attempt
+                    or task["state"] not in LIVE_TASK_STATES
+                    or (not terminal_failure and task["last_poll_at"] != last_poll_at)):
+                return False
+            # Keep authentication until replacement or settled cancellation, but give no more Assignments.
+            connection.execute("""
+                UPDATE loop_tasks SET state = %s, stop_reason = %s, terminal_failure = %s, failure_details = %s, secret_retained = true
+                WHERE loop_id = %s AND attempt = %s
+            """, (state, reason, terminal_failure, _jsonb(details) if details is not None else None, loop_id, attempt))
+            return True
+
+    def list_loop_tasks(self, loop_id: str) -> list[dict]:
+        with self._connect() as connection:
+            return list(connection.execute(
+                "SELECT * FROM loop_tasks WHERE loop_id = %s ORDER BY attempt", (loop_id,),
+            ))
+
     def record_loop_task_arns(self, loop_id: str, attempt: int, *, task_definition_arn: str | None = None,
-                              task_arn: str | None = None) -> bool:
+                              task_arn: str | None = None, supervisor_precheck: bool | None = None) -> bool:
         with self._connect() as connection:
             return connection.execute("""
                 UPDATE loop_tasks SET task_definition_arn = coalesce(%s, task_definition_arn),
-                                      task_arn = coalesce(%s, task_arn)
+                                      task_arn = coalesce(%s, task_arn),
+                                      supervisor_precheck = coalesce(%s, supervisor_precheck)
                 WHERE loop_id = %s AND attempt = %s
-            """, (task_definition_arn, task_arn, loop_id, attempt)).rowcount == 1
+            """, (task_definition_arn, task_arn, supervisor_precheck, loop_id, attempt)).rowcount == 1
 
     def accepts_loop_task(self, loop_id: str, secret_hash: str) -> bool:
         with self._connect() as connection:
@@ -623,9 +689,11 @@ class PostgresStore:
             if not task_accepts(task, loop_status, secret_hash):
                 return None
             key = (loop_id, task["attempt"])
+            if task["secret_retained"]:
+                return PollResult()
             if refused_reason is not None:
                 connection.execute("""
-                    UPDATE loop_tasks SET state = 'failed_start', contract_version = %s, stop_reason = %s
+                    UPDATE loop_tasks SET state = 'failed_start', contract_version = %s, stop_reason = %s, terminal_failure = true, secret_retained = true
                     WHERE loop_id = %s AND attempt = %s
                 """, (contract_version, refused_reason, *key))
                 return PollResult()

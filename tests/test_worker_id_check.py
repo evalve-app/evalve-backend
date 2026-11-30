@@ -5,6 +5,7 @@ The tests use the v1 routes, the real Loop steps, a fake Kitaru and a memory sto
 each task of a finished run the worker of its job, and a test then changes a task.
 """
 
+import json
 import unittest
 from unittest import mock
 
@@ -101,14 +102,15 @@ class PassedCheckTest(WorkerIdCheckTest):
         self.kitaru.add_task(sorted(self.kitaru.jobs)[0], "analyzer", "completed", FOREIGN_WORKER)
         self.assertEqual(self.checked(loop_id), ("green", None, None))
 
-    def test_a_run_that_the_score_made_incomplete_gets_no_task_list_call(self):
+    def test_a_run_that_the_score_made_incomplete_reads_only_agent_claim_history(self):
         loop_id = self.started()
         self.finish("incomplete")
         self.tasks("evaluator")[0]["worker_id"] = FOREIGN_WORKER
         mark = len(self.kitaru.requests_to("GET", JOBS))
         self.assertEqual(self.checked(loop_id), ("incomplete", None, None))
-        self.assertEqual(self.task_calls(), [])
-        self.assertEqual(len(self.kitaru.requests_to("GET", JOBS)), mark)
+        self.assertEqual(len(self.task_calls()), 2)
+        self.assertTrue(all('"kind"' in r.url.params["filter"] for r in self.task_calls()))
+        self.assertEqual(len(self.kitaru.requests_to("GET", JOBS)), mark + 1)
 
     def test_a_job_with_more_tasks_than_one_page_is_read_to_its_end(self):
         loop_id = self.started()
@@ -121,7 +123,8 @@ class PassedCheckTest(WorkerIdCheckTest):
         self.kitaru.add_task(job_id, "evaluator", "completed", FOREIGN_WORKER)
         with mock.patch.object(kitaru_api, "PAGE_SIZE", 2):
             self.assertEqual(self.checked(loop_id), ("incomplete", reason(1), 1))
-        pages = [request.url.params.get("cursor") for request in self.task_calls() if job_id in request.url.params["filter"]]
+        pages = [request.url.params.get("cursor") for request in self.task_calls()
+                 if job_id in request.url.params["filter"] and "and" not in json.loads(request.url.params["filter"])]
         self.assertEqual(pages, [None, "2", "4", "6"])
 
 

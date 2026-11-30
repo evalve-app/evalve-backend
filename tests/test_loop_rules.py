@@ -80,6 +80,24 @@ class LoopRulesTest(unittest.TestCase):
         step = self.next_action(cfg, state, "green")
         self.assertEqual((step["action"], step["experiment"], step["green_streak"]), ("stop_success", 0, 2))
 
+    def test_an_unclaimed_incomplete_run_uses_no_budget_but_still_counts(self):
+        state = new_state()
+        run = add_run(state, "incomplete", cost="0", cost_incomplete=True)
+        run["result"]["claimed_agent_tasks"] = 0
+        self.assertEqual(loop_rules.accounted_spend(state), (Decimal("0"), Decimal("0")))
+        self.assertEqual(loop_rules.decide(config(max_runs=1), state)["action"], "stop_attempt_cap")
+        run = add_run(state, "incomplete", cost="0", cost_incomplete=True)
+        run["result"]["claimed_agent_tasks"] = 0
+        self.assertEqual(loop_rules.decide(config(), state)["action"], "stop_incomplete")
+
+    def test_claimed_unknown_or_invalid_claim_counts_are_charged_conservatively(self):
+        for claimed in (1, None, False, "0", -1):
+            with self.subTest(claimed=claimed):
+                state = new_state()
+                run = add_run(state, "incomplete", cost="0.01", cost_incomplete=False)
+                run["result"]["claimed_agent_tasks"] = claimed
+                self.assertEqual(loop_rules.accounted_spend(state), (Decimal("0.01"), Decimal("0.10")))
+
     def test_budget_blocks_next_submission_using_estimated_missing_cost(self):
         cfg, state = config(budget_usd="0.19"), new_state()
         add_run(state, "incomplete", cost="0", cost_incomplete=True)
