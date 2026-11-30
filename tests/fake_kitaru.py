@@ -133,7 +133,8 @@ class FakeKitaru:
     def add_task(self, job_id: str, kind: str, status: str = "completed", worker_id: str | None = None) -> dict:
         """One task of a job, as the task list of Kitaru shows it."""
         task_id = self._new_id("task")
-        self.tasks[task_id] = {"id": task_id, "job_id": job_id, "kind": kind, "status": status, "worker_id": worker_id}
+        self.tasks[task_id] = {"id": task_id, "job_id": job_id, "kind": kind, "status": status, "worker_id": worker_id,
+                               "attempt": 0 if status in ("pending", "queued") else 1}
         return self.tasks[task_id]
 
     def finish(self, run_id: str, outcome: str = "green", cost: str | None = "0.04") -> None:

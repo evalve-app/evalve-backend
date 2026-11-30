@@ -73,6 +73,36 @@ class StoreContract:
         self.assertFalse(self.store.collect_run(OWNER, loop_id, 0, 1, wrong_run, COLLECTED, needs_change=needs_change))
         self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, result, COLLECTED, needs_change=needs_change))
 
+    def test_a_new_poll_invalidates_an_older_stopped_task_observation(self):
+        loop_id = self.start()
+        self.store.add_loop_task(OWNER, loop_id, SECRET_HASH)
+        self.poll(loop_id)
+        self.assertFalse(self.store.observe_loop_task(loop_id, 1, None, "failed_start", "old observation"))
+        self.assertEqual(self.store.latest_loop_task(loop_id)["state"], "alive")
+        details = {"stopCode": "EssentialContainerExited", "containers": [{"exitCode": 2}]}
+        self.assertTrue(self.store.observe_loop_task(loop_id, 1, POLLED, "stopped", "task stopped", details=details))
+        self.assertEqual(self.store.list_loop_tasks(loop_id)[0]["failure_details"], details)
+        self.assertFalse(self.store.accepts_loop_task(loop_id, SECRET_HASH))
+
+    def test_an_interruption_cause_is_durable_and_first_writer_wins(self):
+        loop_id = self.start()
+        self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1")
+        self.assertTrue(self.store.record_run_interruption(OWNER, loop_id, 0, 1, "three tasks stopped"))
+        self.assertTrue(self.store.record_run_interruption(OWNER, loop_id, 0, 1, "different reason"))
+        self.assertFalse(self.store.record_run_interruption("other", loop_id, 0, 1, "other owner"))
+        self.assertEqual(self.store.get_run(OWNER, loop_id, 0, 1)["interruption_reason"], "three tasks stopped")
+
+    def test_a_run_pins_its_initial_task_once_even_when_the_task_is_reused(self):
+        loop_id = self.start()
+        self.store.add_loop_task(OWNER, loop_id, SECRET_HASH)
+        self.assertTrue(self.store.record_run_task_attempt(OWNER, loop_id, 0, 1, 1))
+        self.store.add_loop_task(OWNER, loop_id, "b" * 64)
+        self.assertTrue(self.store.record_run_task_attempt(OWNER, loop_id, 0, 1, 1))
+        self.assertFalse(self.store.record_run_task_attempt(OWNER, loop_id, 0, 1, 2))
+        self.assertFalse(self.store.record_run_task_attempt("other", loop_id, 0, 1, 1))
+        self.assertEqual(self.store.get_run(OWNER, loop_id, 0, 1)["loop_task_start_attempt"], 1)
+        self.assertEqual(self.store.get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["loop_task_start_attempt"], 1)
+
     def test_store_checkpoints_are_readable_by_loop_rules(self):
         loop_id = self.start()
         loop = self.store.get_loop(OWNER, loop_id)
@@ -526,10 +556,10 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
             connection.execute("CREATE TABLE evalve_loops (slug text PRIMARY KEY)")
             connection.execute("INSERT INTO evalve_loops VALUES ('pilot')")
         results = race(lambda: migrations.migrate(self.settings), lambda: migrations.migrate(self.settings))
-        self.assertCountEqual(results, [(1, 2, 3, 4), ()])
+        self.assertCountEqual(results, [(1, 2, 3, 4, 5), ()])
         with self.connect() as connection:
             versions = connection.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
-            self.assertEqual(versions, [(1,), (2,), (3,), (4,)])
+            self.assertEqual(versions, [(1,), (2,), (3,), (4,), (5,)])
             self.assertEqual(connection.execute("SELECT slug FROM evalve_loops").fetchone(), ("pilot",))
 
     def test_upgrade_indexes_existing_loops_across_owners(self):
@@ -541,7 +571,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         other = self.store.start_loop(
             replace(START, owner_account_id="account-2", slug="other"), PLAN,
         )
-        self.assertEqual(migrations.migrate(self.settings), (2, 3, 4))
+        self.assertEqual(migrations.migrate(self.settings), (2, 3, 4, 5))
         self.assertEqual(migrations.migrate(self.settings), ())
         with self.connect() as connection:
             index, = connection.execute("SELECT pg_get_indexdef('loops_created'::regclass)").fetchone()
@@ -557,7 +587,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:3]):
             self.assertEqual(migrations.migrate(self.settings), (1, 2, 3))
         loop_id = self.start()
-        self.assertEqual(migrations.migrate(self.settings), (4,))
+        self.assertEqual(migrations.migrate(self.settings), (4, 5))
         # The store reads and writes the new tables, so it reads the Loop only after the migration.
         self.assertIsNone(self.store.get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["deadline_at"])
         self.collect_control(loop_id)
@@ -566,6 +596,21 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         with self.connect() as connection:
             for table in ("loop_tasks", "run_workers"):
                 self.assertEqual(connection.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))
+
+    def test_upgrade_pins_the_initial_task_of_an_already_running_run_without_using_step_timestamps(self):
+        self.drop_database()
+        create_database(self.settings)
+        with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:4]):
+            migrations.migrate(self.settings)
+        loop_id = self.start()
+        self.store.add_loop_task(OWNER, loop_id, SECRET_HASH)
+        self.store.record_run_id(OWNER, loop_id, 0, 1, "existing-kitaru-run")
+        self.store.add_loop_task(OWNER, loop_id, "b" * 64, experiment=0, run=1)
+        self.store.add_loop_task(OWNER, loop_id, "c" * 64, experiment=0, run=1)
+        self.assertEqual(migrations.migrate(self.settings), (5,))
+        reopened = PostgresStore(self.settings)
+        self.assertEqual(reopened.get_run(OWNER, loop_id, 0, 1)["loop_task_start_attempt"], 1)
+        self.assertEqual(len(reopened.list_loop_tasks(loop_id)), 3)
 
     def test_migration_failure_rolls_back_schema_and_stops_startup(self):
         self.drop_database()

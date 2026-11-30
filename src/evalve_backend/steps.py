@@ -11,7 +11,8 @@ the story sc-283 gives them the setting `EVALVE_EXECUTOR`. A drive registers one
 each job of a Run and stores it, and the Loop task reads the workers as its Assignments. The Run has a
 deadline, and the call that collects a Run deletes its workers. A worker token is never logged.
 Before it stores a green or red result, the collect checks that the workers of the Run ran each task
-that gave the Run its score (the `worker_id` check). A Run that fails the check is `incomplete`.
+that gave the Run its score (the `worker_id` check). A Run that fails the check is `incomplete`. Before collecting an incomplete result, agent-task attempts
+are checked for budget accounting; unknown claim history retains the conservative charge.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from evalve_backend.loop_steps import PreparedStart, StepUnavailable
 from evalve_backend.preflight import preflight, run_spec_hash
 from evalve_backend.settings import Executor
 from evalve_backend.store import RunPlan, RunWorker, Store
+from evalve_backend.task_failures import LoopTaskUnavailable, terminal_failure_reason
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -62,14 +64,14 @@ def rules_state(loop: dict) -> dict:
 
 class LoopTaskLifecycle(Protocol):
     async def ensure_alive(self, loop: dict, agent_version: dict | Callable[[], Awaitable[dict]], *,
-                           before_submit: bool, open_run: tuple[int, int] | None = None) -> None: ...
+                           before_submit: bool, open_run: tuple[int, int] | None = None) -> int | None: ...
 
     async def stop(self, loop_id: str) -> None: ...
 
 
 class NoopLoopTaskLifecycle:
     async def ensure_alive(self, loop: dict, agent_version: dict | Callable[[], Awaitable[dict]], *,
-                           before_submit: bool, open_run: tuple[int, int] | None = None) -> None:
+                           before_submit: bool, open_run: tuple[int, int] | None = None) -> int | None:
         pass
 
     async def stop(self, loop_id: str) -> None:
@@ -130,6 +132,19 @@ class KitaruLoopSteps:
                          loop_task_workers=self._executor == "fargate")
             try:
                 return await action(step)
+            except LoopTaskUnavailable as error:
+                if error.terminal or error.run_limit:
+                    await step.interrupt_task_run(str(error))
+                    if error.terminal:
+                        await step.end("error", str(error))
+                    elif await step.load():
+                        decision = step.decide()
+                        if decision["action"].startswith("stop_"):
+                            await step.end(decision["action"], decision.get("reason"), decision.get("experiment"))
+                        else:
+                            await step.loop_task_lifecycle.stop(step.loop_id)
+                            await step.delete_workers()
+                            await step.publish()
             except KitaruTransient:
                 raise StepUnavailable from None
             except ExecutionFailed as error:
@@ -215,6 +230,12 @@ class _Step:
 
     async def advance(self) -> None:
         """Drive the Loop: do what a refresh does, then start the Run that the rules ask for."""
+        if self.loop_task_workers:
+            if not await self.load():
+                return
+            tasks = await to_thread(self.store.list_loop_tasks, self.loop_id)
+            if reason := terminal_failure_reason(tasks):
+                raise LoopTaskUnavailable(reason, terminal=True)
         decision = await self.settle()
         if decision is None:
             return
@@ -291,11 +312,13 @@ class _Step:
         if not await self.fits_budget(loop_rules.dollars(run["estimated_cost_usd"])):
             return
         agent_version = await self.check_run_spec()
-        await self.loop_task_lifecycle.ensure_alive(self.loop, agent_version, before_submit=True)
+        attempt = await self.loop_task_lifecycle.ensure_alive(self.loop, agent_version, before_submit=True)
         experiment_id = await self.executor.ensure_experiment(self.experiment_spec(experiment))
         await to_thread(self.store.record_experiment_id, self.owner, self.loop_id, number, experiment_id)
         # A cancel waits for this request to settle, so record it before it can be sent.
-        await to_thread(self.store.record_start_sent, self.owner, self.loop_id, number, run["number"], self.now)
+        if not await to_thread(self.store.record_start_sent, self.owner, self.loop_id, number, run["number"], self.now,
+                               task_attempt=attempt if type(attempt) is int else None):
+            raise StepUnavailable
         run_id = await self.executor.submit(experiment_id, self.run_spec(experiment, run), self.known_run_ids(), self.now)
         if await to_thread(self.store.record_run_id, self.owner, self.loop_id, number, run["number"], run_id):
             await self.register_workers(number, run | {"run_id": run_id})
@@ -420,11 +443,12 @@ class _Step:
         experiment = self.loop["experiments"][-1]
         run = experiment["runs"][-1]
         state = self.state()
+        interruption = run.get("interruption_reason")
         try:
             kitaru_run = await self.executor.poll(run["run_id"])
             stopped_at_deadline = False
             if kitaru_run["status"] not in TERMINAL_RUN_STATUSES:
-                if not self.past_deadline(run):
+                if interruption is None and not self.past_deadline(run):
                     return False
                 # A pending task has no timeout in Kitaru, so only the backend ends such a Run.
                 try:
@@ -443,8 +467,8 @@ class _Step:
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions)
             if stopped_at_deadline:
                 # The run is not completed, so the score is already `incomplete`.
-                result["run_error"] = self.deadline_reason(run)
-        # A Run that is already incomplete gets no check and no extra call.
+                result["run_error"] = interruption or self.deadline_reason(run)
+        # Only scored Runs need the worker-ownership check. Incomplete Runs still need claim accounting.
         if self.loop_task_workers and result["outcome"] in ("green", "red"):
             foreign = await self.foreign_tasks(experiment["number"], run)
             if foreign is None:
@@ -452,11 +476,61 @@ class _Step:
             elif foreign:
                 result |= {"outcome": "incomplete", "run_error": FOREIGN_TASKS_REASON.format(count=foreign),
                            "foreign_tasks": foreign}
+        if self.loop_task_workers and result["outcome"] == "incomplete":
+            if interruption:
+                result["run_error"] = interruption
+            result["claimed_agent_tasks"] = (None if result["run_status"] == "missing"
+                                             else await self.claimed_agent_tasks(run))
         after = copy.deepcopy(state)
         after["experiments"][-1]["runs"][-1]["result"] = result
         needs_change = loop_rules.decide(self.config, after)["action"] == "needs_change"
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
                                result, self.now, needs_change=needs_change)
+
+    async def interrupt_task_run(self, reason: str) -> None:
+        """Persist the cause before cancel/collect, retaining it after a lost Kitaru reply."""
+        if not await self.load():
+            return
+        experiment = self.loop["experiments"][-1]
+        run = experiment["runs"][-1]
+        if run["run_id"] is None or run["result"] is not None:
+            return
+        if not await to_thread(self.store.record_run_interruption, self.owner, self.loop_id, experiment["number"],
+                               run["number"], reason):
+            raise StepUnavailable
+        await self.load()
+        try:
+            if not await self.collect():
+                raise StepUnavailable
+        except (KitaruTransient, KitaruRejected):
+            raise StepUnavailable from None
+        await self.load()
+
+    async def claimed_agent_tasks(self, run: dict) -> int | None:
+        """Count tasks ever claimed, not current worker IDs, which a requeue can erase."""
+        try:
+            jobs = await self.api.list_run_jobs(run["run_id"])
+            if len(jobs) != len(self.loop["preflight"]["members"]):
+                return None
+            job_ids = [job.get("id") if isinstance(job, dict) else None for job in jobs]
+            if any(not isinstance(job_id, str) or not job_id for job_id in job_ids) or len(set(job_ids)) != len(job_ids):
+                return None
+            claimed = 0
+            for job_id in job_ids:
+                tasks = await self.api.list_tasks(job_id, kind="agent")
+                if not tasks:
+                    return None
+                for task in tasks:
+                    if not isinstance(task, dict) or task.get("kind") != "agent":
+                        return None
+                    attempt = task.get("attempt")
+                    if type(attempt) is not int or attempt < 0:
+                        return None
+                    claimed += int(attempt > 0)
+            return claimed
+        except (KitaruTransient, KitaruRejected):
+            # Unknown history never earns the zero-claim discount or blocks collection.
+            return None
 
     async def foreign_tasks(self, experiment: int, run: dict) -> int | None:
         """The `worker_id` check: the number of tasks of the Run that a worker outside the Loop ran.

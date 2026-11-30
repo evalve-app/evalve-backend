@@ -89,6 +89,9 @@ class RunResult(BaseModel):
     run_error: str | None = None
     # The tasks of the Run that a worker outside the Loop ran. Only a Run that failed the `worker_id` check has it.
     foreign_tasks: int | None = None
+    claimed_agent_tasks: Annotated[StrictInt, Field(ge=0)] | None = Field(
+        default=None, description="Agent tasks ever claimed, including requeued tasks. Null when history is unknown or absent.",
+    )
     outcome: RunOutcome
     passed: int
     failed: int
@@ -203,7 +206,15 @@ class LoopList(BaseModel):
     next_cursor: str | None
 
 
+class LoopTaskStatus(BaseModel):
+    state: Literal["none", "starting", "alive", "start_failed"]
+    failed_starts: int
+    failed_start_limit: int
+    message: str | None
+
+
 class LoopDetail(LoopSummary):
+    loop_task: LoopTaskStatus | None = None
     setup: StartLoop
     next: LoopNext | None
     needs: NeedsChange | None

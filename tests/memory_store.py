@@ -79,7 +79,7 @@ class MemoryStore(Store):
             "number": number, "estimated_cost_usd": plan.estimated_cost_usd,
             "cohort_version_id": plan.cohort_version_id, "agent_version_id": plan.agent_version_id,
             "submit_started_at": plan.submit_started_at, "start_sent_at": None, "run_id": None,
-            "result": None, "evidence": None, "collected_at": None, "deadline_at": None,
+            "result": None, "evidence": None, "collected_at": None, "deadline_at": None, "loop_task_start_attempt": None, "interruption_reason": None,
         }
 
     def _owned_loop(self, owner, loop_id):
@@ -156,11 +156,30 @@ class MemoryStore(Store):
         parent["experiment_id"] = kitaru_id
         return True
 
-    def record_start_sent(self, owner, loop_id, experiment, run, sent_at):
+    def record_start_sent(self, owner, loop_id, experiment, run, sent_at, *, task_attempt=None):
         saved = self._find_run(self._find_experiment(self._running_loop(owner, loop_id), experiment), run)
         if saved is None or saved["run_id"] is not None:
             return False
         saved["start_sent_at"] = sent_at
+        if saved["loop_task_start_attempt"] is None:
+            saved["loop_task_start_attempt"] = task_attempt
+        return True
+
+    def record_run_interruption(self, owner, loop_id, experiment, run, reason):
+        saved = self._find_run(self._find_experiment(self._running_loop(owner, loop_id), experiment), run)
+        if saved is None or saved["run_id"] is None or saved["result"] is not None:
+            return False
+        if saved["interruption_reason"] is None:
+            saved["interruption_reason"] = reason
+        return True
+
+    def record_run_task_attempt(self, owner, loop_id, experiment, run, attempt):
+        saved = self._find_run(self._find_experiment(self._running_loop(owner, loop_id), experiment), run)
+        if (saved is None or saved["result"] is not None
+                or saved["loop_task_start_attempt"] not in (None, attempt)
+                or not any(t["attempt"] == attempt for t in self._tasks.get(loop_id, []))):
+            return False
+        saved["loop_task_start_attempt"] = attempt
         return True
 
     def record_run_id(self, owner, loop_id, experiment, run, kitaru_id):
@@ -269,31 +288,48 @@ class MemoryStore(Store):
             "task_arn": None, "task_definition_arn": None, "created_at": datetime.now(timezone.utc),
             "first_poll_at": None, "last_poll_at": None, "contract_version": None, "stop_reason": None,
             "experiment_number": experiment, "run_number": run,
+            "terminal_failure": False, "supervisor_precheck": False, "failure_details": None,
         })
         return len(tasks)
 
-    def end_loop_task(self, loop_id, attempt, state, stop_reason=None):
+    def end_loop_task(self, loop_id, attempt, state, stop_reason=None, *, terminal_failure=False):
         validate_task_end(state)
         task = next((item for item in self._tasks.get(loop_id, []) if item["attempt"] == attempt), None)
         if task is None or task["state"] not in LIVE_TASK_STATES:
             return False
-        task.update(state=state, stop_reason=stop_reason)
+        task.update(state=state, stop_reason=stop_reason, terminal_failure=terminal_failure)
         return True
 
     def _newest_task(self, loop_id):
         tasks = self._tasks.get(loop_id)
         return (tasks[-1], self._loops[loop_id]["status"]) if tasks else (None, None)
 
+    def observe_loop_task(self, loop_id, attempt, last_poll_at, state, reason, *, terminal_failure=False, details=None):
+        validate_task_end(state)
+        task, status = self._newest_task(loop_id)
+        if (status != "running" or task is None or task["attempt"] != attempt
+                or task["state"] not in LIVE_TASK_STATES
+                or (not terminal_failure and task["last_poll_at"] != last_poll_at)):
+            return False
+        task.update(state=task["state"] if terminal_failure else state, stop_reason=reason,
+                    terminal_failure=terminal_failure, failure_details=deepcopy(details))
+        return True
+
+    def list_loop_tasks(self, loop_id):
+        return deepcopy(self._tasks.get(loop_id, []))
+
     def latest_loop_task(self, loop_id):
         return deepcopy(self._newest_task(loop_id)[0])
 
-    def record_loop_task_arns(self, loop_id, attempt, *, task_definition_arn=None, task_arn=None):
+    def record_loop_task_arns(self, loop_id, attempt, *, task_definition_arn=None, task_arn=None, supervisor_precheck=None):
         for task in self._tasks.get(loop_id, []):
             if task["attempt"] == attempt:
                 if task_definition_arn is not None:
                     task["task_definition_arn"] = task_definition_arn
                 if task_arn is not None:
                     task["task_arn"] = task_arn
+                if supervisor_precheck is not None:
+                    task["supervisor_precheck"] = supervisor_precheck
                 return True
         return False
 
@@ -305,7 +341,7 @@ class MemoryStore(Store):
         if not task_accepts(task, loop_status, secret_hash):
             return None
         if refused_reason is not None:
-            task.update(state="failed_start", contract_version=contract_version, stop_reason=refused_reason)
+            task.update(state="failed_start", contract_version=contract_version, stop_reason=refused_reason, terminal_failure=True)
             return PollResult()
         task.update(state="exited" if last else "alive", contract_version=contract_version, last_poll_at=polled_at,
                     first_poll_at=task["first_poll_at"] or polled_at)

@@ -284,7 +284,9 @@ class FargateLaunchTest(StepsTest):
         }, **options))
 
     def test_fargate_submission_reuses_only_a_usable_task(self):
-        self.configure_fargate()
+        self.configure_fargate(make_aws_client=lambda *_: SimpleNamespace(
+            describe_tasks=lambda **kw: {"tasks": [{"taskArn": arn, "lastStatus": "RUNNING"} for arn in kw["tasks"]]},
+        ))
         cases = (
             ("starting without ARN", {}, 503),
             ("starting with ARN", {"task_arn": "task-arn"}, 200),
@@ -382,7 +384,7 @@ class FargateLaunchTest(StepsTest):
         self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
         with Stubber(ecs) as stub, patch.object(ecs, "run_task", side_effect=ReadTimeoutError(endpoint_url="ecs")) as launch:
             stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
-            stub.add_client_error("register_task_definition", "AccessDeniedException")
+            stub.add_client_error("register_task_definition", "ServerException", http_status_code=500)
             self.assertEqual(self.start().status_code, 503)
             launch.assert_not_called()
             (loop_id,) = self.store._loops
@@ -436,6 +438,8 @@ class FargateLaunchTest(StepsTest):
             self.assertEqual(first["state"], "alive")
             self.assertEqual(len(self.store._tasks[loop_id]), 1)
 
+            stub.add_response("describe_tasks", {"tasks": [{"taskArn": task_arn, "lastStatus": "RUNNING"}]},
+                              {"cluster": "evalve", "tasks": [task_arn]})
             stub.add_client_error("stop_task", "ServerException",
                                   expected_params={"cluster": "evalve", "task": task_arn})
             stub.add_response("describe_task_definition", {
@@ -470,6 +474,7 @@ class FargateLaunchTest(StepsTest):
                 loop_id = next(reversed(self.store._loops))
                 self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
                 self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+                self.store.record_poll(loop_id, secret, 1, self.store.latest_loop_task(loop_id)["created_at"])
                 self.assertEqual(self.start(body, key=name).status_code, 200)
                 run_id = self.latest_run()
                 self.kitaru.requests.clear()
@@ -515,6 +520,7 @@ class FargateLaunchTest(StepsTest):
         task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/original"
         self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
         self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+        self.store.record_poll(loop_id, secret, 1, self.store.latest_loop_task(loop_id)["created_at"])
         self.assertEqual(self.start(body).status_code, 200)
         self.finish("green")
         self.kitaru.requests.clear()
@@ -551,6 +557,7 @@ class FargateLaunchTest(StepsTest):
                 loop_id = next(reversed(self.store._loops))
                 self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
                 self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+                self.store.record_poll(loop_id, secret, 1, self.store.latest_loop_task(loop_id)["created_at"])
                 self.assertEqual(self.start(body, key=route).status_code, 200)
                 self.finish("red")
                 self.assertEqual(self.status(loop_id, SESSION)["next"]["action"], "needs_change")

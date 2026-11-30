@@ -170,7 +170,13 @@ def accounted_spend(state: dict) -> tuple[Decimal, Decimal]:
             if result := run["result"]:
                 cost = dollars(result["recorded_cost_usd"])
                 recorded += cost
-                charged += max(cost, dollars(run["estimated_cost_usd"])) if result["cost_incomplete"] else cost
+                if result["outcome"] == "incomplete" and "claimed_agent_tasks" in result:
+                    claimed = result["claimed_agent_tasks"]
+                    if type(claimed) is int and claimed == 0:
+                        continue
+                    charged += max(cost, dollars(run["estimated_cost_usd"]))
+                else:
+                    charged += max(cost, dollars(run["estimated_cost_usd"])) if result["cost_incomplete"] else cost
     return recorded, charged
 
 
