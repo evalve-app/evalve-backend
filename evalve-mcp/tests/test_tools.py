@@ -117,9 +117,32 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
             "evalve_loop_start", "evalve_loop_status", "evalve_loop_list",
             "evalve_loop_propose_experiment", "evalve_loop_cancel", "evalve_loop_run_evidence",
         })
-        for name in ("evalve_loop_start", "evalve_loop_status"):
-            for words in ("every minute", "needs_change", "24 hours", "stopped_idle", "already_passing"):
-                self.assertIn(words, tools[name].description)
+        for name in ("evalve_loop_start", "evalve_loop_status", "evalve_loop_propose_experiment"):
+            with self.subTest(tool=name):
+                for words in (
+                    "No tool waits", "same `loop_id`", "once a minute", "Stop polling",
+                    "Bearer credential", "dashboard can refresh", "needs_change", "failed_cases",
+                    "24 hours", "stopped_idle", "already_passing",
+                ):
+                    self.assertIn(words, tools[name].description)
+
+        status = tools["evalve_loop_status"].description
+        for words in (
+            "Kitaru experiment id", "idle_deadline", "winner", "record a finished Run",
+            "start the next Run",
+        ):
+            self.assertIn(words, status)
+
+        self.assertIn("starts the Control Experiment", tools["evalve_loop_start"].description)
+        self.assertIn("first Run of the Experiment", tools["evalve_loop_propose_experiment"].description)
+        self.assertIn("failed Replays and the evaluator explanations", tools["evalve_loop_run_evidence"].description)
+
+        for name, tool in tools.items():
+            with self.subTest(tool=name):
+                description = tool.description.lower().replace("failed_cases", "")
+                for phrase in ("idle limit", "moves a running loop forward"):
+                    self.assertNotIn(phrase, description)
+                self.assertNotRegex(description, r"\bcases?\b")
 
     async def test_the_start_schema_gives_the_tool_policies_that_a_loop_permits(self):
         async with session(FakeBackend()) as client:

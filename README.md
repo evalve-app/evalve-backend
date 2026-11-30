@@ -71,13 +71,15 @@ The server URL must use HTTPS unless the host is localhost. When the server URL 
 | Tool | Route | What it does |
 | --- | --- | --- |
 | `evalve_loop_start` | `POST /v1/loops` | Starts a Loop and returns it at once. |
-| `evalve_loop_status` | `GET /v1/loops/{loop_id}` | The status, the outcome, the next action and each Experiment. For the owner, it also moves the Loop forward. |
+| `evalve_loop_status` | `GET /v1/loops/{loop_id}` | Returns the status, outcome, next action, and each Experiment with its Kitaru experiment ID. With the Loop owner's Bearer credential, it can record a finished Run and start the next one. |
 | `evalve_loop_list` | `GET /v1/loops` | The Loops of the caller, with an optional status filter and a cursor. It reads the caller's account ID from `GET /v1/me` one time. |
 | `evalve_loop_propose_experiment` | `POST /v1/loops/{loop_id}/experiments` | Sends one change (`system_prompt` or `model`) for the next Experiment. |
 | `evalve_loop_cancel` | `POST /v1/loops/{loop_id}/cancel` | Cancels a Loop. |
-| `evalve_loop_run_evidence` | `GET /v1/loops/{loop_id}/experiments/{experiment}/runs/{run}` | The failed cases and the evaluator explanations of one run. |
+| `evalve_loop_run_evidence` | `GET /v1/loops/{loop_id}/experiments/{experiment}/runs/{run}` | The failed Replays and evaluator explanations of one Run. |
 
-Each tool takes the fields of the API body as typed parameters and returns the backend JSON with no change, after the version line when there is one. No tool waits for a Loop to end: the coding agent starts a Loop, then calls `evalve_loop_status` every minute or so.
+Each tool takes the fields of the API body as typed parameters and returns the backend JSON with no change, after the version line when there is one. No tool waits for a Loop to end. After starting a Loop, call `evalve_loop_status` with the same `loop_id` about once a minute while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call with the Loop owner's Bearer credential. The dashboard can refresh the Loop.
+
+When the next action is `needs_change`, read the failed Replays in `failed_cases` and propose an Experiment. The status includes the wait deadline in `needs.idle_deadline`. If the Loop waits more than 24 hours for a change, it ends as `stopped_idle`. If the outcome is `already_passing`, the agent passed without a change. When a change passes, `winner` shows the change.
 
 - **Repeats.** On a `503`, a connection error or a time limit, the server repeats the call after 2 seconds and then after 5 seconds. Then the tool returns a message that says the Loop is not lost. The time limit is 60 seconds for a start and a proposal, and 15 seconds for each other call.
 - **One Loop for each start call.** The repeats of one `evalve_loop_start` call send the same `Idempotency-Key`. A second tool call sends a new key, and the backend then answers `409` because the name is in use.
