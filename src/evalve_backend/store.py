@@ -164,6 +164,9 @@ class Store(Protocol):
 
     def latest_loop_task(self, loop_id: str) -> dict | None: ...
 
+    def record_loop_task_arns(self, loop_id: str, attempt: int, *, task_definition_arn: str | None = None,
+                              task_arn: str | None = None) -> bool: ...
+
     def accepts_loop_task(self, loop_id: str, secret_hash: str) -> bool:
         """Whether a poll with this secret is accepted now. Changes nothing."""
         ...
@@ -599,6 +602,15 @@ class PostgresStore:
     def latest_loop_task(self, loop_id: str) -> dict | None:
         with self._connect() as connection:
             return _newest_task(connection, loop_id, lock=False)[0]
+
+    def record_loop_task_arns(self, loop_id: str, attempt: int, *, task_definition_arn: str | None = None,
+                              task_arn: str | None = None) -> bool:
+        with self._connect() as connection:
+            return connection.execute("""
+                UPDATE loop_tasks SET task_definition_arn = coalesce(%s, task_definition_arn),
+                                      task_arn = coalesce(%s, task_arn)
+                WHERE loop_id = %s AND attempt = %s
+            """, (task_definition_arn, task_arn, loop_id, attempt)).rowcount == 1
 
     def accepts_loop_task(self, loop_id: str, secret_hash: str) -> bool:
         with self._connect() as connection:

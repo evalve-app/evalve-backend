@@ -287,6 +287,16 @@ class MemoryStore(Store):
     def latest_loop_task(self, loop_id):
         return deepcopy(self._newest_task(loop_id)[0])
 
+    def record_loop_task_arns(self, loop_id, attempt, *, task_definition_arn=None, task_arn=None):
+        for task in self._tasks.get(loop_id, []):
+            if task["attempt"] == attempt:
+                if task_definition_arn is not None:
+                    task["task_definition_arn"] = task_definition_arn
+                if task_arn is not None:
+                    task["task_arn"] = task_arn
+                return True
+        return False
+
     def accepts_loop_task(self, loop_id, secret_hash):
         return task_accepts(*self._newest_task(loop_id), secret_hash)
 

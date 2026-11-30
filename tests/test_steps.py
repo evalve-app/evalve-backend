@@ -14,8 +14,13 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import boto3
+from botocore.exceptions import ReadTimeoutError
+from botocore.stub import ANY, Stubber
+
 from evalve_backend import loop_rules
 from evalve_backend.loop_steps import StepUnavailable
+from evalve_backend.loop_tasks import hash_secret
 from evalve_backend.settings import FargateSettings
 from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, FakeKitaru
 from helpers import TOKEN, client
@@ -266,15 +271,20 @@ class FargateLaunchTest(StepsTest):
         self.assertIsNone(run["start_sent_at"])
         self.assertIsNone(run["result"])
 
-    def test_fargate_submission_reuses_only_a_usable_task(self):
+    def configure_fargate(self, **options):
         self.api = self.enterContext(client(self.kitaru, store=self.store, app_settings={
             "executor": "fargate",
+            "aws_region": "us-east-1",
+            "agent_image_repository": "123456789012.dkr.ecr.us-east-1.amazonaws.com/agents",
             "fargate": FargateSettings(
                 public_url="https://example.com/evalve", kitaru_public_url="https://example.com",
                 cluster="evalve", subnet="subnet-1234", security_group="sg-1234",
                 execution_role_arn="arn:aws:iam::123456789012:role/evalve-loop-task", log_group="/evalve/loop-task",
             ),
-        }))
+        }, **options))
+
+    def test_fargate_submission_reuses_only_a_usable_task(self):
+        self.configure_fargate()
         cases = (
             ("starting without ARN", {}, 503),
             ("starting with ARN", {"task_arn": "task-arn"}, 200),
@@ -295,6 +305,101 @@ class FargateLaunchTest(StepsTest):
                     task[field] = task[field] - value if isinstance(value, timedelta) else value
                 reply = self.start(body, key=name)
                 self.assertEqual(reply.status_code, expected_status, reply.text)
+
+    def test_a_rejected_ecs_launch_is_retried_before_submitting_to_kitaru(self):
+        digest = "sha256:" + "a" * 64
+        family = "evalve-loop-task-" + "a" * 32
+        definition_arn = f"arn:aws:ecs:us-east-1:123456789012:task-definition/{family}:1"
+        task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/test-task"
+        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = digest
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        stub = Stubber(ecs)
+        requested_definition = {}
+        launch_tokens = []
+        secrets = []
+
+        def register(**kwargs):
+            (loop_id,) = self.store._loops
+            task = self.store.latest_loop_task(loop_id)
+            self.assertEqual((task["state"], task["task_definition_arn"]), ("starting", None))
+            requested_definition.update(kwargs)
+            return register_task_definition(**kwargs)
+
+        def launch(**kwargs):
+            (loop_id,) = self.store._loops
+            task = self.store.latest_loop_task(loop_id)
+            self.assertEqual(task["task_definition_arn"], definition_arn)
+            self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
+            self.assertEqual(kwargs["networkConfiguration"]["awsvpcConfiguration"]["assignPublicIp"], "ENABLED")
+            override, = kwargs["overrides"]["containerOverrides"]
+            environment = {item["name"]: item["value"] for item in override["environment"]}
+            self.assertEqual(len(environment), 8)
+            self.assertEqual(environment["EVALVE_LOOP_ID"], loop_id)
+            secret = environment["EVALVE_LOOP_TASK_SECRET"]
+            self.assertEqual(task["secret_hash"], hash_secret(secret))
+            launch_tokens.append(kwargs["clientToken"])
+            secrets.append(secret)
+            return run_task(**kwargs)
+
+        register_task_definition = ecs.register_task_definition
+        run_task = ecs.run_task
+        stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.",
+                              expected_params={"taskDefinition": family})
+        stub.add_response("register_task_definition", {"taskDefinition": {"taskDefinitionArn": definition_arn}}, None)
+        stub.add_response("run_task", {"failures": [{"reason": "capacity"}]}, None)
+        with stub, patch.object(ecs, "register_task_definition", side_effect=register), \
+                patch.object(ecs, "run_task", side_effect=launch):
+            self.assertEqual(self.start().status_code, 503)
+            (loop_id,) = self.store._loops
+            failed = self.store.latest_loop_task(loop_id)
+            self.assertEqual((failed["state"], failed["task_arn"]), ("failed_start", None))
+            self.assertFalse(self.store.accepts_loop_task(loop_id, failed["secret_hash"]))
+            self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
+            stub.add_response("describe_task_definition", {
+                "taskDefinition": requested_definition | {"taskDefinitionArn": definition_arn},
+            }, {"taskDefinition": family})
+            stub.add_response("run_task", {"tasks": [{"taskArn": task_arn}]}, {
+                "cluster": "evalve", "taskDefinition": definition_arn, "launchType": "FARGATE", "count": 1,
+                "networkConfiguration": ANY, "clientToken": ANY, "tags": ANY, "overrides": ANY,
+            })
+            reply = self.start()
+            self.assertEqual(reply.status_code, 200, reply.text)
+            stub.assert_no_pending_responses()
+
+        self.assertEqual(len(set(launch_tokens)), 2)
+        self.assertEqual(len(set(secrets)), 2)
+        attempt = self.store.latest_loop_task(loop_id)
+        self.assertEqual((attempt["attempt"], attempt["task_arn"]), (2, task_arn))
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
+    def test_registration_error_and_launch_timeout_leave_failed_attempts(self):
+        digest = "sha256:" + "b" * 64
+        family = "evalve-loop-task-" + "b" * 32
+        definition_arn = f"arn:aws:ecs:us-east-1:123456789012:task-definition/{family}:1"
+        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = digest
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        with Stubber(ecs) as stub, patch.object(ecs, "run_task", side_effect=ReadTimeoutError(endpoint_url="ecs")) as launch:
+            stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
+            stub.add_client_error("register_task_definition", "AccessDeniedException")
+            self.assertEqual(self.start().status_code, 503)
+            launch.assert_not_called()
+            (loop_id,) = self.store._loops
+            first = self.store.latest_loop_task(loop_id)
+            self.assertEqual((first["state"], first["task_definition_arn"]), ("failed_start", None))
+
+            stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
+            stub.add_response("register_task_definition", {"taskDefinition": {"taskDefinitionArn": definition_arn}})
+            self.assertEqual(self.start().status_code, 503)
+            launch.assert_called_once()
+            stub.assert_no_pending_responses()
+
+        second = self.store.latest_loop_task(loop_id)
+        self.assertEqual((second["state"], second["task_definition_arn"]), ("failed_start", definition_arn))
+        self.assertIsNone(second["task_arn"])
+        self.assertNotEqual(first["secret_hash"], second["secret_hash"])
+        self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
 
 
 class RestartSafetyTest(StepsTest):

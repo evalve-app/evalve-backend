@@ -60,11 +60,11 @@ def rules_state(loop: dict) -> dict:
 
 
 class LoopTaskLifecycle(Protocol):
-    async def ensure_alive(self, loop: dict, *, before_submit: bool) -> None: ...
+    async def ensure_alive(self, loop: dict, agent_version: dict, *, before_submit: bool) -> None: ...
 
 
 class NoopLoopTaskLifecycle:
-    async def ensure_alive(self, loop: dict, *, before_submit: bool) -> None:
+    async def ensure_alive(self, loop: dict, agent_version: dict, *, before_submit: bool) -> None:
         pass
 
 
@@ -258,8 +258,8 @@ class _Step:
             return
         if not await self.fits_budget(loop_rules.dollars(run["estimated_cost_usd"])):
             return
-        await self.check_run_spec()
-        await self.loop_task_lifecycle.ensure_alive(self.loop, before_submit=True)
+        agent_version = await self.check_run_spec()
+        await self.loop_task_lifecycle.ensure_alive(self.loop, agent_version, before_submit=True)
         experiment_id = await self.executor.ensure_experiment(self.experiment_spec(experiment))
         await to_thread(self.store.record_experiment_id, self.owner, self.loop_id, number, experiment_id)
         # A cancel waits for this request to settle, so record it before it can be sent.
@@ -352,7 +352,7 @@ class _Step:
             return False
         return True
 
-    async def check_run_spec(self) -> None:
+    async def check_run_spec(self) -> dict:
         checked = self.loop["preflight"]
         try:
             version = await self.api.get_agent_version(checked["agent_version_id"])
@@ -360,6 +360,7 @@ class _Step:
             raise ExecutionFailed("The agent version of the Loop no longer exists in Kitaru.") from None
         if run_spec_hash(version) != checked["run_spec_hash"]:
             raise ExecutionFailed("The agent version's run spec changed after the Loop started.")
+        return version
 
     def experiment_spec(self, experiment: dict) -> ExperimentSpec:
         return ExperimentSpec(

@@ -53,7 +53,7 @@ def create_app(
             if loop_steps is None:
                 lifecycle = None
                 if executor == "fargate" and settings.fargate is not None:
-                    lifecycle = FargateLoopTaskLifecycle(app.state.loop_store, settings.fargate)
+                    lifecycle = FargateLoopTaskLifecycle(app.state.loop_store, settings, make_aws_client)
                 # The Loop steps call the same Kitaru server with each caller's own key.
                 app.state.loop_steps = KitaruLoopSteps(
                     kitaru, app.state.loop_store, settings.kitaru_url,
