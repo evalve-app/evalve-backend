@@ -13,6 +13,13 @@ FARGATE = {
     "EVALVE_AWS_REGION": "eu-central-1",
     "EVALVE_AGENT_IMAGE_REPOSITORY": "123456789012.dkr.ecr.eu-central-1.amazonaws.com/evalve/agents",
     "EVALVE_AGENT_IMAGE_PUSH_ROLE_ARN": "arn:aws:iam::123456789012:role/evalve-agent-image-push",
+    "EVALVE_PUBLIC_URL": "https://example.com/evalve/",
+    "EVALVE_KITARU_PUBLIC_URL": "https://example.com/",
+    "EVALVE_ECS_CLUSTER": "evalve",
+    "EVALVE_LOOP_TASK_SUBNET": "subnet-1234",
+    "EVALVE_LOOP_TASK_SECURITY_GROUP": "sg-1234",
+    "EVALVE_LOOP_TASK_EXECUTION_ROLE_ARN": "arn:aws:iam::123456789012:role/evalve-loop-task",
+    "EVALVE_LOOP_TASK_LOG_GROUP": "/evalve/loop-task",
 }
 
 
@@ -62,6 +69,7 @@ class SettingsTest(unittest.TestCase):
         settings = Settings.from_environment(ENV | {"EVALVE_AGENT_IMAGE_REPOSITORY": "not a repository"})
         self.assertEqual(settings.executor, "kitaru")
         self.assertIsNone(settings.agent_image_repository)
+        self.assertIsNone(settings.fargate)
 
     def test_the_executor_must_be_kitaru_or_fargate(self):
         with self.assertRaisesRegex(SettingsError, "^EVALVE_EXECUTOR must be kitaru or fargate.$"):
@@ -85,9 +93,23 @@ class SettingsTest(unittest.TestCase):
     def test_fargate_names_each_missing_aws_setting(self):
         with self.assertRaisesRegex(SettingsError, (
             "^With EVALVE_EXECUTOR=fargate, set EVALVE_AWS_REGION, EVALVE_AGENT_IMAGE_REPOSITORY, "
-            "EVALVE_AGENT_IMAGE_PUSH_ROLE_ARN.$"
+            "EVALVE_AGENT_IMAGE_PUSH_ROLE_ARN, EVALVE_PUBLIC_URL, EVALVE_KITARU_PUBLIC_URL, "
+            "EVALVE_ECS_CLUSTER, EVALVE_LOOP_TASK_SUBNET, EVALVE_LOOP_TASK_SECURITY_GROUP, "
+            "EVALVE_LOOP_TASK_EXECUTION_ROLE_ARN, EVALVE_LOOP_TASK_LOG_GROUP.$"
         )):
             Settings.from_environment(ENV | {"EVALVE_EXECUTOR": "fargate"})
+
+    def test_fargate_reads_loop_task_settings_and_defaults(self):
+        settings = Settings.from_environment(ENV | FARGATE | {"EVALVE_LOOP_TASK_START_GRACE_SECONDS": "120"})
+        self.assertEqual(settings.fargate.public_url, "https://example.com/evalve")
+        self.assertEqual(settings.fargate.kitaru_public_url, "https://example.com")
+        self.assertEqual(settings.fargate.cluster, "evalve")
+        self.assertEqual(settings.fargate.start_grace_seconds, 120)
+        self.assertEqual(settings.fargate.liveness_window_seconds, 30)
+        self.assertEqual(settings.fargate.hard_lifetime_seconds, 90600)
+
+        with self.assertRaisesRegex(SettingsError, "^EVALVE_LOOP_TASK_CPU must be a positive integer.$"):
+            Settings.from_environment(ENV | FARGATE | {"EVALVE_LOOP_TASK_CPU": "0"})
 
     def test_the_repository_can_be_in_each_partition_of_aws(self):
         for repository in ("123456789012.dkr.ecr.cn-north-1.amazonaws.com.cn/agents",

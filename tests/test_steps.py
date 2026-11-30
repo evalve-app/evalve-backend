@@ -11,8 +11,12 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from evalve_backend import loop_rules
+from evalve_backend.loop_steps import StepUnavailable
+from evalve_backend.settings import FargateSettings
 from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, FakeKitaru
 from helpers import TOKEN, client
 from memory_store import MemoryStore
@@ -241,6 +245,56 @@ class PassingTest(StepsTest):
             detail = self.status(loop_id)
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "already_passing"))
         self.assertEqual(self.outcomes(loop_id), [["green", "incomplete", "green"]])
+
+
+class FargateLaunchTest(StepsTest):
+    EXECUTOR = "fargate"
+
+    def test_a_failed_task_launch_leaves_the_first_run_pending(self):
+        lifecycle = SimpleNamespace(ensure_alive=AsyncMock(side_effect=StepUnavailable))
+        with patch.object(self.api.app.state.loop_steps, "_loop_task_lifecycle", lifecycle, create=True):
+            reply = self.start()
+
+        lifecycle.ensure_alive.assert_awaited_once()
+        self.assertEqual(reply.status_code, 503, reply.text)
+        self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
+        (loop_id,) = self.store._loops
+        loop = self.stored(loop_id)
+        self.assertEqual(loop["status"], "running")
+        (run,) = loop["experiments"][0]["runs"]
+        self.assertIsNone(run["run_id"])
+        self.assertIsNone(run["start_sent_at"])
+        self.assertIsNone(run["result"])
+
+    def test_fargate_submission_reuses_only_a_usable_task(self):
+        self.api = self.enterContext(client(self.kitaru, store=self.store, app_settings={
+            "executor": "fargate",
+            "fargate": FargateSettings(
+                public_url="https://example.com/evalve", kitaru_public_url="https://example.com",
+                cluster="evalve", subnet="subnet-1234", security_group="sg-1234",
+                execution_role_arn="arn:aws:iam::123456789012:role/evalve-loop-task", log_group="/evalve/loop-task",
+            ),
+        }))
+        cases = (
+            ("starting without ARN", {}, 503),
+            ("starting with ARN", {"task_arn": "task-arn"}, 200),
+            ("alive without ARN", {"state": "alive"}, 200),
+            ("alive past soft lifetime", {"state": "alive", "created_at": timedelta(days=2)}, 503),
+            ("stale heartbeat", {"state": "alive", "last_poll_at": timedelta(minutes=1)}, 503),
+        )
+        for name, changes, expected_status in cases:
+            with self.subTest(name=name):
+                body = {"name": name}
+                self.assertEqual(self.start(body, key=name).status_code, 503)
+                loop_id = next(reversed(self.store._loops))
+                loop = self.stored(loop_id)
+                self.store.add_loop_task(loop["owner_account_id"], loop_id, "test-hash")
+                task = self.store._tasks[loop_id][0]
+                task["last_poll_at"] = task["created_at"]
+                for field, value in changes.items():
+                    task[field] = task[field] - value if isinstance(value, timedelta) else value
+                reply = self.start(body, key=name)
+                self.assertEqual(reply.status_code, expected_status, reply.text)
 
 
 class RestartSafetyTest(StepsTest):

@@ -3,7 +3,7 @@
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Literal, get_args
 from urllib.parse import urlsplit
 
@@ -22,6 +22,26 @@ _IAM_ROLE_ARN = re.compile(r"arn:aws[a-z-]*:iam::[0-9]{12}:role/[\w+=,.@/-]{1,51
 
 class SettingsError(Exception):
     """A setting is missing or invalid. The message never includes a value."""
+
+
+@dataclass(frozen=True)
+class FargateSettings:
+    public_url: str
+    kitaru_public_url: str
+    cluster: str
+    subnet: str
+    security_group: str
+    execution_role_arn: str
+    log_group: str
+    cpu: int = 1024
+    memory: int = 4096
+    max_replays: int = 10
+    poll_interval_seconds: int = 5
+    idle_timeout_seconds: int = 900
+    liveness_window_seconds: int = 30
+    start_grace_seconds: int = 300
+    soft_lifetime_seconds: int = 86400
+    hard_lifetime_seconds: int = 90600
 
 
 @dataclass(frozen=True)
@@ -49,6 +69,7 @@ class Settings:
     agent_image_repository: str | None = None
     # The push-only role that the backend assumes to give `evalve build` an ECR token (sc-487).
     agent_image_push_role_arn: str | None = None
+    fargate: FargateSettings | None = None
 
     @property
     def agent_image_registry(self) -> str | None:
@@ -109,11 +130,21 @@ class Settings:
 
 
 def _aws_settings(env: Mapping[str, str]) -> dict:
-    required = ("EVALVE_AWS_REGION", "EVALVE_AGENT_IMAGE_REPOSITORY", "EVALVE_AGENT_IMAGE_PUSH_ROLE_ARN")
+    shared = ("EVALVE_AWS_REGION", "EVALVE_AGENT_IMAGE_REPOSITORY", "EVALVE_AGENT_IMAGE_PUSH_ROLE_ARN")
+    task_settings = {
+        "public_url": "EVALVE_PUBLIC_URL",
+        "kitaru_public_url": "EVALVE_KITARU_PUBLIC_URL",
+        "cluster": "EVALVE_ECS_CLUSTER",
+        "subnet": "EVALVE_LOOP_TASK_SUBNET",
+        "security_group": "EVALVE_LOOP_TASK_SECURITY_GROUP",
+        "execution_role_arn": "EVALVE_LOOP_TASK_EXECUTION_ROLE_ARN",
+        "log_group": "EVALVE_LOOP_TASK_LOG_GROUP",
+    }
+    required = (*shared, *task_settings.values())
     missing = [name for name in required if not env.get(name, "").strip()]
     if missing:
         raise SettingsError("With EVALVE_EXECUTOR=fargate, set " + ", ".join(missing) + ".")
-    region, repository, role_arn = (env[name].strip() for name in required)
+    region, repository, role_arn = (env[name].strip() for name in shared)
     if not _ECR_REPOSITORY.fullmatch(repository):
         raise SettingsError(
             "EVALVE_AGENT_IMAGE_REPOSITORY must be the URI of an ECR repository, "
@@ -121,7 +152,38 @@ def _aws_settings(env: Mapping[str, str]) -> dict:
         )
     if not _IAM_ROLE_ARN.fullmatch(role_arn):
         raise SettingsError("EVALVE_AGENT_IMAGE_PUSH_ROLE_ARN must be the ARN of an IAM role.")
-    return {"aws_region": region, "agent_image_repository": repository, "agent_image_push_role_arn": role_arn}
+    task = {field: env[name].strip() for field, name in task_settings.items()}
+    if not _IAM_ROLE_ARN.fullmatch(task["execution_role_arn"]):
+        raise SettingsError("EVALVE_LOOP_TASK_EXECUTION_ROLE_ARN must be the ARN of an IAM role.")
+    for field in ("public_url", "kitaru_public_url"):
+        task[field] = task[field].rstrip("/")
+        try:
+            target = urlsplit(task[field])
+            valid = (target.scheme in ("http", "https") and bool(target.hostname)
+                     and target.username is None and not (target.query or target.fragment))
+            if field == "public_url":
+                valid = valid and target.path.endswith("/evalve")
+        except ValueError:
+            valid = False
+        if not valid:
+            raise SettingsError(f"{task_settings[field]} must be a valid public URL"
+                                + (" ending in /evalve." if field == "public_url" else "."))
+    for definition in fields(FargateSettings):
+        field = definition.name
+        if field in task:
+            continue
+        name = f"EVALVE_LOOP_TASK_{field.upper()}"
+        try:
+            value = int(env.get(name, str(definition.default)))
+        except ValueError:
+            value = 0
+        if value <= 0:
+            raise SettingsError(f"{name} must be a positive integer.")
+        task[field] = value
+    return {
+        "aws_region": region, "agent_image_repository": repository, "agent_image_push_role_arn": role_arn,
+        "fargate": FargateSettings(**task),
+    }
 
 
 def _repository_part(repository: str | None, part: str) -> str | None:

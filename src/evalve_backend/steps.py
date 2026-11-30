@@ -21,6 +21,7 @@ import logging
 from asyncio import to_thread
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from typing import Protocol
 
 import httpx
 
@@ -58,17 +59,29 @@ def rules_state(loop: dict) -> dict:
     }
 
 
+class LoopTaskLifecycle(Protocol):
+    async def ensure_alive(self, loop: dict, *, before_submit: bool) -> None: ...
+
+
+class NoopLoopTaskLifecycle:
+    async def ensure_alive(self, loop: dict, *, before_submit: bool) -> None:
+        pass
+
+
 class KitaruLoopSteps:
     """The LoopSteps of the v1 API. The Runs are Kitaru experiment runs, on the executor of the deployment."""
 
     def __init__(self, kitaru: httpx.AsyncClient, store: Store, kitaru_url: str,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc), *,
-                 executor: Executor = "kitaru"):
+                 executor: Executor = "kitaru", loop_task_lifecycle: LoopTaskLifecycle | None = None):
         self._kitaru = kitaru
         self._store = store
         self._kitaru_url = kitaru_url
         self._clock = clock
         self._executor = executor
+        self._loop_task_lifecycle = (
+            NoopLoopTaskLifecycle() if loop_task_lifecycle is None else loop_task_lifecycle
+        )
 
     async def preflight(self, config: dict, account: Account, credential: Credential) -> PreparedStart:
         try:
@@ -102,6 +115,7 @@ class KitaruLoopSteps:
         try:
             api = KitaruApi(self._kitaru, credential)
             step = _Step(self._store, api, KitaruExecutor(api), owner, loop_id, self._clock(),
+                         loop_task_lifecycle=self._loop_task_lifecycle,
                          loop_task_workers=self._executor == "fargate")
             try:
                 await action(step)
@@ -119,9 +133,10 @@ class _Step:
     """One locked call on one Loop. `loop` is reloaded from the store after each write."""
 
     def __init__(self, store: Store, api: KitaruApi, executor: KitaruExecutor, owner: str, loop_id: str, now: datetime,
-                 *, loop_task_workers: bool = False):
+                 *, loop_task_lifecycle: LoopTaskLifecycle, loop_task_workers: bool = False):
         self.store, self.api, self.executor = store, api, executor
         self.owner, self.loop_id, self.now = owner, loop_id, now
+        self.loop_task_lifecycle = loop_task_lifecycle
         # True when a Loop task runs the Runs, so each job of a Run needs a worker from the backend.
         self.loop_task_workers = loop_task_workers
         self.loop: dict = {}
@@ -244,6 +259,7 @@ class _Step:
         if not await self.fits_budget(loop_rules.dollars(run["estimated_cost_usd"])):
             return
         await self.check_run_spec()
+        await self.loop_task_lifecycle.ensure_alive(self.loop, before_submit=True)
         experiment_id = await self.executor.ensure_experiment(self.experiment_spec(experiment))
         await to_thread(self.store.record_experiment_id, self.owner, self.loop_id, number, experiment_id)
         # A cancel waits for this request to settle, so record it before it can be sent.

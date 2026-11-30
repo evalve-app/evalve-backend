@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from evalve_backend import __version__, aws, database
 from evalve_backend.agent_images_api import router as agent_images_router
 from evalve_backend.auth import CSRF_HEADER, Account, require_account
+from evalve_backend.fargate_loop_tasks import FargateLoopTaskLifecycle
 from evalve_backend.loop_task_api import SECURITY_SCHEME as LOOP_TASK_SECRET, router as loop_task_router
 from evalve_backend.loops_api import router as loops_router
 from evalve_backend.loop_steps import LoopSteps
@@ -32,12 +33,12 @@ def create_app(
     database_ping: Callable[[Settings], bool] = database.ping,
     store: Store | None = None,
     loop_steps: LoopSteps | None = None,
-    executor: Executor = "kitaru",
+    executor: Executor | None = None,
     make_aws_client: aws.ClientFactory = aws.client,
 ) -> FastAPI:
-    """Build the app. `executor` says where the Loop steps execute the Runs. It is `kitaru` until the
-    story sc-283 gives the Loop steps the setting `EVALVE_EXECUTOR`, and the tests of the workers of a
-    Run set `fargate`. The push credential route already reads the setting."""
+    """Build the app. The executor override lets tests exercise Fargate worker registration in isolation."""
+    executor = settings.executor if executor is None else executor
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         # trust_env is off so a proxy variable can never reroute a credential.
@@ -50,9 +51,13 @@ def create_app(
             kitaru.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
             app.state.kitaru = kitaru
             if loop_steps is None:
+                lifecycle = None
+                if executor == "fargate" and settings.fargate is not None:
+                    lifecycle = FargateLoopTaskLifecycle(app.state.loop_store, settings.fargate)
                 # The Loop steps call the same Kitaru server with each caller's own key.
                 app.state.loop_steps = KitaruLoopSteps(
-                    kitaru, app.state.loop_store, settings.kitaru_url, executor=executor)
+                    kitaru, app.state.loop_store, settings.kitaru_url,
+                    executor=executor, loop_task_lifecycle=lifecycle)
             yield
 
     app = FastAPI(
