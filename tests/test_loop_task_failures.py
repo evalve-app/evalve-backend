@@ -3,6 +3,9 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from pathlib import Path
+import os
+import select
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -506,3 +509,49 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
         self.assertEqual(self.launch.call_count, 3)
         self.assertFalse(self.store.accepts_loop_task(loop_id, self.store.latest_loop_task(loop_id)["secret_hash"]))
         self.stub.assert_no_pending_responses()
+
+    def test_the_launch_check_waits_for_supervisor_drain_after_direct_or_group_shutdown_signals(self):
+        self.queue_launch()
+        self.started()
+        entry = self.register.call_args.kwargs["containerDefinitions"][0]["entryPoint"]
+        with TemporaryDirectory(prefix="evalve-sc271-drain-") as directory:
+            script = Path(directory) / "supervisor.py"
+            script.write_text("""import os, signal, time
+signals = []
+def stop(signum, frame):
+    signals.append(signum)
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+print(os.getpid(), flush=True)
+while not signals:
+    time.sleep(0.01)
+time.sleep(0.2)
+print(f"drained after {len(signals)} signal", flush=True)
+""")
+            command = [sys.executable, *entry[entry.index("-c"):-1], str(script)]
+            for shutdown in (signal.SIGTERM, signal.SIGINT):
+                for group in (False, True):
+                    with self.subTest(signal=shutdown, group=group):
+                        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                                   text=True, start_new_session=True)
+                        child_pid = None
+                        try:
+                            readable, _, _ = select.select([process.stdout], [], [], 5)
+                            self.assertTrue(readable, "The Supervisor did not become ready.")
+                            child_pid = int(process.stdout.readline())
+                            if group:
+                                os.killpg(process.pid, shutdown)
+                            else:
+                                process.send_signal(shutdown)
+                            output, errors = process.communicate(timeout=3)
+                            self.assertEqual(process.returncode, 0, errors)
+                            self.assertEqual(output, "drained after 1 signal\n")
+                        finally:
+                            # A failed assertion must not leave an isolated Supervisor behind.
+                            for process_group in (process.pid, child_pid):
+                                if process_group is not None:
+                                    try:
+                                        os.killpg(process_group, signal.SIGKILL)
+                                    except ProcessLookupError:
+                                        pass
+                            process.communicate(timeout=3)

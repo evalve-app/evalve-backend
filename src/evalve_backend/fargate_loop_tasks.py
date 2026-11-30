@@ -22,14 +22,34 @@ CONTAINER = "supervisor"
 SUPERVISOR_PATH = "/opt/evalve/supervisor.py"
 MISSING_SUPERVISOR_EXIT = 78
 # Runs outside the image's Supervisor, so absence has a signal distinct from Python's generic exit 2.
-SUPERVISOR_LAUNCH_CHECK = (
-    "import os, subprocess, sys\n"
-    "path = sys.argv[1]\n"
-    "try:\n    os.stat(path)\n"
-    f"except FileNotFoundError:\n    sys.exit({MISSING_SUPERVISOR_EXIT})\n"
-    "code = subprocess.call([sys.executable, path])\n"
-    f"sys.exit(1 if code == {MISSING_SUPERVISOR_EXIT} else 128 - code if code < 0 else code)\n"
-)
+SUPERVISOR_LAUNCH_CHECK = f"""import os, signal, subprocess, sys
+path = sys.argv[1]
+try:
+    os.stat(path)
+except FileNotFoundError:
+    sys.exit({MISSING_SUPERVISOR_EXIT})
+requested = set()
+forwarded = set()
+def request_stop(signum, frame):
+    requested.add(signum)
+signal.signal(signal.SIGTERM, request_stop)
+signal.signal(signal.SIGINT, request_stop)
+# A separate session prevents the timeout's group signal from also reaching the child.
+child = subprocess.Popen([sys.executable, path], start_new_session=True)
+while True:
+    for signum in requested - forwarded:
+        forwarded.add(signum)
+        try:
+            child.send_signal(signum)
+        except ProcessLookupError:
+            pass
+    try:
+        code = child.wait(timeout=0.1)
+        break
+    except subprocess.TimeoutExpired:
+        pass
+sys.exit(1 if code == {MISSING_SUPERVISOR_EXIT} else 128 - code if code < 0 else code)
+"""
 THROTTLING_CODES = {"Throttling", "ThrottlingException", "RequestLimitExceeded", "TooManyRequestsException",
                     "ThrottledException", "RequestThrottledException", "SlowDown"}
 

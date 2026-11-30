@@ -53,7 +53,11 @@ class LoopRoute(APIRoute):
 
 
 def errors(*statuses: int) -> dict:
-    return {status: {"model": models.ApiError} for status in statuses}
+    responses = {status: {"model": models.ApiError} for status in statuses}
+    if 422 in responses:
+        # Python versions disagree on this HTTP phrase; the checked-in contract must not.
+        responses[422]["description"] = "Unprocessable Entity"
+    return responses
 
 
 router = APIRouter(
