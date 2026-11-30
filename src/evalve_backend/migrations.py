@@ -131,6 +131,7 @@ MIGRATIONS = (
         ALTER TABLE loop_tasks ADD COLUMN terminal_failure boolean NOT NULL DEFAULT false;
         ALTER TABLE loop_tasks ADD COLUMN supervisor_precheck boolean NOT NULL DEFAULT false;
         ALTER TABLE loop_tasks ADD COLUMN failure_details jsonb;
+        ALTER TABLE loop_tasks ADD COLUMN secret_retained boolean NOT NULL DEFAULT false;
         -- sc-283 associates replacement tasks with their open Run, but not its initial task.
         -- Step timestamps precede the AWS launch, so they cannot identify the initial task.
         UPDATE runs r SET loop_task_start_attempt = (

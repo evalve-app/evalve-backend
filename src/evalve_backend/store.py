@@ -73,7 +73,7 @@ class RunWorker:
     token_expires_at: datetime
 
 
-# The states in which the secret of a Loop task is valid, and the states that end it.
+# Normal live and ended states. Observed failures retain authentication only until cleanup.
 LIVE_TASK_STATES = ("starting", "alive")
 ENDED_TASK_STATES = ("exited", "stopped", "failed_start")
 
@@ -86,7 +86,8 @@ def validate_task_end(state: str) -> None:
 
 def task_accepts(task: dict | None, loop_status: str | None, secret_hash: str) -> bool:
     """The rule for the secret of a Loop task. `task` is the newest row of the Loop."""
-    return (task is not None and loop_status == "running" and task["state"] in LIVE_TASK_STATES
+    return (task is not None and loop_status == "running"
+            and (task["state"] in LIVE_TASK_STATES or task.get("secret_retained", False))
             and hmac.compare_digest(task["secret_hash"], secret_hash))
 
 
@@ -169,12 +170,12 @@ class Store(Protocol):
 
     def end_loop_task(self, loop_id: str, attempt: int, state: str, stop_reason: str | None = None, *,
                       terminal_failure: bool = False) -> bool:
-        """End the secret of a Loop task that is starting or alive."""
+        """Revoke a live or retained secret after replacement or settled cancellation."""
         ...
 
     def observe_loop_task(self, loop_id: str, attempt: int, last_poll_at: datetime | None, state: str,
                           reason: str, *, terminal_failure: bool = False, details: dict | None = None) -> bool:
-        """Record a failure only if no newer poll invalidates it; terminal failures await cancellation."""
+        """Record a failure unless a newer poll invalidates it; retain authentication until cleanup."""
         ...
 
     def latest_loop_task(self, loop_id: str) -> dict | None: ...
@@ -193,7 +194,8 @@ class Store(Protocol):
         """Record one poll of a Loop task and read its Assignments. None when the secret is refused.
 
         `refused_reason` says that the contract version is refused: the Loop task becomes a failed
-        start with that reason, and the poll gets no Assignment. `last` ends the secret.
+        start with that reason, and the poll gets no Assignment. `last` ends a live task's secret.
+        A task awaiting cleanup keeps authentication but receives no Assignments or heartbeat updates.
         """
         ...
 
@@ -494,7 +496,7 @@ class PostgresStore:
             return connection.execute("""
                 UPDATE runs SET interruption_reason = coalesce(interruption_reason, %s)
                 WHERE loop_id = %s AND experiment_number = %s AND number = %s
-                  AND run_id IS NOT NULL AND result IS NULL
+                  AND (run_id IS NOT NULL OR start_sent_at IS NOT NULL) AND result IS NULL
             """, (reason, loop_id, experiment, run)).rowcount == 1
 
     def record_run_task_attempt(self, owner: str, loop_id: str, experiment: int, run: int, attempt: int) -> bool:
@@ -636,8 +638,8 @@ class PostgresStore:
         validate_task_end(state)
         with self._connect() as connection:
             return connection.execute("""
-                UPDATE loop_tasks SET state = %s, stop_reason = %s, terminal_failure = %s
-                WHERE loop_id = %s AND attempt = %s AND state = ANY(%s)
+                UPDATE loop_tasks SET state = %s, stop_reason = %s, terminal_failure = %s, secret_retained = false
+                WHERE loop_id = %s AND attempt = %s AND (state = ANY(%s) OR secret_retained)
             """, (state, stop_reason, terminal_failure, loop_id, attempt, list(LIVE_TASK_STATES))).rowcount == 1
 
     def latest_loop_task(self, loop_id: str) -> dict | None:
@@ -653,11 +655,9 @@ class PostgresStore:
                     or task["state"] not in LIVE_TASK_STATES
                     or (not terminal_failure and task["last_poll_at"] != last_poll_at)):
                 return False
-            # A terminal observation is checkpointed first. End the secret only after Kitaru cancellation.
-            if terminal_failure:
-                state = task["state"]
+            # Keep authentication until replacement or settled cancellation, but give no more Assignments.
             connection.execute("""
-                UPDATE loop_tasks SET state = %s, stop_reason = %s, terminal_failure = %s, failure_details = %s
+                UPDATE loop_tasks SET state = %s, stop_reason = %s, terminal_failure = %s, failure_details = %s, secret_retained = true
                 WHERE loop_id = %s AND attempt = %s
             """, (state, reason, terminal_failure, _jsonb(details) if details is not None else None, loop_id, attempt))
             return True
@@ -689,9 +689,11 @@ class PostgresStore:
             if not task_accepts(task, loop_status, secret_hash):
                 return None
             key = (loop_id, task["attempt"])
+            if task["secret_retained"]:
+                return PollResult()
             if refused_reason is not None:
                 connection.execute("""
-                    UPDATE loop_tasks SET state = 'failed_start', contract_version = %s, stop_reason = %s, terminal_failure = true
+                    UPDATE loop_tasks SET state = 'failed_start', contract_version = %s, stop_reason = %s, terminal_failure = true, secret_retained = true
                     WHERE loop_id = %s AND attempt = %s
                 """, (contract_version, refused_reason, *key))
                 return PollResult()

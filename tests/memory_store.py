@@ -167,7 +167,7 @@ class MemoryStore(Store):
 
     def record_run_interruption(self, owner, loop_id, experiment, run, reason):
         saved = self._find_run(self._find_experiment(self._running_loop(owner, loop_id), experiment), run)
-        if saved is None or saved["run_id"] is None or saved["result"] is not None:
+        if saved is None or (saved["run_id"] is None and saved["start_sent_at"] is None) or saved["result"] is not None:
             return False
         if saved["interruption_reason"] is None:
             saved["interruption_reason"] = reason
@@ -288,16 +288,16 @@ class MemoryStore(Store):
             "task_arn": None, "task_definition_arn": None, "created_at": datetime.now(timezone.utc),
             "first_poll_at": None, "last_poll_at": None, "contract_version": None, "stop_reason": None,
             "experiment_number": experiment, "run_number": run,
-            "terminal_failure": False, "supervisor_precheck": False, "failure_details": None,
+            "terminal_failure": False, "supervisor_precheck": False, "failure_details": None, "secret_retained": False,
         })
         return len(tasks)
 
     def end_loop_task(self, loop_id, attempt, state, stop_reason=None, *, terminal_failure=False):
         validate_task_end(state)
         task = next((item for item in self._tasks.get(loop_id, []) if item["attempt"] == attempt), None)
-        if task is None or task["state"] not in LIVE_TASK_STATES:
+        if task is None or (task["state"] not in LIVE_TASK_STATES and not task["secret_retained"]):
             return False
-        task.update(state=state, stop_reason=stop_reason, terminal_failure=terminal_failure)
+        task.update(state=state, stop_reason=stop_reason, terminal_failure=terminal_failure, secret_retained=False)
         return True
 
     def _newest_task(self, loop_id):
@@ -311,8 +311,8 @@ class MemoryStore(Store):
                 or task["state"] not in LIVE_TASK_STATES
                 or (not terminal_failure and task["last_poll_at"] != last_poll_at)):
             return False
-        task.update(state=task["state"] if terminal_failure else state, stop_reason=reason,
-                    terminal_failure=terminal_failure, failure_details=deepcopy(details))
+        task.update(state=state, stop_reason=reason, terminal_failure=terminal_failure,
+                    failure_details=deepcopy(details), secret_retained=True)
         return True
 
     def list_loop_tasks(self, loop_id):
@@ -340,8 +340,11 @@ class MemoryStore(Store):
         task, loop_status = self._newest_task(loop_id)
         if not task_accepts(task, loop_status, secret_hash):
             return None
+        if task["secret_retained"]:
+            return PollResult()
         if refused_reason is not None:
-            task.update(state="failed_start", contract_version=contract_version, stop_reason=refused_reason, terminal_failure=True)
+            task.update(state="failed_start", contract_version=contract_version, stop_reason=refused_reason,
+                        terminal_failure=True, secret_retained=True)
             return PollResult()
         task.update(state="exited" if last else "alive", contract_version=contract_version, last_poll_at=polled_at,
                     first_poll_at=task["first_poll_at"] or polled_at)

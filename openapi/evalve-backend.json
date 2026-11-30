@@ -2615,7 +2615,7 @@
     },
     "/evalve/v1/loops/{loop_id}/task/poll": {
       "post": {
-        "description": "The Assignments of the open Run of the Loop, for the Supervisor in the Loop task of the Loop.\n\nThe poll reads state: a second poll gets the same Assignments. `run_deadline` is the timeout of\neach worker process. A poll with `last` set to true ends the secret of the Loop task.",
+        "description": "The Assignments of the open Run of the Loop, for the Supervisor in the Loop task of the Loop.\n\nThe poll reads state: a second poll gets the same Assignments. `run_deadline` is the timeout of\neach worker process. A poll with `last` set to true ends a live task's secret. A task awaiting\nfailure cleanup keeps authentication, receives no Assignments, and cannot refresh its heartbeat.",
         "operationId": "poll_loop_task_evalve_v1_loops__loop_id__task_poll_post",
         "parameters": [
           {

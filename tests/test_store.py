@@ -82,7 +82,17 @@ class StoreContract:
         details = {"stopCode": "EssentialContainerExited", "containers": [{"exitCode": 2}]}
         self.assertTrue(self.store.observe_loop_task(loop_id, 1, POLLED, "stopped", "task stopped", details=details))
         self.assertEqual(self.store.list_loop_tasks(loop_id)[0]["failure_details"], details)
+        self.assertTrue(self.store.accepts_loop_task(loop_id, SECRET_HASH))
+        self.assertEqual(self.poll(loop_id), PollResult())
+        self.assertTrue(self.store.end_loop_task(loop_id, 1, "stopped", "task stopped"))
         self.assertFalse(self.store.accepts_loop_task(loop_id, SECRET_HASH))
+
+    def test_an_interruption_cause_is_saved_before_reconciling_a_lost_submit_reply(self):
+        loop_id = self.start()
+        self.assertFalse(self.store.record_run_interruption(OWNER, loop_id, 0, 1, "not sent"))
+        self.assertTrue(self.store.record_start_sent(OWNER, loop_id, 0, 1, STARTED))
+        self.assertTrue(self.store.record_run_interruption(OWNER, loop_id, 0, 1, "contract refused"))
+        self.assertEqual(self.store.get_run(OWNER, loop_id, 0, 1)["interruption_reason"], "contract refused")
 
     def test_an_interruption_cause_is_durable_and_first_writer_wins(self):
         loop_id = self.start()
@@ -332,6 +342,8 @@ class StoreContract:
         task = self.store.latest_loop_task(loop_id)
         self.assertEqual((task["state"], task["contract_version"], task["stop_reason"], task["first_poll_at"]),
                          ("failed_start", 7, "Version 7 is refused.", None))
+        self.assertEqual(self.poll(loop_id), PollResult())
+        self.assertTrue(self.store.end_loop_task(loop_id, 1, "failed_start", task["stop_reason"], terminal_failure=True))
         self.assertIsNone(self.poll(loop_id))
 
     def test_a_poll_reads_the_assignments_of_the_open_run(self):

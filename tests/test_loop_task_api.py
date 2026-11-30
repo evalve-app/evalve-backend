@@ -163,7 +163,8 @@ class LoopTaskPollTest(unittest.TestCase):
         task = self.task()
         self.assertEqual((task["state"], task["contract_version"], task["stop_reason"], task["first_poll_at"]),
                          ("failed_start", 2, reason, None))
-        self.assert_refused(self.poll())
+        self.assertEqual(self.poll().json(), {"run_deadline": None, "assignments": []})
+        self.assertEqual(self.task(), task)
 
         self.add_task()
         # A later Supervisor can send a field that this backend does not know. The version is refused, not the body.
@@ -238,7 +239,7 @@ class LoopTaskPollTest(unittest.TestCase):
                 self.poll(),
             ]
         self.assertEqual(good.status_code, 200)
-        self.assertEqual([reply.status_code for reply in replies], [401, 401, 422, 422, 401, 409, 401])
+        self.assertEqual([reply.status_code for reply in replies], [401, 401, 422, 422, 401, 409, 200])
         logged = "\n".join(record.getMessage() + str(record.exc_info or "") for record in captured.records)
         for secret in (SECRET, OLD_SECRET, hashed(SECRET), "worker-token-one", "worker-token-two"):
             self.assertNotIn(secret, logged)

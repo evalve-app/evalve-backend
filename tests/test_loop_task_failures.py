@@ -103,8 +103,7 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
     def test_two_failed_replacements_exhaust_the_run_then_the_next_failed_start_ends_the_loop(self):
         self.queue_launch()
         loop_id = self.started()
-        environment = self.launch.call_args.kwargs["overrides"]["containerOverrides"][0]["environment"]
-        secret = next(v["value"] for v in environment if v["name"] == "EVALVE_LOOP_TASK_SECRET")
+        secret = self.task_secret()
         reply = self.api.post(f"{test_steps.LOOPS}/{loop_id}/task/poll",
                               headers={"Authorization": "EvalveLoopTask " + secret}, json={"contract_version": 1})
         self.assertEqual(reply.status_code, 200)
@@ -133,9 +132,12 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
         self.assertEqual(len(self.store.list_loop_tasks(loop_id)), 4)
         self.stub.assert_no_pending_responses()
 
-    def ready(self, loop_id):
+    def task_secret(self):
         environment = self.launch.call_args.kwargs["overrides"]["containerOverrides"][0]["environment"]
-        secret = next(v["value"] for v in environment if v["name"] == "EVALVE_LOOP_TASK_SECRET")
+        return next(v["value"] for v in environment if v["name"] == "EVALVE_LOOP_TASK_SECRET")
+
+    def ready(self, loop_id):
+        secret = self.task_secret()
         reply = self.api.post(f"{test_steps.LOOPS}/{loop_id}/task/poll",
                               headers={"Authorization": "EvalveLoopTask " + secret}, json={"contract_version": 1})
         self.assertEqual(reply.status_code, 200)
@@ -312,6 +314,9 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
             script.write_text("raise SystemExit(2)\n")
             ordinary = subprocess.run(command, capture_output=True, text=True, timeout=5)
             self.assertEqual(ordinary.returncode, 2, ordinary.stderr)
+            script.write_text("raise SystemExit(78)\n")
+            reserved = subprocess.run(command, capture_output=True, text=True, timeout=5)
+            self.assertEqual(reserved.returncode, 1, reserved.stderr)
             script.write_text("raise SystemExit(0)\n")
             success = subprocess.run(command, capture_output=True, text=True, timeout=5)
             self.assertEqual(success.returncode, 0, success.stderr)
@@ -319,8 +324,7 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
     def test_a_refused_poll_contract_ends_the_loop_on_the_next_drive(self):
         self.queue_launch()
         loop_id = self.started()
-        environment = self.launch.call_args.kwargs["overrides"]["containerOverrides"][0]["environment"]
-        secret = next(v["value"] for v in environment if v["name"] == "EVALVE_LOOP_TASK_SECRET")
+        secret = self.task_secret()
         reply = self.api.post(f"{test_steps.LOOPS}/{loop_id}/task/poll", json={"contract_version": 2},
                               headers={"Authorization": "EvalveLoopTask " + secret})
         self.assertEqual(reply.status_code, 409)
@@ -363,4 +367,140 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
         self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["outcome"], "incomplete")
         self.assertEqual(detail["loop_task"]["failed_starts"], 0)
         self.assertEqual(self.launch.call_count, 3)
+        self.stub.assert_no_pending_responses()
+
+    def test_a_refused_contract_keeps_the_secret_but_gives_no_assignments_until_cancel_settles(self):
+        self.queue_launch()
+        loop_id = self.started()
+        secret = self.ready(loop_id)
+        headers = {"Authorization": "EvalveLoopTask " + secret}
+        reply = self.api.post(f"{test_steps.LOOPS}/{loop_id}/task/poll", headers=headers, json={"contract_version": 2})
+        self.assertEqual(reply.status_code, 409)
+        self.kitaru.fail("POST", r"/api/v1/experiment-runs/[^/]+/cancel", 503)
+        self.assertEqual(self.api.get(f"{test_steps.LOOPS}/{loop_id}", headers=test_steps.OWNER).status_code, 503)
+        self.assertTrue(self.store.accepts_loop_task(loop_id, test_steps.hash_secret(secret)))
+        before = self.store.latest_loop_task(loop_id)
+        reply = self.api.post(f"{test_steps.LOOPS}/{loop_id}/task/poll", headers=headers, json={"contract_version": 1})
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply.json()["assignments"], [])
+        self.assertEqual(self.store.latest_loop_task(loop_id), before)
+        self.stub.add_response("stop_task", {})
+        self.assertEqual(self.status(loop_id)["status"], "failed")
+        self.assertFalse(self.store.accepts_loop_task(loop_id, test_steps.hash_secret(secret)))
+        self.stub.assert_no_pending_responses()
+
+    def test_a_terminal_failure_adopts_and_cancels_a_run_whose_submit_reply_was_lost(self):
+        self.queue_launch()
+        self.kitaru.lose_next_reply("POST", test_steps.RUNS)
+        self.assertEqual(self.start().status_code, 503)
+        (loop_id,) = self.store._loops
+        secret = self.task_secret()
+        reply = self.api.post(f"{test_steps.LOOPS}/{loop_id}/task/poll",
+                              headers={"Authorization": "EvalveLoopTask " + secret}, json={"contract_version": 2})
+        self.assertEqual(reply.status_code, 409)
+        self.stub.add_response("stop_task", {})
+        detail = self.status(loop_id)
+        self.assertEqual(detail["status"], "failed")
+        run = detail["experiments"][0]["runs"][0]
+        self.assertIsNotNone(run["run_id"])
+        self.assertEqual(run["result"]["outcome"], "incomplete")
+        self.assertEqual(len(self.kitaru.requests_to("POST", r"/api/v1/experiment-runs/[^/]+/cancel")), 1)
+        self.assertTrue(all(run["status"] == "canceled" for run in self.kitaru.runs.values()))
+        self.stub.assert_no_pending_responses()
+
+    def test_the_third_stale_task_keeps_its_secret_until_run_limit_cancellation_settles(self):
+        self.queue_launch()
+        loop_id = self.started()
+        self.ready(loop_id)
+        for index, name in enumerate(("original", "replacement-2"), start=1):
+            self.store._tasks[loop_id][-1]["last_poll_at"] -= timedelta(minutes=1)
+            self.stub.add_response("describe_tasks", {"tasks": [{"taskArn": self.task_arn(name), "lastStatus": "STOPPED"}]})
+            self.stub.add_response("stop_task", {})
+            self.queue_launch(task=f"replacement-{index + 1}")
+            self.status(loop_id)
+            self.ready(loop_id)
+        secret = self.task_secret()
+        self.store._tasks[loop_id][-1]["last_poll_at"] -= timedelta(minutes=1)
+        self.stub.add_response("describe_tasks", {"tasks": [{"taskArn": self.task_arn("replacement-3"), "lastStatus": "RUNNING"}]})
+        self.kitaru.fail("POST", r"/api/v1/experiment-runs/[^/]+/cancel", 503)
+        self.assertEqual(self.api.get(f"{test_steps.LOOPS}/{loop_id}", headers=test_steps.OWNER).status_code, 503)
+        self.assertTrue(self.store.accepts_loop_task(loop_id, test_steps.hash_secret(secret)))
+        self.assertEqual(self.status(loop_id, test_steps.SESSION)["status"], "running")
+        self.stub.add_response("stop_task", {})
+        detail = self.status(loop_id)
+        self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["outcome"], "incomplete")
+        self.assertFalse(self.store.accepts_loop_task(loop_id, test_steps.hash_secret(secret)))
+        self.assertEqual(self.launch.call_count, 3)
+        self.stub.assert_no_pending_responses()
+
+    def test_a_terminal_failure_waits_for_an_unconfirmed_submit_to_settle(self):
+        self.queue_launch()
+        self.kitaru.fail("POST", test_steps.RUNS, 503)
+        self.assertEqual(self.start().status_code, 503)
+        (loop_id,) = self.store._loops
+        secret = self.task_secret()
+        self.api.post(f"{test_steps.LOOPS}/{loop_id}/task/poll",
+                      headers={"Authorization": "EvalveLoopTask " + secret}, json={"contract_version": 2})
+        self.assertEqual(self.api.get(f"{test_steps.LOOPS}/{loop_id}", headers=test_steps.OWNER).status_code, 503)
+        self.assertEqual(self.stored(loop_id)["status"], "running")
+        self.assertTrue(self.store.accepts_loop_task(loop_id, test_steps.hash_secret(secret)))
+        self.assertEqual(len(self.kitaru.requests_to("POST", test_steps.RUNS)), 1)
+        self.store._loops[loop_id]["experiments"][0]["runs"][0]["start_sent_at"] -= timedelta(minutes=3)
+        self.stub.add_response("stop_task", {})
+        self.assertEqual(self.status(loop_id)["status"], "failed")
+        self.assertFalse(self.store.accepts_loop_task(loop_id, test_steps.hash_secret(secret)))
+        self.assertEqual(len(self.kitaru.requests_to("POST", test_steps.RUNS)), 1)
+        self.stub.assert_no_pending_responses()
+
+    def test_a_lost_submit_reply_cannot_bypass_the_three_task_run_limit(self):
+        self.queue_launch()
+        self.kitaru.lose_next_reply("POST", test_steps.RUNS)
+        self.assertEqual(self.start().status_code, 503)
+        (loop_id,) = self.store._loops
+        self.ready(loop_id)
+        for index, name in enumerate(("original", "replacement-2", "replacement-3"), start=1):
+            self.store._tasks[loop_id][-1]["last_poll_at"] -= timedelta(minutes=1)
+            self.stub.add_response("describe_tasks", {"tasks": [{"taskArn": self.task_arn(name), "lastStatus": "STOPPED"}]})
+            self.stub.add_response("stop_task", {})
+            if index < 3:
+                self.queue_launch(task=f"replacement-{index + 1}")
+                self.kitaru.fail("POST", test_steps.RUNS, 503)
+                self.assertEqual(self.api.get(f"{test_steps.LOOPS}/{loop_id}", headers=test_steps.OWNER).status_code, 503)
+                self.ready(loop_id)
+            else:
+                detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertIn("Three Loop tasks", result["run_error"])
+        self.assertEqual(self.launch.call_count, 3)
+        self.assertEqual(len(self.kitaru.requests_to("POST", test_steps.RUNS)), 3)
+        self.assertTrue(all(run["status"] == "canceled" for run in self.kitaru.runs.values()))
+        self.stub.assert_no_pending_responses()
+
+    def test_an_exhausted_task_allowance_ends_a_settled_submission_that_created_no_kitaru_run(self):
+        self.queue_launch()
+        self.kitaru.fail("POST", test_steps.RUNS, 503)
+        self.assertEqual(self.start().status_code, 503)
+        (loop_id,) = self.store._loops
+        self.ready(loop_id)
+        for index, name in enumerate(("original", "replacement-2", "replacement-3"), start=1):
+            self.store._tasks[loop_id][-1]["last_poll_at"] -= timedelta(minutes=1)
+            self.stub.add_response("describe_tasks", {"tasks": [{"taskArn": self.task_arn(name), "lastStatus": "STOPPED"}]})
+            if index < 3:
+                self.stub.add_response("stop_task", {})
+                self.queue_launch(task=f"replacement-{index + 1}")
+                self.kitaru.fail("POST", test_steps.RUNS, 503)
+                self.assertEqual(self.api.get(f"{test_steps.LOOPS}/{loop_id}", headers=test_steps.OWNER).status_code, 503)
+                self.ready(loop_id)
+            else:
+                self.assertEqual(self.api.get(f"{test_steps.LOOPS}/{loop_id}", headers=test_steps.OWNER).status_code, 503)
+        self.assertEqual(self.stored(loop_id)["status"], "running")
+        self.store._loops[loop_id]["experiments"][0]["runs"][0]["start_sent_at"] -= timedelta(minutes=3)
+        self.stub.add_response("stop_task", {})
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"]), ("failed", "error"))
+        self.assertIn("Three Loop tasks", detail["reason"])
+        self.assertEqual(self.kitaru.runs, {})
+        self.assertEqual(self.launch.call_count, 3)
+        self.assertFalse(self.store.accepts_loop_task(loop_id, self.store.latest_loop_task(loop_id)["secret_hash"]))
         self.stub.assert_no_pending_responses()

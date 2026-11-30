@@ -11,8 +11,10 @@ the story sc-283 gives them the setting `EVALVE_EXECUTOR`. A drive registers one
 each job of a Run and stores it, and the Loop task reads the workers as its Assignments. The Run has a
 deadline, and the call that collects a Run deletes its workers. A worker token is never logged.
 Before it stores a green or red result, the collect checks that the workers of the Run ran each task
-that gave the Run its score (the `worker_id` check). A Run that fails the check is `incomplete`. Before collecting an incomplete result, agent-task attempts
-are checked for budget accounting; unknown claim history retains the conservative charge.
+that gave the Run its score (the `worker_id` check). A Run that fails the check is `incomplete`. Before
+collecting an incomplete result, agent-task attempts are checked for budget accounting; unknown claim
+history retains the conservative charge. Failed-task cancellation settles before task authentication
+ends and workers are deleted. Dashboard refreshes leave that retry to an owner driving call.
 """
 
 from __future__ import annotations
@@ -134,8 +136,8 @@ class KitaruLoopSteps:
                 return await action(step)
             except LoopTaskUnavailable as error:
                 if error.terminal or error.run_limit:
-                    await step.interrupt_task_run(str(error))
-                    if error.terminal:
+                    has_run = await step.interrupt_task_run(str(error))
+                    if error.terminal or not has_run:
                         await step.end("error", str(error))
                     elif await step.load():
                         decision = step.decide()
@@ -192,6 +194,12 @@ class _Step:
 
     async def refresh(self) -> None:
         """Record a finished Run and apply an end state. It starts no Run."""
+        if self.loop_task_workers and await self.load():
+            run = self.loop["experiments"][-1]["runs"][-1]
+            if run.get("interruption_reason"):
+                tasks = await to_thread(self.store.list_loop_tasks, self.loop_id)
+                if tasks and tasks[-1].get("secret_retained"):
+                    return
         await self.settle()
 
     async def expire_waiting(self) -> str | None:
@@ -236,6 +244,9 @@ class _Step:
             tasks = await to_thread(self.store.list_loop_tasks, self.loop_id)
             if reason := terminal_failure_reason(tasks):
                 raise LoopTaskUnavailable(reason, terminal=True)
+            run = self.loop["experiments"][-1]["runs"][-1]
+            if tasks and tasks[-1].get("secret_retained") and run.get("interruption_reason"):
+                raise LoopTaskUnavailable(run["interruption_reason"], run_limit=True)
         decision = await self.settle()
         if decision is None:
             return
@@ -312,7 +323,10 @@ class _Step:
         if not await self.fits_budget(loop_rules.dollars(run["estimated_cost_usd"])):
             return
         agent_version = await self.check_run_spec()
-        attempt = await self.loop_task_lifecycle.ensure_alive(self.loop, agent_version, before_submit=True)
+        attempt = await self.loop_task_lifecycle.ensure_alive(
+            self.loop, agent_version, before_submit=True,
+            open_run=(number, run["number"]) if run["start_sent_at"] is not None else None,
+        )
         experiment_id = await self.executor.ensure_experiment(self.experiment_spec(experiment))
         await to_thread(self.store.record_experiment_id, self.owner, self.loop_id, number, experiment_id)
         # A cancel waits for this request to settle, so record it before it can be sent.
@@ -487,24 +501,38 @@ class _Step:
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
                                result, self.now, needs_change=needs_change)
 
-    async def interrupt_task_run(self, reason: str) -> None:
-        """Persist the cause before cancel/collect, retaining it after a lost Kitaru reply."""
+    async def interrupt_task_run(self, reason: str) -> bool:
+        """Persist the cause before cancel/collect. False only when no Kitaru Run was submitted."""
         if not await self.load():
-            return
+            return True
         experiment = self.loop["experiments"][-1]
         run = experiment["runs"][-1]
-        if run["run_id"] is None or run["result"] is not None:
-            return
+        if run["result"] is not None:
+            return True
+        if run["run_id"] is None and run["start_sent_at"] is None:
+            return False
         if not await to_thread(self.store.record_run_interruption, self.owner, self.loop_id, experiment["number"],
                                run["number"], reason):
             raise StepUnavailable
-        await self.load()
         try:
+            if run["run_id"] is None:
+                # A lost submit reply is not proof that Kitaru has no Run to cancel.
+                run_id = await self.executor.adopt(experiment["experiment_id"], self.run_spec(experiment, run),
+                                                   self.known_run_ids())
+                if run_id is None:
+                    if self.now - run["start_sent_at"] < START_SETTLES_WITHIN:
+                        raise StepUnavailable
+                    return False
+                if not await to_thread(self.store.record_run_id, self.owner, self.loop_id, experiment["number"],
+                                       run["number"], run_id):
+                    raise StepUnavailable
+            await self.load()
             if not await self.collect():
                 raise StepUnavailable
-        except (KitaruTransient, KitaruRejected):
+        except (KitaruTransient, KitaruRejected, AmbiguousRun):
             raise StepUnavailable from None
         await self.load()
+        return True
 
     async def claimed_agent_tasks(self, run: dict) -> int | None:
         """Count tasks ever claimed, not current worker IDs, which a requeue can erase."""

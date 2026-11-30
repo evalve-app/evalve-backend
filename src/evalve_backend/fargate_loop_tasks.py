@@ -24,11 +24,12 @@ SUPERVISOR_PATH = "/opt/evalve/supervisor.py"
 MISSING_SUPERVISOR_EXIT = 78
 # Runs outside the image's Supervisor, so absence has a signal distinct from Python's generic exit 2.
 SUPERVISOR_LAUNCH_CHECK = (
-    "import os, sys\n"
+    "import os, subprocess, sys\n"
     "path = sys.argv[1]\n"
     "try:\n    os.stat(path)\n"
     f"except FileNotFoundError:\n    sys.exit({MISSING_SUPERVISOR_EXIT})\n"
-    "os.execv(sys.executable, [sys.executable, path])\n"
+    "code = subprocess.call([sys.executable, path])\n"
+    f"sys.exit(1 if code == {MISSING_SUPERVISOR_EXIT} else 128 - code if code < 0 else code)\n"
 )
 THROTTLING_CODES = {"Throttling", "ThrottlingException", "RequestLimitExceeded", "TooManyRequestsException",
                     "ThrottledException", "RequestThrottledException", "SlowDown"}
@@ -136,8 +137,9 @@ class FargateLoopTaskLifecycle:
         if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             raise StepUnavailable
 
-        if attempt is not None and attempt["state"] in LIVE_TASK_STATES:
-            self._store.end_loop_task(loop_id, attempt["attempt"], "stopped")
+        if attempt is not None and (attempt["state"] in LIVE_TASK_STATES or attempt.get("secret_retained")):
+            state = "stopped" if attempt["state"] in LIVE_TASK_STATES else attempt["state"]
+            self._store.end_loop_task(loop_id, attempt["attempt"], state, attempt["stop_reason"])
 
         secret = token_urlsafe(32)
         experiment, run = open_run if open_run is not None else (None, None)
@@ -210,7 +212,8 @@ class FargateLoopTaskLifecycle:
         if attempt is None:
             return
         terminal = attempt.get("terminal_failure", False)
-        state = "failed_start" if terminal and attempt["first_poll_at"] is None else "stopped"
+        state = (attempt["state"] if attempt["state"] not in LIVE_TASK_STATES
+                 else "failed_start" if terminal and attempt["first_poll_at"] is None else "stopped")
         self._store.end_loop_task(loop_id, attempt["attempt"], state, attempt["stop_reason"], terminal_failure=terminal)
         if task_arn := attempt["task_arn"]:
             try:
