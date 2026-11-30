@@ -222,8 +222,7 @@ class CollectTest(RunWorkersTest):
     def test_a_call_after_the_loop_ended_deletes_a_worker_that_is_left(self):
         loop_id = self.started(required_consecutive_greens=1)
         self.finish("green")
-        # Kitaru cannot delete at the collect, and not at the end of the Loop.
-        self.kitaru.fail("DELETE", ONE_WORKER, 503)
+        # Worker cleanup has one attempt on the ending call, after task shutdown.
         self.kitaru.fail("DELETE", ONE_WORKER, 503)
         self.assertEqual(self.status(loop_id, SESSION)["status"], "completed")
         self.assertEqual(len(self.kitaru.workers), 2)

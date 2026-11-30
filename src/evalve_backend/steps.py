@@ -21,6 +21,7 @@ import logging
 from asyncio import to_thread
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from typing import Protocol, TypeVar
 
 import httpx
 
@@ -36,6 +37,7 @@ from evalve_backend.settings import Executor
 from evalve_backend.store import RunPlan, RunWorker, Store
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 TERMINAL_RUN_STATUSES = {"completed", "failed", "canceled"}
 # The terminal statuses that a run reaches by itself.
@@ -58,17 +60,36 @@ def rules_state(loop: dict) -> dict:
     }
 
 
+class LoopTaskLifecycle(Protocol):
+    async def ensure_alive(self, loop: dict, agent_version: dict | Callable[[], Awaitable[dict]], *,
+                           before_submit: bool, open_run: tuple[int, int] | None = None) -> None: ...
+
+    async def stop(self, loop_id: str) -> None: ...
+
+
+class NoopLoopTaskLifecycle:
+    async def ensure_alive(self, loop: dict, agent_version: dict | Callable[[], Awaitable[dict]], *,
+                           before_submit: bool, open_run: tuple[int, int] | None = None) -> None:
+        pass
+
+    async def stop(self, loop_id: str) -> None:
+        pass
+
+
 class KitaruLoopSteps:
     """The LoopSteps of the v1 API. The Runs are Kitaru experiment runs, on the executor of the deployment."""
 
     def __init__(self, kitaru: httpx.AsyncClient, store: Store, kitaru_url: str,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc), *,
-                 executor: Executor = "kitaru"):
+                 executor: Executor = "kitaru", loop_task_lifecycle: LoopTaskLifecycle | None = None):
         self._kitaru = kitaru
         self._store = store
         self._kitaru_url = kitaru_url
         self._clock = clock
         self._executor = executor
+        self._loop_task_lifecycle = (
+            NoopLoopTaskLifecycle() if loop_task_lifecycle is None else loop_task_lifecycle
+        )
 
     async def preflight(self, config: dict, account: Account, credential: Credential) -> PreparedStart:
         try:
@@ -85,6 +106,9 @@ class KitaruLoopSteps:
     async def refresh(self, owner: str, loop_id: str, credential: Credential) -> None:
         await self._locked(owner, loop_id, credential, lambda step: step.refresh())
 
+    async def expire_waiting(self, owner: str, loop_id: str, credential: Credential) -> str | None:
+        return await self._locked(owner, loop_id, credential, lambda step: step.expire_waiting())
+
     async def cancel(self, owner: str, loop_id: str, credential: Credential) -> None:
         await self._locked(owner, loop_id, credential, lambda step: step.cancel())
 
@@ -93,7 +117,7 @@ class KitaruLoopSteps:
             await self._locked(owner, loop_id, credential, lambda step: step.delete_leftover_workers())
 
     async def _locked(self, owner: str, loop_id: str, credential: Credential,
-                      action: Callable[[_Step], Awaitable[None]]) -> None:
+                      action: Callable[[_Step], Awaitable[T]]) -> T | None:
         # A second call does not wait. A status call shows the stored state, and a start, change or
         # cancel answers 503 because its Run is not confirmed yet.
         lock = await to_thread(self._store.lock_loop, loop_id)
@@ -102,9 +126,10 @@ class KitaruLoopSteps:
         try:
             api = KitaruApi(self._kitaru, credential)
             step = _Step(self._store, api, KitaruExecutor(api), owner, loop_id, self._clock(),
+                         loop_task_lifecycle=self._loop_task_lifecycle,
                          loop_task_workers=self._executor == "fargate")
             try:
-                await action(step)
+                return await action(step)
             except KitaruTransient:
                 raise StepUnavailable from None
             except ExecutionFailed as error:
@@ -113,15 +138,17 @@ class KitaruLoopSteps:
                 await step.end("error", f"Kitaru refused a request of the Loop ({error.describe()})")
         finally:
             await to_thread(lock.release)
+        return None
 
 
 class _Step:
     """One locked call on one Loop. `loop` is reloaded from the store after each write."""
 
     def __init__(self, store: Store, api: KitaruApi, executor: KitaruExecutor, owner: str, loop_id: str, now: datetime,
-                 *, loop_task_workers: bool = False):
+                 *, loop_task_lifecycle: LoopTaskLifecycle, loop_task_workers: bool = False):
         self.store, self.api, self.executor = store, api, executor
         self.owner, self.loop_id, self.now = owner, loop_id, now
+        self.loop_task_lifecycle = loop_task_lifecycle
         # True when a Loop task runs the Runs, so each job of a Run needs a worker from the backend.
         self.loop_task_workers = loop_task_workers
         self.loop: dict = {}
@@ -152,6 +179,14 @@ class _Step:
         """Record a finished Run and apply an end state. It starts no Run."""
         await self.settle()
 
+    async def expire_waiting(self) -> str | None:
+        if not await self.load():
+            return None
+        decision = self.decide()
+        if decision["action"] == "stop_idle" and await self.end("stop_idle", decision["reason"], publish_result=False):
+            return decision["reason"]
+        return None
+
     async def settle(self) -> dict | None:
         """The part that a refresh and a drive share: collect a finished Run and apply an end state.
 
@@ -160,19 +195,22 @@ class _Step:
         """
         if not await self.load():
             return None
-        # A worker that an earlier call could not delete.
-        await self.delete_workers()
         decision = self.decide()
+        collected = False
         if decision["action"] == "collect":
             # Ask Kitaru one time. A Run that is still going is collected by a later call.
-            if not await self.collect():
-                return decision
-            if not await self.load():
-                return None
-            decision = self.decide()
+            collected = await self.collect()
+            if collected:
+                if not await self.load():
+                    return None
+                decision = self.decide()
         if decision["action"].startswith("stop_"):
             await self.end(decision["action"], decision.get("reason"), decision.get("experiment"))
             return None
+        # An ending Loop deletes workers in end(), after the task stop attempt.
+        await self.delete_workers()
+        if collected:
+            await self.publish()
         return decision
 
     async def advance(self) -> None:
@@ -183,7 +221,11 @@ class _Step:
         if decision["action"] == "collect":
             # An earlier drive can have failed before each job of the open Run had a worker.
             experiment = self.loop["experiments"][-1]
-            await self.register_workers(experiment["number"], experiment["runs"][-1])
+            run = experiment["runs"][-1]
+            await self.loop_task_lifecycle.ensure_alive(
+                self.loop, self.check_run_spec, before_submit=False, open_run=(experiment["number"], run["number"]),
+            )
+            await self.register_workers(experiment["number"], run)
         elif decision["action"] == "resume_start":
             await self.submit(decision["experiment"])
         elif decision["action"] in ("replay", "retry"):
@@ -220,7 +262,12 @@ class _Step:
                     await to_thread(self.store.record_run_id, self.owner, self.loop_id, experiment["number"],
                                     run["number"], run_id)
             if run_id is not None:
-                await self.executor.cancel(run_id)
+                try:
+                    await self.executor.cancel(run_id)
+                except KitaruRejected:
+                    if self.loop_task_workers:
+                        raise StepUnavailable from None
+                    raise
         await self.end("cancelled", None)
 
     # Starting Runs.
@@ -243,7 +290,8 @@ class _Step:
             return
         if not await self.fits_budget(loop_rules.dollars(run["estimated_cost_usd"])):
             return
-        await self.check_run_spec()
+        agent_version = await self.check_run_spec()
+        await self.loop_task_lifecycle.ensure_alive(self.loop, agent_version, before_submit=True)
         experiment_id = await self.executor.ensure_experiment(self.experiment_spec(experiment))
         await to_thread(self.store.record_experiment_id, self.owner, self.loop_id, number, experiment_id)
         # A cancel waits for this request to settle, so record it before it can be sent.
@@ -319,11 +367,8 @@ class _Step:
             return
         try:
             await self.executor.cancel(runs[-1]["run_id"])
-        except KitaruTransient:
+        except (KitaruTransient, KitaruRejected):
             raise StepUnavailable from None
-        except KitaruRejected as error:
-            # A later cancel gets the same answer, so the Loop ends.
-            logger.warning("Kitaru refused to cancel the open Run of Loop %s (HTTP %d).", self.loop_id, error.status)
 
     def past_deadline(self, run: dict) -> bool:
         return self.loop_task_workers and run["deadline_at"] is not None and self.now > run["deadline_at"]
@@ -336,7 +381,7 @@ class _Step:
             return False
         return True
 
-    async def check_run_spec(self) -> None:
+    async def check_run_spec(self) -> dict:
         checked = self.loop["preflight"]
         try:
             version = await self.api.get_agent_version(checked["agent_version_id"])
@@ -344,6 +389,7 @@ class _Step:
             raise ExecutionFailed("The agent version of the Loop no longer exists in Kitaru.") from None
         if run_spec_hash(version) != checked["run_spec_hash"]:
             raise ExecutionFailed("The agent version's run spec changed after the Loop started.")
+        return version
 
     def experiment_spec(self, experiment: dict) -> ExperimentSpec:
         return ExperimentSpec(
@@ -381,7 +427,10 @@ class _Step:
                 if not self.past_deadline(run):
                     return False
                 # A pending task has no timeout in Kitaru, so only the backend ends such a Run.
-                await self.executor.cancel(run["run_id"])
+                try:
+                    await self.executor.cancel(run["run_id"])
+                except KitaruRejected:
+                    raise StepUnavailable from None
                 # The run can have finished before the cancel. Then it gets its score. If not, the
                 # cancel is the cause, also while Kitaru still shows the run as running.
                 kitaru_run = await self.executor.poll(run["run_id"])
@@ -406,13 +455,8 @@ class _Step:
         after = copy.deepcopy(state)
         after["experiments"][-1]["runs"][-1]["result"] = result
         needs_change = loop_rules.decide(self.config, after)["action"] == "needs_change"
-        collected = await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
-                                    result, self.now, needs_change=needs_change)
-        if collected:
-            await self.delete_workers()
-            if await self.load():
-                await self.publish()
-        return collected
+        return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
+                               result, self.now, needs_change=needs_change)
 
     async def foreign_tasks(self, experiment: int, run: dict) -> int | None:
         """The `worker_id` check: the number of tasks of the Run that a worker outside the Loop ran.
@@ -453,19 +497,25 @@ class _Step:
 
     # Ending and publishing.
 
-    async def end(self, stop: str, reason: str | None, experiment: int | None = None) -> None:
+    async def end(self, stop: str, reason: str | None, experiment: int | None = None, *,
+                  publish_result: bool = True) -> bool:
         ending = loop_rules.end_state(stop, experiment)
         # The store can hold a run ID that this call recorded after it read the Loop.
         if not await self.load():
-            return
-        await self.stop_open_run()
+            return False
+        # cancel() already settled the Run, including a submit whose reply was lost.
+        if stop != "cancelled":
+            await self.stop_open_run()
+        await self.loop_task_lifecycle.stop(self.loop_id)
         ended = await to_thread(self.store.transition, self.owner, self.loop_id, ("running",),
                                 ending["status"], ending["outcome"], reason)
         if ended:
             await self.load()
             # No Run of an ended Loop is open, so each worker that is left goes.
             await self.delete_workers()
-            await self.publish(ended=stop, reason=reason)
+            if publish_result:
+                await self.publish(ended=stop, reason=reason)
+        return ended
 
     async def publish(self, *, ended: str | None = None, reason: str | None = None) -> None:
         """Write the `Evalve result:` line on the Control Experiment, as `loop.py` does.

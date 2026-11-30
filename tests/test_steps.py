@@ -11,8 +11,17 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import boto3
+from botocore.exceptions import ReadTimeoutError
+from botocore.stub import ANY, Stubber
 
 from evalve_backend import loop_rules
+from evalve_backend.loop_steps import StepUnavailable
+from evalve_backend.loop_tasks import hash_secret
+from evalve_backend.settings import FargateSettings
 from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, FakeKitaru
 from helpers import TOKEN, client
 from memory_store import MemoryStore
@@ -241,6 +250,338 @@ class PassingTest(StepsTest):
             detail = self.status(loop_id)
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "already_passing"))
         self.assertEqual(self.outcomes(loop_id), [["green", "incomplete", "green"]])
+
+
+class FargateLaunchTest(StepsTest):
+    EXECUTOR = "fargate"
+
+    def test_a_failed_task_launch_leaves_the_first_run_pending(self):
+        lifecycle = SimpleNamespace(ensure_alive=AsyncMock(side_effect=StepUnavailable))
+        with patch.object(self.api.app.state.loop_steps, "_loop_task_lifecycle", lifecycle, create=True):
+            reply = self.start()
+
+        lifecycle.ensure_alive.assert_awaited_once()
+        self.assertEqual(reply.status_code, 503, reply.text)
+        self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
+        (loop_id,) = self.store._loops
+        loop = self.stored(loop_id)
+        self.assertEqual(loop["status"], "running")
+        (run,) = loop["experiments"][0]["runs"]
+        self.assertIsNone(run["run_id"])
+        self.assertIsNone(run["start_sent_at"])
+        self.assertIsNone(run["result"])
+
+    def configure_fargate(self, **options):
+        self.api = self.enterContext(client(self.kitaru, store=self.store, app_settings={
+            "executor": "fargate",
+            "aws_region": "us-east-1",
+            "agent_image_repository": "123456789012.dkr.ecr.us-east-1.amazonaws.com/agents",
+            "fargate": FargateSettings(
+                public_url="https://example.com/evalve", kitaru_public_url="https://example.com",
+                cluster="evalve", subnet="subnet-1234", security_group="sg-1234",
+                execution_role_arn="arn:aws:iam::123456789012:role/evalve-loop-task", log_group="/evalve/loop-task",
+            ),
+        }, **options))
+
+    def test_fargate_submission_reuses_only_a_usable_task(self):
+        self.configure_fargate()
+        cases = (
+            ("starting without ARN", {}, 503),
+            ("starting with ARN", {"task_arn": "task-arn"}, 200),
+            ("alive without ARN", {"state": "alive"}, 200),
+            ("alive past soft lifetime", {"state": "alive", "created_at": timedelta(days=2)}, 503),
+            ("stale heartbeat", {"state": "alive", "last_poll_at": timedelta(minutes=1)}, 503),
+        )
+        for name, changes, expected_status in cases:
+            with self.subTest(name=name):
+                body = {"name": name}
+                self.assertEqual(self.start(body, key=name).status_code, 503)
+                loop_id = next(reversed(self.store._loops))
+                loop = self.stored(loop_id)
+                self.store.add_loop_task(loop["owner_account_id"], loop_id, "test-hash")
+                task = self.store._tasks[loop_id][0]
+                task["last_poll_at"] = task["created_at"]
+                for field, value in changes.items():
+                    task[field] = task[field] - value if isinstance(value, timedelta) else value
+                reply = self.start(body, key=name)
+                self.assertEqual(reply.status_code, expected_status, reply.text)
+
+    def test_a_rejected_ecs_launch_is_retried_before_submitting_to_kitaru(self):
+        digest = "sha256:" + "a" * 64
+        family = "evalve-loop-task-" + "a" * 32
+        definition_arn = f"arn:aws:ecs:us-east-1:123456789012:task-definition/{family}:1"
+        task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/test-task"
+        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = digest
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        stub = Stubber(ecs)
+        requested_definition = {}
+        launch_tokens = []
+        secrets = []
+
+        def register(**kwargs):
+            (loop_id,) = self.store._loops
+            task = self.store.latest_loop_task(loop_id)
+            self.assertEqual((task["state"], task["task_definition_arn"]), ("starting", None))
+            requested_definition.update(kwargs)
+            return register_task_definition(**kwargs)
+
+        def launch(**kwargs):
+            (loop_id,) = self.store._loops
+            task = self.store.latest_loop_task(loop_id)
+            self.assertEqual(task["task_definition_arn"], definition_arn)
+            self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
+            self.assertEqual(kwargs["networkConfiguration"]["awsvpcConfiguration"]["assignPublicIp"], "ENABLED")
+            override, = kwargs["overrides"]["containerOverrides"]
+            environment = {item["name"]: item["value"] for item in override["environment"]}
+            self.assertEqual(len(environment), 8)
+            self.assertEqual(environment["EVALVE_LOOP_ID"], loop_id)
+            secret = environment["EVALVE_LOOP_TASK_SECRET"]
+            self.assertEqual(task["secret_hash"], hash_secret(secret))
+            launch_tokens.append(kwargs["clientToken"])
+            secrets.append(secret)
+            return run_task(**kwargs)
+
+        register_task_definition = ecs.register_task_definition
+        run_task = ecs.run_task
+        stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.",
+                              expected_params={"taskDefinition": family})
+        stub.add_response("register_task_definition", {"taskDefinition": {"taskDefinitionArn": definition_arn}}, None)
+        stub.add_response("run_task", {"failures": [{"reason": "capacity"}]}, None)
+        with stub, patch.object(ecs, "register_task_definition", side_effect=register), \
+                patch.object(ecs, "run_task", side_effect=launch):
+            self.assertEqual(self.start().status_code, 503)
+            (loop_id,) = self.store._loops
+            failed = self.store.latest_loop_task(loop_id)
+            self.assertEqual((failed["state"], failed["task_arn"]), ("failed_start", None))
+            self.assertFalse(self.store.accepts_loop_task(loop_id, failed["secret_hash"]))
+            self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
+            stub.add_response("describe_task_definition", {
+                "taskDefinition": requested_definition | {"taskDefinitionArn": definition_arn},
+            }, {"taskDefinition": family})
+            stub.add_response("run_task", {"tasks": [{"taskArn": task_arn}]}, {
+                "cluster": "evalve", "taskDefinition": definition_arn, "launchType": "FARGATE", "count": 1,
+                "networkConfiguration": ANY, "clientToken": ANY, "tags": ANY, "overrides": ANY,
+            })
+            reply = self.start()
+            self.assertEqual(reply.status_code, 200, reply.text)
+            stub.assert_no_pending_responses()
+
+        self.assertEqual(len(set(launch_tokens)), 2)
+        self.assertEqual(len(set(secrets)), 2)
+        attempt = self.store.latest_loop_task(loop_id)
+        self.assertEqual((attempt["attempt"], attempt["task_arn"]), (2, task_arn))
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
+    def test_registration_error_and_launch_timeout_leave_failed_attempts(self):
+        digest = "sha256:" + "b" * 64
+        family = "evalve-loop-task-" + "b" * 32
+        definition_arn = f"arn:aws:ecs:us-east-1:123456789012:task-definition/{family}:1"
+        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = digest
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        with Stubber(ecs) as stub, patch.object(ecs, "run_task", side_effect=ReadTimeoutError(endpoint_url="ecs")) as launch:
+            stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
+            stub.add_client_error("register_task_definition", "AccessDeniedException")
+            self.assertEqual(self.start().status_code, 503)
+            launch.assert_not_called()
+            (loop_id,) = self.store._loops
+            first = self.store.latest_loop_task(loop_id)
+            self.assertEqual((first["state"], first["task_definition_arn"]), ("failed_start", None))
+
+            stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
+            stub.add_response("register_task_definition", {"taskDefinition": {"taskDefinitionArn": definition_arn}})
+            self.assertEqual(self.start().status_code, 503)
+            launch.assert_called_once()
+            stub.assert_no_pending_responses()
+
+        second = self.store.latest_loop_task(loop_id)
+        self.assertEqual((second["state"], second["task_definition_arn"]), ("failed_start", definition_arn))
+        self.assertIsNone(second["task_arn"])
+        self.assertNotEqual(first["secret_hash"], second["secret_hash"])
+        self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
+
+    def test_only_a_driving_status_replaces_a_stale_task_for_the_open_run(self):
+        digest = "sha256:" + "c" * 64
+        family = "evalve-loop-task-" + "c" * 32
+        definition_arn = f"arn:aws:ecs:us-east-1:123456789012:task-definition/{family}:1"
+        task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/original"
+        replacement_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/replacement"
+        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = digest
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+
+        def poll(secret):
+            return self.api.post(f"{LOOPS}/{loop_id}/task/poll", json={"contract_version": 1},
+                                 headers={"Authorization": f"EvalveLoopTask {secret}"})
+
+        with Stubber(ecs) as stub, patch.object(ecs, "register_task_definition", wraps=ecs.register_task_definition) as register, \
+                patch("evalve_backend.fargate_loop_tasks.token_urlsafe", side_effect=["old-secret", "new-secret"]):
+            stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
+            stub.add_response("register_task_definition", {"taskDefinition": {"taskDefinitionArn": definition_arn}})
+            stub.add_response("run_task", {"tasks": [{"taskArn": task_arn}]})
+            loop_id = self.started()
+            run_id = self.latest_run()
+            first_poll = poll("old-secret")
+            self.assertEqual(first_poll.status_code, 200, first_poll.text)
+            self.assertTrue(first_poll.json()["assignments"])
+
+            first = self.store._tasks[loop_id][0]
+            first["created_at"] -= timedelta(days=2)
+            self.status(loop_id)
+            self.assertEqual(len(self.store._tasks[loop_id]), 1)
+
+            first["last_poll_at"] -= timedelta(minutes=1)
+            self.status(loop_id, SESSION)
+            self.assertEqual(first["state"], "alive")
+            self.assertEqual(len(self.store._tasks[loop_id]), 1)
+
+            stub.add_client_error("stop_task", "ServerException",
+                                  expected_params={"cluster": "evalve", "task": task_arn})
+            stub.add_response("describe_task_definition", {
+                "taskDefinition": register.call_args.kwargs | {"taskDefinitionArn": definition_arn},
+            }, {"taskDefinition": family})
+            stub.add_response("run_task", {"tasks": [{"taskArn": replacement_arn}]})
+            self.status(loop_id)
+            stub.assert_no_pending_responses()
+
+        self.assertEqual(first["state"], "stopped")
+        self.assertEqual(poll("old-secret").status_code, 401)
+        self.assertEqual(poll("new-secret").json(), first_poll.json())
+        replacement = self.store.latest_loop_task(loop_id)
+        self.assertEqual((replacement["attempt"], replacement["task_arn"]), (2, replacement_arn))
+        self.assertEqual((replacement["experiment_number"], replacement["run_number"]), (0, 1))
+        self.assertEqual(list(self.kitaru.runs), [run_id])
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
+    def test_cancel_settles_the_run_before_task_shutdown_and_worker_cleanup(self):
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        cancel_route = r"/api/v1/experiment-runs/[^/]+/cancel"
+        worker_route = r"/api/v1/workers/[^/]+"
+        task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/original"
+        secret = hash_secret("test-secret")
+
+        for stop_fails in (False, True):
+            with self.subTest(stop_fails=stop_fails), Stubber(ecs) as stub:
+                name = f"Cancellation stop failure {stop_fails}"
+                body = {"name": name}
+                self.assertEqual(self.start(body, key=name).status_code, 503)
+                loop_id = next(reversed(self.store._loops))
+                self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
+                self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+                self.assertEqual(self.start(body, key=name).status_code, 200)
+                run_id = self.latest_run()
+                self.kitaru.requests.clear()
+
+                for status in (503, 403):
+                    self.kitaru.fail("POST", cancel_route, status)
+                    failed = self.api.post(f"{LOOPS}/{loop_id}/cancel", headers=SESSION)
+                    self.assertEqual(failed.status_code, 503, failed.text)
+                    self.assertEqual(self.stored(loop_id)["status"], "running")
+                    self.assertTrue(self.store.accepts_loop_task(loop_id, secret))
+                    self.assertEqual(self.kitaru.requests_to("DELETE", worker_route), [])
+
+                self.kitaru.requests.clear()
+                params = {"cluster": "evalve", "task": task_arn}
+                if stop_fails:
+                    stub.add_client_error("stop_task", "ServerException", expected_params=params)
+                else:
+                    stub.add_response("stop_task", {"task": {"taskArn": task_arn}}, params)
+                stop_task = ecs.stop_task
+
+                def stop(**kwargs):
+                    self.assertEqual(self.kitaru.runs[run_id]["status"], "canceled")
+                    self.assertFalse(self.store.accepts_loop_task(loop_id, secret))
+                    self.assertEqual(self.kitaru.requests_to("DELETE", worker_route), [])
+                    return stop_task(**kwargs)
+
+                with patch.object(ecs, "stop_task", side_effect=stop):
+                    reply = self.api.post(f"{LOOPS}/{loop_id}/cancel", headers=SESSION)
+                self.assertEqual((reply.status_code, reply.json()["status"]), (200, "cancelled"))
+                self.assertEqual(self.store.latest_loop_task(loop_id)["state"], "stopped")
+                self.assertEqual(len(self.kitaru.requests_to("POST", cancel_route)), 1)
+                self.assertTrue(self.kitaru.requests_to("DELETE", worker_route))
+                stub.assert_no_pending_responses()
+
+
+    def test_collecting_the_final_run_stops_the_task_before_deleting_workers(self):
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        body = {"required_consecutive_greens": 1}
+        self.assertEqual(self.start(body).status_code, 503)
+        (loop_id,) = self.store._loops
+        secret = hash_secret("test-secret")
+        task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/original"
+        self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
+        self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+        self.assertEqual(self.start(body).status_code, 200)
+        self.finish("green")
+        self.kitaru.requests.clear()
+        worker_route = r"/api/v1/workers/[^/]+"
+        stop_task = ecs.stop_task
+
+        def stop(**kwargs):
+            self.assertEqual(self.outcomes(loop_id), [["green"]])
+            self.assertEqual(self.stored(loop_id)["status"], "running")
+            self.assertFalse(self.store.accepts_loop_task(loop_id, secret))
+            self.assertEqual(self.kitaru.requests_to("DELETE", worker_route), [])
+            return stop_task(**kwargs)
+
+        with Stubber(ecs) as stub, patch.object(ecs, "stop_task", side_effect=stop):
+            stub.add_response("stop_task", {"task": {"taskArn": task_arn}}, {"cluster": "evalve", "task": task_arn})
+            detail = self.status(loop_id, SESSION)
+            stub.assert_no_pending_responses()
+
+        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "already_passing"))
+        self.assertTrue(self.kitaru.requests_to("DELETE", worker_route))
+        self.assertEqual(self.kitaru.requests_to("POST", r"/api/v1/experiment-runs/[^/]+/cancel"), [])
+        self.assertEqual(self.published(loop_id)["status"], "stop_success")
+
+
+    def test_wait_limit_stops_the_task_from_dashboard_status_or_propose(self):
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/waiting"
+        secret = hash_secret("test-secret")
+        for route in ("status", "propose"):
+            with self.subTest(route=route), Stubber(ecs) as stub:
+                body = {"name": f"Wait limit via {route}"}
+                self.assertEqual(self.start(body, key=route).status_code, 503)
+                loop_id = next(reversed(self.store._loops))
+                self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
+                self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+                self.assertEqual(self.start(body, key=route).status_code, 200)
+                self.finish("red")
+                self.assertEqual(self.status(loop_id, SESSION)["next"]["action"], "needs_change")
+                self.store._loops[loop_id]["waiting_since"] -= timedelta(hours=25)
+                launches = len(self.kitaru.requests_to("POST", RUNS))
+
+                lock_loop = self.store.lock_loop
+
+                def acquire(loop_id):
+                    lock = lock_loop(loop_id)
+                    if lock is not None:
+                        self.store._loops[loop_id]["waiting_since"] += timedelta(hours=25)
+                    return lock
+
+                with patch.object(self.store, "lock_loop", side_effect=acquire):
+                    self.assertEqual(self.status(loop_id, SESSION)["status"], "running")
+                self.assertTrue(self.store.accepts_loop_task(loop_id, secret))
+                self.store._loops[loop_id]["waiting_since"] -= timedelta(hours=25)
+
+                stub.add_response("stop_task", {"task": {"taskArn": task_arn}}, {"cluster": "evalve", "task": task_arn})
+                if route == "status":
+                    self.assertEqual(self.status(loop_id, SESSION)["outcome"], "stopped_idle")
+                else:
+                    reply = self.propose(loop_id)
+                    self.assertEqual(reply.status_code, 409, reply.text)
+                    self.assertEqual(reply.json()["detail"], self.stored(loop_id)["reason"])
+                stub.assert_no_pending_responses()
+                self.assertEqual(self.end(loop_id), ("completed", "stopped_idle"))
+                self.assertFalse(self.store.accepts_loop_task(loop_id, secret))
+                self.assertEqual(self.store.latest_loop_task(loop_id)["state"], "stopped")
+                self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), launches)
 
 
 class RestartSafetyTest(StepsTest):
