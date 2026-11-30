@@ -62,7 +62,11 @@ class FakeKitaru:
                          "cost": "0.05", "status": "completed", "cohort_version_ids": [COHORT_VERSION_ID]}
             for n, session_id in enumerate(MEMBERS, 1)
         }
-        self.evaluators = {EVALUATOR_ID: {"id": EVALUATOR_ID, "name": "policy", "agent_id": None}}
+        # As in Kitaru, an evaluator that needs a key has a provider and a connection schema.
+        self.evaluators = {EVALUATOR_ID: {"id": EVALUATOR_ID, "name": "policy", "agent_id": None,
+                                          "provider": None, "connection_schema": None}}
+        # A provider has at most one connection with `default`. A connection never shows its secret values.
+        self.connections: dict[str, dict] = {}
         self.evaluator_versions = {(EVALUATOR_ID, 1): {"id": EVALUATOR_VERSION_ID, "evaluator_id": EVALUATOR_ID, "version": 1}}
         self.experiments: dict[str, dict] = {}
         self.runs: dict[str, dict] = {}
@@ -247,6 +251,8 @@ class FakeKitaru:
             ("GET", r"/api/v1/evaluators", lambda r: self._page(r, self.evaluators.values())),
             ("GET", r"/api/v1/evaluators/([^/]+)/versions/(\d+)",
              lambda r, i, v: self._one(self.evaluator_versions, (i, int(v)))),
+            ("GET", r"/api/v1/connections", lambda r: self._page(r, self.connections.values())),
+            ("GET", r"/api/v1/connections/([^/]+)", lambda r, i: self._one(self.connections, i)),
             ("POST", r"/api/v1/experiments", self._create_experiment),
             ("GET", r"/api/v1/experiments", lambda r: self._page(r, self.experiments.values())),
             ("GET", r"/api/v1/experiments/([^/]+)", lambda r, i: self._one(self.experiments, i)),

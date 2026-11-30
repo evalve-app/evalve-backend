@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import logging
-import re
 from secrets import token_urlsafe
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -13,7 +12,7 @@ from psycopg import Error as DatabaseError
 
 from evalve_backend import aws
 from evalve_backend.loop_steps import StepUnavailable
-from evalve_backend.loop_tasks import hash_secret
+from evalve_backend.loop_tasks import agent_image, hash_secret
 from evalve_backend.settings import Settings
 from evalve_backend.store import LIVE_TASK_STATES, Store
 from evalve_backend.task_failures import RUN_TASK_LIMIT, LoopTaskUnavailable, terminal_failure_reason
@@ -131,10 +130,8 @@ class FargateLoopTaskLifecycle:
         loop_id = loop["loop_id"]
         self._check_failures(loop, open_run)
 
-        run_spec = agent_version.get("run_spec") or {}
-        env = run_spec.get("env") or {}
-        digest = env.get("EVALVE_AGENT_IMAGE_DIGEST") if isinstance(env, dict) else None
-        if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        digest = agent_image(agent_version).digest
+        if digest is None:
             raise StepUnavailable
 
         if attempt is not None and (attempt["state"] in LIVE_TASK_STATES or attempt.get("secret_retained")):

@@ -42,6 +42,17 @@ START = {
     "control_prompt": "Answer the customer.",
 }
 CHANGE = {"experiment": 1, "change": "Name the refund rule", "system_prompt": "Answer the customer. Cite the refund rule."}
+# The settings of a deployment with the executor `fargate`.
+FARGATE = {
+    "executor": "fargate",
+    "aws_region": "us-east-1",
+    "agent_image_repository": "123456789012.dkr.ecr.us-east-1.amazonaws.com/agents",
+    "fargate": FargateSettings(
+        public_url="https://example.com/evalve", kitaru_public_url="https://example.com",
+        cluster="evalve", subnet="subnet-1234", security_group="sg-1234",
+        execution_role_arn="arn:aws:iam::123456789012:role/evalve-loop-task", log_group="/evalve/loop-task",
+    ),
+}
 
 
 class StepsTest(unittest.TestCase):
@@ -252,8 +263,33 @@ class PassingTest(StepsTest):
         self.assertEqual(self.outcomes(loop_id), [["green", "incomplete", "green"]])
 
 
+class EcrWithEachImage:
+    """ECR whose agent image repository holds each image that the preflight asks for."""
+
+    def describe_images(self, **request):
+        return {"imageDetails": [{"imageDigest": image["imageDigest"]} for image in request["imageIds"]]}
+
+
 class FargateLaunchTest(StepsTest):
     EXECUTOR = "fargate"
+
+    def setUp(self):
+        super().setUp()
+        # An agent version that `evalve build` registered, so the preflight of a Loop on Fargate passes.
+        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"] |= {
+            "EVALVE_AGENT_IMAGE_DIGEST": "sha256:" + "f" * 64, "EVALVE_SUPERVISOR_CONTRACT_VERSION": "1",
+        }
+
+    def configure_fargate(self, ecs):
+        clients = {"ecr": EcrWithEachImage(), "ecs": ecs}
+        self.api = self.enterContext(client(self.kitaru, store=self.store, app_settings=FARGATE,
+                                            make_aws_client=lambda service, region, credentials: clients[service]))
+
+    def start_with_a_refused_launch(self, stub: Stubber, body: dict, key: str) -> str:
+        """Start a Loop while ECS refuses to launch its Loop task. Return the ID of the Loop, which has no Run in Kitaru."""
+        stub.add_client_error("describe_task_definition", "ServerException", http_status_code=500)
+        self.assertEqual(self.start(body, key=key).status_code, 503)
+        return next(reversed(self.store._loops))
 
     def test_a_failed_task_launch_leaves_the_first_run_pending(self):
         lifecycle = SimpleNamespace(ensure_alive=AsyncMock(side_effect=StepUnavailable))
@@ -271,22 +307,10 @@ class FargateLaunchTest(StepsTest):
         self.assertIsNone(run["start_sent_at"])
         self.assertIsNone(run["result"])
 
-    def configure_fargate(self, **options):
-        self.api = self.enterContext(client(self.kitaru, store=self.store, app_settings={
-            "executor": "fargate",
-            "aws_region": "us-east-1",
-            "agent_image_repository": "123456789012.dkr.ecr.us-east-1.amazonaws.com/agents",
-            "fargate": FargateSettings(
-                public_url="https://example.com/evalve", kitaru_public_url="https://example.com",
-                cluster="evalve", subnet="subnet-1234", security_group="sg-1234",
-                execution_role_arn="arn:aws:iam::123456789012:role/evalve-loop-task", log_group="/evalve/loop-task",
-            ),
-        }, **options))
-
     def test_fargate_submission_reuses_only_a_usable_task(self):
-        self.configure_fargate(make_aws_client=lambda *_: SimpleNamespace(
-            describe_tasks=lambda **kw: {"tasks": [{"taskArn": arn, "lastStatus": "RUNNING"} for arn in kw["tasks"]]},
-        ))
+        ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+        self.configure_fargate(ecs)
+        stub = self.enterContext(Stubber(ecs))
         cases = (
             ("starting without ARN", {}, 503),
             ("starting with ARN", {"task_arn": "task-arn"}, 200),
@@ -297,16 +321,21 @@ class FargateLaunchTest(StepsTest):
         for name, changes, expected_status in cases:
             with self.subTest(name=name):
                 body = {"name": name}
-                self.assertEqual(self.start(body, key=name).status_code, 503)
-                loop_id = next(reversed(self.store._loops))
+                loop_id = self.start_with_a_refused_launch(stub, body, key=name)
                 loop = self.stored(loop_id)
                 self.store.add_loop_task(loop["owner_account_id"], loop_id, "test-hash")
-                task = self.store._tasks[loop_id][0]
+                task = self.store._tasks[loop_id][-1]
                 task["last_poll_at"] = task["created_at"]
                 for field, value in changes.items():
                     task[field] = task[field] - value if isinstance(value, timedelta) else value
+                if task["state"] == "alive":
+                    task["first_poll_at"] = task["created_at"]
+                if expected_status == 503:
+                    # The task cannot be reused, so the start launches a new one, and ECS refuses it.
+                    stub.add_client_error("describe_task_definition", "ServerException", http_status_code=500)
                 reply = self.start(body, key=name)
                 self.assertEqual(reply.status_code, expected_status, reply.text)
+                stub.assert_no_pending_responses()
 
     def test_a_rejected_ecs_launch_is_retried_before_submitting_to_kitaru(self):
         digest = "sha256:" + "a" * 64
@@ -315,7 +344,7 @@ class FargateLaunchTest(StepsTest):
         task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/test-task"
         self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = digest
         ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
-        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        self.configure_fargate(ecs)
         stub = Stubber(ecs)
         requested_definition = {}
         launch_tokens = []
@@ -381,7 +410,7 @@ class FargateLaunchTest(StepsTest):
         definition_arn = f"arn:aws:ecs:us-east-1:123456789012:task-definition/{family}:1"
         self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = digest
         ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
-        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        self.configure_fargate(ecs)
         with Stubber(ecs) as stub, patch.object(ecs, "run_task", side_effect=ReadTimeoutError(endpoint_url="ecs")) as launch:
             stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
             stub.add_client_error("register_task_definition", "ServerException", http_status_code=500)
@@ -411,7 +440,7 @@ class FargateLaunchTest(StepsTest):
         replacement_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/replacement"
         self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = digest
         ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
-        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        self.configure_fargate(ecs)
 
         def poll(secret):
             return self.api.post(f"{LOOPS}/{loop_id}/task/poll", json={"contract_version": 1},
@@ -460,7 +489,7 @@ class FargateLaunchTest(StepsTest):
 
     def test_cancel_settles_the_run_before_task_shutdown_and_worker_cleanup(self):
         ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
-        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        self.configure_fargate(ecs)
         cancel_route = r"/api/v1/experiment-runs/[^/]+/cancel"
         worker_route = r"/api/v1/workers/[^/]+"
         task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/original"
@@ -470,10 +499,9 @@ class FargateLaunchTest(StepsTest):
             with self.subTest(stop_fails=stop_fails), Stubber(ecs) as stub:
                 name = f"Cancellation stop failure {stop_fails}"
                 body = {"name": name}
-                self.assertEqual(self.start(body, key=name).status_code, 503)
-                loop_id = next(reversed(self.store._loops))
-                self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
-                self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+                loop_id = self.start_with_a_refused_launch(stub, body, key=name)
+                attempt = self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
+                self.store.record_loop_task_arns(loop_id, attempt, task_arn=task_arn)
                 self.store.record_poll(loop_id, secret, 1, self.store.latest_loop_task(loop_id)["created_at"])
                 self.assertEqual(self.start(body, key=name).status_code, 200)
                 run_id = self.latest_run()
@@ -512,14 +540,14 @@ class FargateLaunchTest(StepsTest):
 
     def test_collecting_the_final_run_stops_the_task_before_deleting_workers(self):
         ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
-        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        self.configure_fargate(ecs)
         body = {"required_consecutive_greens": 1}
-        self.assertEqual(self.start(body).status_code, 503)
-        (loop_id,) = self.store._loops
+        with Stubber(ecs) as stub:
+            loop_id = self.start_with_a_refused_launch(stub, body, key="start")
         secret = hash_secret("test-secret")
         task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/original"
-        self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
-        self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+        attempt = self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
+        self.store.record_loop_task_arns(loop_id, attempt, task_arn=task_arn)
         self.store.record_poll(loop_id, secret, 1, self.store.latest_loop_task(loop_id)["created_at"])
         self.assertEqual(self.start(body).status_code, 200)
         self.finish("green")
@@ -547,16 +575,15 @@ class FargateLaunchTest(StepsTest):
 
     def test_wait_limit_stops_the_task_from_dashboard_status_or_propose(self):
         ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
-        self.configure_fargate(make_aws_client=lambda service, region, credentials: ecs)
+        self.configure_fargate(ecs)
         task_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/waiting"
         secret = hash_secret("test-secret")
         for route in ("status", "propose"):
             with self.subTest(route=route), Stubber(ecs) as stub:
                 body = {"name": f"Wait limit via {route}"}
-                self.assertEqual(self.start(body, key=route).status_code, 503)
-                loop_id = next(reversed(self.store._loops))
-                self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
-                self.store.record_loop_task_arns(loop_id, 1, task_arn=task_arn)
+                loop_id = self.start_with_a_refused_launch(stub, body, key=route)
+                attempt = self.store.add_loop_task(self.stored(loop_id)["owner_account_id"], loop_id, secret)
+                self.store.record_loop_task_arns(loop_id, attempt, task_arn=task_arn)
                 self.store.record_poll(loop_id, secret, 1, self.store.latest_loop_task(loop_id)["created_at"])
                 self.assertEqual(self.start(body, key=route).status_code, 200)
                 self.finish("red")

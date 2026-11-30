@@ -22,12 +22,14 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
         self.digest = "sha256:" + "d" * 64
         self.family = "evalve-loop-task-" + "d" * 32
         self.definition = f"arn:aws:ecs:us-east-1:123456789012:task-definition/{self.family}:1"
-        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = self.digest
+        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"] |= {
+            "EVALVE_AGENT_IMAGE_DIGEST": self.digest, "EVALVE_SUPERVISOR_CONTRACT_VERSION": "1",
+        }
         self.ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
         self.launch = self.enterContext(patch.object(self.ecs, "run_task", wraps=self.ecs.run_task))
         self.register = self.enterContext(patch.object(self.ecs, "register_task_definition", wraps=self.ecs.register_task_definition))
         self.stub = self.enterContext(Stubber(self.ecs))
-        test_steps.FargateLaunchTest.configure_fargate(self, make_aws_client=lambda *_: self.ecs)
+        test_steps.FargateLaunchTest.configure_fargate(self, self.ecs)
 
     def queue_launch(self, *, failure=None, task="original"):
         self.stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")

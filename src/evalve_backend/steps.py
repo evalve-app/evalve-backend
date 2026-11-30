@@ -29,6 +29,7 @@ from typing import Protocol, TypeVar
 import httpx
 
 from evalve_backend import loop_rules
+from evalve_backend.agent_images import AgentImageRepository
 from evalve_backend.auth import Account, Credential
 from evalve_backend.executor import (
     START_SETTLES_WITHIN, AmbiguousRun, ExecutionFailed, ExperimentSpec, KitaruExecutor, RunGone, RunSpec,
@@ -85,19 +86,23 @@ class KitaruLoopSteps:
 
     def __init__(self, kitaru: httpx.AsyncClient, store: Store, kitaru_url: str,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc), *,
-                 executor: Executor = "kitaru", loop_task_lifecycle: LoopTaskLifecycle | None = None):
+                 executor: Executor = "kitaru", loop_task_lifecycle: LoopTaskLifecycle | None = None,
+                 agent_images: AgentImageRepository | None = None):
         self._kitaru = kitaru
         self._store = store
         self._kitaru_url = kitaru_url
         self._clock = clock
         self._executor = executor
+        # With it, the preflight also checks that the setup can run on a Loop task.
+        self._agent_images = agent_images
         self._loop_task_lifecycle = (
             NoopLoopTaskLifecycle() if loop_task_lifecycle is None else loop_task_lifecycle
         )
 
     async def preflight(self, config: dict, account: Account, credential: Credential) -> PreparedStart:
         try:
-            return await preflight(KitaruApi(self._kitaru, credential), config, account, self._kitaru_url)
+            return await preflight(KitaruApi(self._kitaru, credential), config, account, self._kitaru_url,
+                                   self._agent_images)
         except KitaruTransient:
             raise StepUnavailable from None
 
