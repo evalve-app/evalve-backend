@@ -27,7 +27,8 @@ PLAN = RunPlan(Decimal("0.03125"), "cohort-v1", "agent-v1", STARTED)
 START = LoopStart(
     OWNER, "Triage", "triage", "agent-1",
     {"n": 2, "k": 2, "max_experiments": 10, "budget_usd": "1.00"},
-    {"agent_version_id": PLAN.agent_version_id, "control_estimate_usd": "0.03125"},
+    {"agent_version_id": PLAN.agent_version_id, "control_estimate_usd": "0.03125", "members": {"case-1": "Case 1"},
+     "evaluator_specs": [{"evaluator": "policy", "version": 1, "version_id": "policy-v1", "params": {}}]},
     "start-1", "request-hash",
 )
 RED = {
@@ -112,6 +113,30 @@ class StoreContract:
         self.assertFalse(self.store.record_run_task_attempt("other", loop_id, 0, 1, 1))
         self.assertEqual(self.store.get_run(OWNER, loop_id, 0, 1)["loop_task_start_attempt"], 1)
         self.assertEqual(self.store.get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["loop_task_start_attempt"], 1)
+
+    def test_the_collect_that_ends_the_control_experiment_removes_the_evaluators_that_apply_to_no_session(self):
+        policy = {"evaluator": "policy", "version": 1, "version_id": "policy-v1", "params": {}}
+        tone = {"evaluator": "tone", "version": 2, "version_id": "tone-v2", "params": {"strict": True}}
+        start = replace(
+            START,
+            config=START.config | {"evaluators": [{"ref": "tone@2", "params": {"strict": True}}, {"ref": "policy@1"}]},
+            preflight=START.preflight | {"evaluators": ["tone@2", "policy@1"], "evaluator_specs": [tone, policy]},
+        )
+        loop_id = self.store.start_loop(start, PLAN).loop_id
+        self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
+        removed = [{"evaluator": "tone@2", "reason": "It applies to no session."}]
+        self.assertFalse(self.store.collect_run(OWNER, loop_id, 0, 1, RED | {"run_id": "other-run"}, COLLECTED,
+                                                needs_change=True, removed_evaluators=removed))
+        self.assertEqual(self.store.get_loop(OWNER, loop_id)["preflight"], start.preflight)
+
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, RED, COLLECTED, needs_change=True,
+                                               removed_evaluators=removed))
+        loop = self.store.get_loop(OWNER, loop_id)
+        self.assertEqual(loop["config"]["evaluators"], [{"ref": "policy@1"}])
+        self.assertEqual(loop["preflight"], start.preflight | {
+            "evaluators": ["policy@1"], "evaluator_specs": [policy], "removed_evaluators": removed,
+        })
+        self.assertEqual(loop["waiting_since"], COLLECTED)
 
     def test_store_checkpoints_are_readable_by_loop_rules(self):
         loop_id = self.start()

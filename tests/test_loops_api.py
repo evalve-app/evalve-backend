@@ -39,7 +39,9 @@ PROPOSAL = {"experiment": 1, "change": "Explain escalation", "system_prompt": "M
 FAILED_CASE = {
     "case": "Refund outside the window", "baseline_session_id": "original", "replay_id": "replay",
     "replay_status": "completed", "result_session_id": "result", "result_status": "completed", "error": None,
-    "passed": False, "evaluations": {"refund_policy@3": {"id": "evaluation", "passed": False, "explanation": "Escalate."}},
+    "passed": False, "counts": True,
+    "evaluations": {"refund_policy@3": {"id": "evaluation", "passed": False, "explanation": "Escalate.", "n_a": False,
+                                        "counts": True}},
     "reply": {"text": "Try again."}, "cost_usd": "0.15",
 }
 
@@ -77,7 +79,10 @@ class FakeSteps:
         if self.preflight_error:
             raise self.preflight_error
         preflight = {"agent_version_id": "agent-v2", "control_estimate_usd": "0.20",
-                     "control_model": config.get("control_model"), "n": config.get("n", 2)}
+                     "control_model": config.get("control_model"), "n": config.get("n", 2),
+                     "members": {"original": "Refund outside the window"},
+                     "evaluator_specs": [{"evaluator": "refund_policy", "version": 3, "version_id": "refund-policy-v3",
+                                          "params": {"limit": 200}}]}
         plan = RunPlan(Decimal("0.20"), config["cohort_version_id"], "agent-v2", datetime.now(timezone.utc))
         return PreparedStart("agent-1", preflight, plan)
 

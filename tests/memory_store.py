@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
 
+from evalve_backend import loop_rules
 from evalve_backend.store import (
     LIVE_TASK_STATES, LoopStart, RunPlan, RunWorker, StartResult, Store, PollResult, dump_store_json, run_is_open,
     task_accepts,
@@ -192,7 +193,7 @@ class MemoryStore(Store):
         saved["run_id"] = kitaru_id
         return True
 
-    def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change):
+    def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change, removed_evaluators=()):
         loop = self._running_loop(owner, loop_id)
         saved = self._find_run(self._find_experiment(loop, experiment), run)
         if saved is None or saved["run_id"] is None or saved["run_id"] != result["run_id"] or saved["collected_at"] is not None:
@@ -203,6 +204,15 @@ class MemoryStore(Store):
         for worker in self._workers.get((loop_id, experiment, run), []):
             worker["worker_token"] = None
         loop.update(waiting_since=collected_at if needs_change else None, updated_at=datetime.now(timezone.utc))
+        if refs := {item["evaluator"] for item in removed_evaluators}:
+            config, checked = loop["config"], loop["preflight"]
+            config["evaluators"] = [item for item in config.get("evaluators", []) if item["ref"] not in refs]
+            checked.update(
+                evaluators=[ref for ref in checked.get("evaluators", []) if ref not in refs],
+                evaluator_specs=[spec for spec in checked.get("evaluator_specs", [])
+                                 if loop_rules.evaluator_ref(spec) not in refs],
+                removed_evaluators=json.loads(dump_store_json(list(removed_evaluators))),
+            )
         return True
 
     def transition(self, owner, loop_id, from_statuses, to_status, outcome, reason=None):

@@ -269,6 +269,123 @@ class PassingTest(StepsTest):
         self.assertEqual(self.outcomes(loop_id), [["green", "incomplete", "green"]])
 
 
+TWO_EVALUATORS = {"evaluators": [{"ref": "policy@1", "params": {"strict": True}}, {"ref": "tone@1"}]}
+
+
+class WhereAnEvaluatorAppliesTest(StepsTest):
+    """A Loop with two evaluators, `policy@1` and `tone@1`, on the two sessions `Case 1` and `Case 2`."""
+
+    def finish_with(self, **results):
+        """Finish the latest run. `tone_2=[None]` is what `tone` writes for `Case 2`: one verdict (or None,
+        for a result with no verdict) for each result. An empty list is no result. Each other result passes."""
+        written = {(int(key[-1]) - 1, key[:-2]): value for key, value in results.items()}
+        self.kitaru.finish(self.latest_run(), "green", results=written)
+
+    def evidence(self, loop_id, experiment, run) -> list[dict]:
+        reply = self.api.get(f"{LOOPS}/{loop_id}/experiments/{experiment}/runs/{run}", headers=OWNER)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        return reply.json()["evidence"]
+
+    def waiting_for_experiment_1(self, **control_results) -> str:
+        loop_id = self.started(**TWO_EVALUATORS)
+        self.finish_with(**control_results)
+        self.assertEqual(self.status(loop_id)["next"]["action"], "needs_change")
+        reply = self.propose(loop_id)
+        self.assertEqual(reply.status_code, 201, reply.text)
+        return loop_id
+
+    def test_a_session_with_an_n_a_from_one_evaluator_still_counts_through_the_other(self):
+        loop_id = self.started(**TWO_EVALUATORS)
+        self.finish_with(policy_1=[False], tone_1=[None])
+        detail = self.status(loop_id)
+        self.assertEqual([case["case"] for case in detail["needs"]["failed_cases"]], ["Case 1"])
+        evaluations = detail["needs"]["failed_cases"][0]["evaluations"]
+        self.assertEqual((evaluations["tone@1"]["n_a"], evaluations["tone@1"]["counts"]), (True, False))
+        self.assertEqual((evaluations["policy@1"]["passed"], evaluations["policy@1"]["counts"]), (False, True))
+
+    def test_an_n_a_in_the_control_experiment_stops_that_result_from_counting_in_each_later_run(self):
+        loop_id = self.waiting_for_experiment_1(policy_1=[False], tone_1=[None])
+        for run in (1, 2):
+            self.finish_with(tone_1=[False])
+            self.status(loop_id)
+            case_1 = self.evidence(loop_id, 1, run)[0]
+            self.assertEqual((case_1["case"], case_1["passed"], case_1["counts"]), ("Case 1", True, True))
+            self.assertEqual((case_1["evaluations"]["tone@1"]["passed"], case_1["evaluations"]["tone@1"]["counts"]),
+                             (False, False))
+        self.assertEqual(self.end(loop_id), ("completed", "passed"))
+
+    def test_after_the_control_experiment_an_n_a_from_an_evaluator_that_applies_is_a_fail(self):
+        loop_id = self.waiting_for_experiment_1(policy_1=[False])
+        self.finish_with(tone_2=[None])
+        detail = self.status(loop_id)
+        self.assertEqual((detail["next"]["action"], detail["next"]["experiment"]), ("needs_change", 2))
+        [case] = detail["needs"]["failed_cases"]
+        tone = case["evaluations"]["tone@1"]
+        self.assertEqual((case["case"], tone["passed"], tone["n_a"], tone["counts"]), ("Case 2", None, True, True))
+
+    def test_two_results_from_one_evaluator_one_pass_and_one_fail_give_a_fail(self):
+        loop_id = self.started(**TWO_EVALUATORS)
+        self.finish_with(policy_2=[True, False], tone_2=[True, None])
+        detail = self.status(loop_id)
+        self.assertEqual([case["case"] for case in detail["needs"]["failed_cases"]], ["Case 2"])
+        evaluations = detail["needs"]["failed_cases"][0]["evaluations"]
+        self.assertEqual((evaluations["policy@1"]["passed"], evaluations["tone@1"]["passed"]), (False, True))
+
+    def test_the_loop_goes_on_without_an_evaluator_that_gave_no_verdict_in_the_control_experiment(self):
+        loop_id = self.started(**TWO_EVALUATORS)
+        self.finish_with(policy_1=[False], tone_1=[None], tone_2=[None, None])
+        detail = self.status(loop_id)
+        self.assertEqual(detail["next"]["action"], "needs_change")
+        self.assertEqual([evaluator["ref"] for evaluator in detail["setup"]["evaluators"]], ["policy@1"])
+        self.assertEqual(detail["experiments"][0]["removed_evaluators"], [{
+            "evaluator": "tone@1",
+            "reason": "It applies to no session of the cohort. In the Runs of the Control Experiment, "
+                      "it gave an N/A for each session.",
+        }])
+        reply = self.propose(loop_id)
+        self.assertEqual(reply.status_code, 201, reply.text)
+        experiment = self.kitaru.experiments[reply.json()["experiment_id"]]
+        self.assertEqual([evaluator["evaluator"] for evaluator in experiment["evaluators"]], ["policy"])
+        self.finish_with()
+        self.assertEqual(self.status(loop_id)["next"]["action"], "collect")
+        self.assertEqual(self.outcomes(loop_id), [["red"], ["green", None]])
+        self.assertEqual(list(self.evidence(loop_id, 1, 1)[0]["evaluations"]), ["policy@1"])
+
+    def test_a_loop_in_which_no_evaluator_applies_ends_with_an_error(self):
+        loop_id = self.started(**TWO_EVALUATORS)
+        self.finish_with(policy_1=[None], policy_2=[None], tone_1=[None], tone_2=[None])
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"], detail["reason"]), (
+            "failed", "error",
+            "No evaluator applies to any session of the cohort. In the Runs of the Control Experiment, "
+            "each evaluator gave an N/A for each session.",
+        ))
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
+    def test_a_run_with_a_missing_result_is_incomplete_with_a_reason_that_names_the_session_and_the_evaluator(self):
+        loop_id = self.started(**TWO_EVALUATORS)
+        self.finish_with(tone_2=[])
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual((result["outcome"], result["run_error"]), (
+            "incomplete", "The evaluation of `tone@1` for the session `Case 2` is missing after an error.",
+        ))
+        # The Run gets a retry.
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 2)
+
+    def test_the_loop_reads_no_evaluation_of_the_original_sessions(self):
+        # The fake Kitaru holds no evaluation of the sessions of the cohort.
+        loop_id = self.started(**TWO_EVALUATORS)
+        self.finish_with()
+        self.status(loop_id)
+        run_ids = [run["run_id"] for run in self.stored(loop_id)["experiments"][0]["runs"]]
+        reads = self.kitaru.requests_to("GET", "/api/v1/evaluations")
+        self.assertEqual([json.loads(request.url.params["filter"]) for request in reads],
+                         [{"field": "experiment_run_id", "op": "eq", "value": run_ids[0]}])
+        starts = self.kitaru.requests_to("POST", RUNS)
+        self.assertEqual({json.loads(request.content)["baseline_evaluation_mode"] for request in starts}, {"none"})
+
+
 class EcrWithEachImage:
     """ECR whose agent image repository holds each image that the preflight asks for."""
 

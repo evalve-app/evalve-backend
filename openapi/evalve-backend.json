@@ -81,6 +81,12 @@
             ],
             "title": "Cost Usd"
           },
+          "counts": {
+            "default": true,
+            "description": "False when no evaluator applies to the session. The session is then neither passed nor failed.",
+            "title": "Counts",
+            "type": "boolean"
+          },
           "error": {
             "anyOf": [
               {
@@ -161,7 +167,14 @@
         "type": "object"
       },
       "EvaluationEvidence": {
+        "description": "The evaluation of one evaluator for one session: each result that the evaluator wrote, combined.",
         "properties": {
+          "counts": {
+            "default": true,
+            "description": "False when the evaluator does not apply to the session: a Run of the Control Experiment gave an N/A for it. The result then does not count. Where the evaluator applies, an N/A after the Control Experiment is a fail.",
+            "title": "Counts",
+            "type": "boolean"
+          },
           "explanation": {
             "anyOf": [
               {
@@ -184,6 +197,12 @@
             ],
             "title": "Id"
           },
+          "n_a": {
+            "default": false,
+            "description": "True when the evaluator wrote results and none has a verdict.",
+            "title": "N A",
+            "type": "boolean"
+          },
           "passed": {
             "anyOf": [
               {
@@ -193,6 +212,7 @@
                 "type": "null"
               }
             ],
+            "description": "The verdict: true when each result with a verdict passes. Null for an N/A and for a missing result.",
             "title": "Passed"
           }
         },
@@ -288,6 +308,14 @@
             },
             "title": "Override",
             "type": "object"
+          },
+          "removed_evaluators": {
+            "description": "Only for the Control Experiment: each evaluator that applies to no session. The Loop removed it from its settings after the Control Experiment, and it does not run in later Runs.",
+            "items": {
+              "$ref": "#/components/schemas/RemovedEvaluator"
+            },
+            "title": "Removed Evaluators",
+            "type": "array"
           },
           "runs": {
             "items": {
@@ -539,7 +567,8 @@
                   "stop_attempt_cap",
                   "stop_budget",
                   "stop_idle",
-                  "stop_incomplete"
+                  "stop_incomplete",
+                  "stop_no_evaluator"
                 ],
                 "type": "string"
               },
@@ -645,7 +674,8 @@
               "stop_attempt_cap",
               "stop_budget",
               "stop_idle",
-              "stop_incomplete"
+              "stop_incomplete",
+              "stop_no_evaluator"
             ],
             "title": "Action",
             "type": "string"
@@ -1187,6 +1217,24 @@
           "expires_at"
         ],
         "title": "PushCredential",
+        "type": "object"
+      },
+      "RemovedEvaluator": {
+        "properties": {
+          "evaluator": {
+            "title": "Evaluator",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evaluator",
+          "reason"
+        ],
+        "title": "RemovedEvaluator",
         "type": "object"
       },
       "ReplayPolicy": {

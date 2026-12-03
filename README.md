@@ -19,6 +19,17 @@ The [Loop API contract](openapi/evalve-backend.json) covers start, list, status,
 
 A Loop moves forward only when its owner calls: a start, a status call, a change, or a cancel. Each call takes the Loop's lock, does at most one step in Kitaru with the caller's own key, and returns. The backend has no Kitaru key and no background task, and it never stores or logs the caller's key. When Kitaru can't answer, the call returns `503` and the next call tries again. When another call holds the Loop's lock, a status call returns the stored state.
 
+### Verdicts and N/A
+
+Each selected evaluator sets the verdict. The backend holds no threshold and reads no labels (ADR 0010, points 9 to 15).
+
+- **An evaluation with no verdict is an N/A.** An evaluator can write several results for one session. Each result with a verdict must be a pass, and a result with no verdict is ignored. The evaluation is an N/A only when no result has a verdict.
+- **The Control Experiment decides where an evaluator applies.** When a Run of the Control Experiment gives an N/A for a session, the result of that evaluator for that session does not count in that Run and in each later Run. Each Run still replays each session, and each evaluator still runs on it. The evidence of a Run marks a result that does not count with `"counts": false`. A session with no result that counts also gets `"counts": false`, and it is neither passed nor failed. An incomplete Run decides nothing.
+- **Where an evaluator applies, an N/A after the Control Experiment is a fail.**
+- **An evaluator that applies to no session leaves the settings of the Loop** when the Control Experiment ends and the Loop waits for a change, so it does not run in later Experiments. The Control Experiment in the status lists it in `removed_evaluators`, with the reason. When no evaluator applies to any session, the Loop ends as `failed` / `error`, with the next action `stop_no_evaluator` and the reason in words.
+- **A missing result is not an N/A.** When an evaluator has no result for a session after an error, the Run is `incomplete` and gets a retry. Its `run_error` names the session and the evaluator, unless Kitaru gave an error for the run.
+- **The backend reads no evaluation of the original sessions.** A cohort with no evaluation is accepted.
+
 ## Loop start settings
 
 `POST /evalve/v1/loops` accepts `n`, `k`, `target`, `max_experiments`, and the existing `budget_usd`.

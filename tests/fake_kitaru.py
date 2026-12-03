@@ -9,8 +9,12 @@ and other bytes give 422. `expire_keys` stands for the 900 s retention running o
 A started run has one job for each cohort member. A registered worker gets a token that expires
 after WORKER_TOKEN_LIFETIME, and a delete answers 204 with no body, as in Kitaru 0.27.6.
 
-A finished run has one agent task for each job and one evaluator task for each verdict. Each task has
-the worker that is registered for its job, or none. The delete of a worker removes it from its tasks.
+A finished run has one agent task for each job and one evaluator task for each evaluator of the
+experiment. Each task has the worker that is registered for its job, or none. The delete of a worker
+removes it from its tasks.
+
+As in Kitaru, an evaluator writes one evaluation row for each named result, and `passed` is optional:
+a result can have no verdict. An evaluator task that fails writes no row, and its replay settles failed.
 """
 
 from __future__ import annotations
@@ -30,6 +34,9 @@ COHORT_ID = "cohort-1"
 COHORT_VERSION_ID = "6f1c2c4e-8f4b-4a57-9a51-3c0e2a1d5b10"
 EVALUATOR_ID = "evaluator-1"
 EVALUATOR_VERSION_ID = "evaluator-version-1"
+# A second evaluator, `tone@1`, for a Loop with two evaluators.
+TONE_EVALUATOR_ID = "evaluator-2"
+TONE_EVALUATOR_VERSION_ID = "evaluator-version-2"
 CONTROL_MODEL = "gpt-small"
 MEMBERS = ("recorded-1", "recorded-2")
 WORKER_TOKEN_LIFETIME = timedelta(seconds=3600)
@@ -63,11 +70,18 @@ class FakeKitaru:
             for n, session_id in enumerate(MEMBERS, 1)
         }
         # As in Kitaru, an evaluator that needs a key has a provider and a connection schema.
-        self.evaluators = {EVALUATOR_ID: {"id": EVALUATOR_ID, "name": "policy", "agent_id": None,
-                                          "provider": None, "connection_schema": None}}
+        self.evaluators = {
+            EVALUATOR_ID: {"id": EVALUATOR_ID, "name": "policy", "agent_id": None,
+                           "provider": None, "connection_schema": None},
+            TONE_EVALUATOR_ID: {"id": TONE_EVALUATOR_ID, "name": "tone", "agent_id": None,
+                                "provider": None, "connection_schema": None},
+        }
         # A provider has at most one connection with `default`. A connection never shows its secret values.
         self.connections: dict[str, dict] = {}
-        self.evaluator_versions = {(EVALUATOR_ID, 1): {"id": EVALUATOR_VERSION_ID, "evaluator_id": EVALUATOR_ID, "version": 1}}
+        self.evaluator_versions = {
+            (EVALUATOR_ID, 1): {"id": EVALUATOR_VERSION_ID, "evaluator_id": EVALUATOR_ID, "version": 1},
+            (TONE_EVALUATOR_ID, 1): {"id": TONE_EVALUATOR_VERSION_ID, "evaluator_id": TONE_EVALUATOR_ID, "version": 1},
+        }
         self.experiments: dict[str, dict] = {}
         self.runs: dict[str, dict] = {}
         self.replays: dict[str, dict] = {}
@@ -141,11 +155,16 @@ class FakeKitaru:
                                "attempt": 0 if status in ("pending", "queued") else 1}
         return self.tasks[task_id]
 
-    def finish(self, run_id: str, outcome: str = "green", cost: str | None = "0.04") -> None:
-        """Complete a run: one replay, result session and verdict per cohort member.
+    def finish(self, run_id: str, outcome: str = "green", cost: str | None = "0.04", *,
+               results: dict[tuple[int, str], list[bool | None]] | None = None) -> None:
+        """Complete a run: one replay, result session and verdict per cohort member and evaluator.
 
         `outcome` is green (every verdict passes), red (the first member fails) or incomplete (the
         run fails before the second member has a result session).
+
+        `results` replaces what one evaluator writes for one member: `(0, "tone"): [True, None]` is two
+        results for the first member, a pass and a result with no verdict. An empty list is a failed
+        evaluator task, with no result.
 
         The worker that is registered for a job ran each task of that job.
         """
@@ -173,14 +192,22 @@ class FakeKitaru:
                 "experiment_run_id": run_id, "cohort_version_ids": [],
             }
             for spec in experiment["evaluators"]:
-                evaluation_id = self._new_id("evaluation")
-                self.evaluations[evaluation_id] = {
-                    "id": evaluation_id, "session_id": result_id, "experiment_run_id": run_id,
-                    "evaluator_version_id": EVALUATOR_VERSION_ID, "evaluator_params": spec.get("params") or {},
-                    "passed": not (outcome == "red" and index == 0), "explanation": "checked",
-                }
+                written = (results or {}).get((index, spec["evaluator"]), [not (outcome == "red" and index == 0)])
+                for number, passed in enumerate(written, 1):
+                    evaluation_id = self._new_id("evaluation")
+                    self.evaluations[evaluation_id] = {
+                        "id": evaluation_id, "name": f"{spec['evaluator']}-{number}", "session_id": result_id,
+                        "experiment_run_id": run_id, "evaluator_version_id": self._evaluator_version_id(spec),
+                        "evaluator_params": spec.get("params") or {}, "passed": passed, "explanation": "checked",
+                    }
+                if not written:
+                    self.replays[replay_id] |= {"status": "failed", "error": "An evaluator task failed."}
                 if job_id is not None:
-                    self.add_task(job_id, "evaluator", "completed", worker_of.get(job_id))
+                    self.add_task(job_id, "evaluator", "completed" if written else "failed", worker_of.get(job_id))
+
+    def _evaluator_version_id(self, spec: dict) -> str:
+        evaluator = next(item for item in self.evaluators.values() if item["name"] == spec["evaluator"])
+        return self.evaluator_versions[evaluator["id"], spec["version"]]["id"]
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)

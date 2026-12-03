@@ -9,7 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, Strict
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
 LoopOutcome = Literal["passed", "already_passing", "max_experiments", "budget_reached", "stopped_idle", "stopped_by_user", "error"]
 NextAction = Literal["start_control", "resume_start", "collect", "replay", "retry", "needs_change",
-                     "stop_success", "stop_attempt_cap", "stop_budget", "stop_idle", "stop_incomplete"]
+                     "stop_success", "stop_attempt_cap", "stop_budget", "stop_idle", "stop_incomplete",
+                     "stop_no_evaluator"]
 ChangeType = Literal["system_prompt", "model"]
 RunOutcome = Literal["red", "green", "incomplete"]
 Nonempty = Annotated[str, Field(min_length=1)]
@@ -121,9 +122,18 @@ class RunSummary(BaseModel):
 
 
 class EvaluationEvidence(BaseModel):
+    """The evaluation of one evaluator for one session: each result that the evaluator wrote, combined."""
+
     id: str | None
-    passed: bool | None
+    passed: bool | None = Field(description="The verdict: true when each result with a verdict passes. Null for an N/A "
+                                            "and for a missing result.")
     explanation: str | None
+    n_a: bool = Field(default=False, description="True when the evaluator wrote results and none has a verdict.")
+    counts: bool = Field(default=True, description=(
+        "False when the evaluator does not apply to the session: a Run of the Control Experiment gave an N/A "
+        "for it. The result then does not count. Where the evaluator applies, an N/A after the Control "
+        "Experiment is a fail."
+    ))
 
 
 class CaseEvidence(BaseModel):
@@ -135,6 +145,9 @@ class CaseEvidence(BaseModel):
     result_status: str | None
     error: str | None
     passed: bool | None
+    counts: bool = Field(default=True, description=(
+        "False when no evaluator applies to the session. The session is then neither passed nor failed."
+    ))
     evaluations: dict[str, EvaluationEvidence]
     reply: JsonValue
     cost_usd: Decimal | None
@@ -147,6 +160,11 @@ class RunDetail(RunSummary):
     failed_cases: list[CaseEvidence]
 
 
+class RemovedEvaluator(BaseModel):
+    evaluator: str
+    reason: str
+
+
 class ExperimentSummary(BaseModel):
     number: int
     name: str
@@ -154,6 +172,10 @@ class ExperimentSummary(BaseModel):
     override: dict[ChangeType, str]
     change: str
     runs: list[RunSummary]
+    removed_evaluators: list[RemovedEvaluator] = Field(default_factory=list, description=(
+        "Only for the Control Experiment: each evaluator that applies to no session. The Loop removed it from "
+        "its settings after the Control Experiment, and it does not run in later Runs."
+    ))
 
 
 class ExperimentAccepted(BaseModel):

@@ -31,9 +31,19 @@ END_STATES = {
     "stop_budget": ("completed", "budget_reached"),
     "stop_idle": ("completed", "stopped_idle"),
     "stop_incomplete": ("failed", "error"),
+    "stop_no_evaluator": ("failed", "error"),
     "cancelled": ("cancelled", "stopped_by_user"),
     "error": ("failed", "error"),
 }
+
+
+NO_EVALUATOR_APPLIES = (
+    "No evaluator applies to any session of the cohort. In the Runs of the Control Experiment, "
+    "each evaluator gave an N/A for each session."
+)
+EVALUATOR_APPLIES_TO_NO_SESSION = (
+    "It applies to no session of the cohort. In the Runs of the Control Experiment, it gave an N/A for each session."
+)
 
 
 class ConfigError(ValueError):
@@ -236,6 +246,8 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     `stop_idle`. Without both times, the idle limit is not checked. Two incomplete Runs in a row stop
     the Loop as `stop_incomplete` (sc-312), so a broken setup does not use up the budget. SC-611 and
     SC-616 replace the pass and incomplete-Run rules; this story changes the settings and the limit.
+    A Loop in which no evaluator applies to any session stops as `stop_no_evaluator` before it can pass,
+    because a Run in which nothing counts has no failed session.
     """
     experiments = state["experiments"]
     experiment = experiments[-1] if experiments else None
@@ -252,6 +264,9 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     if runs and runs[-1]["result"] is None:
         run_id = runs[-1]["run_id"]
         return decision("collect" if run_id else "resume_start", experiment=experiment["number"], run_id=run_id)
+    if (results := control_results(state)) and not any(applying_to_cohort(state, results).values()):
+        # A later Run of the Control Experiment can only take more results away, so nothing can come back.
+        return decision("stop_no_evaluator", reason=NO_EVALUATOR_APPLIES)
     # SC-611 replaces this pass rule with mean pass^k over n Runs.
     if summary["green_streak"] >= cfg["n"]:
         return decision("stop_success", experiment=experiment["number"])
@@ -311,62 +326,159 @@ def validate_candidate(cfg: dict, state: dict, override: dict, change: str, cont
     return {"override": override, "change": change.strip(), "control_model": pinned}
 
 
+def evaluator_ref(spec: dict) -> str:
+    """The `name@version` of an evaluator spec of the preflight. The evidence of a Run uses it as the key."""
+    return f"{spec['evaluator']}@{spec['version']}"
+
+
+def control_results(state: dict) -> list[dict]:
+    """The results of the complete Runs of the Control Experiment. An incomplete Run decides nothing."""
+    if not state["experiments"]:
+        return []
+    return [run["result"] for run in state["experiments"][0]["runs"]
+            if run["result"] is not None and run["result"]["outcome"] != "incomplete"]
+
+
+def applying(members, refs: list[str], results: list[dict]) -> dict[str, set[str]]:
+    """For each session of the cohort, the evaluators that apply to it (ADR 0010 point 10).
+
+    `results` are the results of the complete Runs of the Control Experiment. An evaluator applies to a
+    session when it gave a verdict for that session in each of them, so one N/A is sufficient to stop
+    its results for that session from counting for the rest of the Loop.
+    """
+    n_a = {(session, ref) for result in results for session, listed in (result.get("n_a") or {}).items()
+           for ref in listed}
+    return {session: {ref for ref in refs if (session, ref) not in n_a} for session in members}
+
+
+def applying_to_cohort(state: dict, results: list[dict]) -> dict[str, set[str]]:
+    """`applying` for the cohort and the evaluators of the Loop. It reads the preflight, which the
+    stored Loop and `rules_state` both have, because the routes decide on the stored Loop."""
+    checked = state["preflight"]
+    return applying(checked["members"], [evaluator_ref(spec) for spec in checked["evaluator_specs"]], results)
+
+
+def removed_evaluators(state: dict, next_action: str) -> list[dict]:
+    """The evaluators that leave the settings of the Loop with the Run just collected (ADR 0010 point 13).
+
+    `state` holds the collected Run, and `next_action` is what `decide` gives for it. When that Run ends
+    the Control Experiment and the Loop goes on to a change, each evaluator that applies to no session
+    goes, with its reason, so it does not run in later Runs. A Loop that ends keeps its settings: no
+    later Run comes, and an empty list of evaluators would not be valid settings.
+    """
+    if state["experiments"][-1]["number"] != 0 or next_action != "needs_change":
+        return []
+    results = control_results(state)
+    applies = applying_to_cohort(state, results)
+    return [
+        {"evaluator": ref, "reason": EVALUATOR_APPLIES_TO_NO_SESSION}
+        for ref in (evaluator_ref(spec) for spec in state["preflight"]["evaluator_specs"])
+        if not any(ref in refs for refs in applies.values())
+    ]
+
+
+def evaluation(results: list[dict]) -> dict:
+    """The evaluation of one evaluator for one session, from each of its results (ADR 0010 point 12).
+
+    An evaluator can write several named results for one session. Each result with a verdict must be a
+    pass, and a result with no verdict is ignored. With no verdict at all, the evaluation is an N/A. The
+    evaluation shows the first result that fails, or the first result with a verdict, so its explanation
+    is the one that decided.
+    """
+    verdicts = [row for row in results if type(row.get("passed")) is bool]
+    failed = [row for row in verdicts if row["passed"] is False]
+    shown = (failed or verdicts or results or [{}])[0]
+    return {
+        "id": shown.get("id"), "passed": not failed if verdicts else None, "explanation": shown.get("explanation"),
+        "n_a": bool(results) and not verdicts,
+    }
+
+
+def missing_evaluation_reason(missing: list[tuple[str, str]]) -> str:
+    """The `run_error` of a Run in which an evaluator has no result for a session (ADR 0010 point 14).
+
+    `missing` holds (session, evaluator) pairs. The text names the first pair, so the Loop owner knows
+    where to look, and counts the others.
+    """
+    session_name, ref = missing[0]
+    text = f"The evaluation of `{ref}` for the session `{session_name}` is missing after an error"
+    if more := len(missing) - 1:
+        text += f", and {more} more evaluation{'s are' if more > 1 else ' is'} missing"
+    return text + "."
+
+
 def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dict], sessions: dict[str, dict]) -> dict:
     """Score one finished run from what Kitaru returned for it.
 
     `replays` and `evaluations` are the run's rows and `sessions` maps each result session id to its
-    session. A run is green only when it is complete and every cohort session passes every selected
-    evaluator. The outcome is "red" when one fails and "incomplete" when the run cannot be fully scored.
+    session. The run is the last Run of the last Experiment of `state`.
+
+    Only the result of an evaluator that applies to a session counts (`applying`). In a Run of the
+    Control Experiment, an N/A also stops the result from counting in that Run. In a later Run, an N/A
+    from an evaluator that applies is a fail. A session passes when each result that counts is a pass. A
+    session with no result that counts is neither passed nor failed. A run is green when it is complete
+    and no session fails, and red when one fails. It is incomplete when it cannot be fully scored, also
+    when an evaluator has no result for a session: a missing result is not an N/A.
     """
     result_ids = {r["result_session_id"] for r in replays if r.get("result_session_id")}
     expected = {e["version_id"]: e for e in state["evaluators"]}
-    verdicts_by_session = {}
+    refs = {evaluator_id: evaluator_ref(e) for evaluator_id, e in expected.items()}
+    results_by_session = {}
     for row in evaluations:
         session_id = row["session_id"]
         evaluator_id = row.get("evaluator_version_id")
         evaluator = expected.get(evaluator_id)
         if session_id in result_ids and evaluator and (row.get("evaluator_params") or {}) == evaluator["params"]:
-            verdicts_by_session.setdefault(session_id, {})[evaluator_id] = row
+            results_by_session.setdefault(session_id, {}).setdefault(evaluator_id, []).append(row)
 
+    in_control = state["experiments"][-1]["number"] == 0
+    applies = applying(state["members"], list(refs.values()), control_results(state))
     sessions = {session_id: sessions[session_id] for session_id in result_ids if session_id in sessions}
-    rows = []
+    rows, n_a, missing, unscored_rows = [], {}, [], 0
     for replay in replays:
         baseline_id = replay["baseline_session_id"]
         result_id = replay.get("result_session_id")
         session = sessions.get(result_id, {})
-        scored = verdicts_by_session.get(result_id, {})
-        verdicts = {
-            f"{e['evaluator']}@{e['version']}": {
-                "id": scored.get(eid, {}).get("id"), "passed": scored.get(eid, {}).get("passed"),
-                "explanation": scored.get(eid, {}).get("explanation"),
-            }
-            for eid, e in expected.items()
-        }
+        found = results_by_session.get(result_id, {})
+        session_evaluations = {ref: evaluation(found.get(evaluator_id, [])) for evaluator_id, ref in refs.items()}
+        if listed := sorted(ref for ref, item in session_evaluations.items() if item["n_a"]):
+            n_a[baseline_id] = listed
+        counted = applies.get(baseline_id, set()) - (set(listed) if in_control else set())
+        for ref, item in session_evaluations.items():
+            item["counts"] = ref in counted
+        session_name = state["members"].get(baseline_id, baseline_id)
+        if session.get("status") == "completed" and not session.get("error"):
+            # The agent answered, so an evaluator with no result failed on it: an error, not an N/A.
+            missing += [(session_name, ref) for evaluator_id, ref in refs.items() if not found.get(evaluator_id)]
         complete = (
             replay["status"] == "completed" and session.get("status") == "completed" and not session.get("error")
-            and all(type(verdict["passed"]) is bool for verdict in verdicts.values())
+            and all(found.get(evaluator_id) for evaluator_id in refs)
         )
+        unscored_rows += not complete
         rows.append({
-            "case": state["members"].get(baseline_id, baseline_id), "baseline_session_id": baseline_id,
+            "case": session_name, "baseline_session_id": baseline_id,
             "replay_id": replay["id"], "replay_status": replay["status"], "result_session_id": result_id,
             "result_status": session.get("status"), "error": replay.get("error") or session.get("error"),
-            "passed": all(v["passed"] for v in verdicts.values()) if complete else None,
-            "evaluations": verdicts, "reply": session.get("outputs"), "cost_usd": session.get("cost"),
+            "passed": all(session_evaluations[ref]["passed"] is True for ref in counted) if complete and counted else None,
+            "counts": bool(counted),
+            "evaluations": session_evaluations, "reply": session.get("outputs"), "cost_usd": session.get("cost"),
         })
     seen = {row["baseline_session_id"] for row in rows}
     expected_members = state["members"].keys()
     valid = (
         run["status"] == "completed" and seen == expected_members and len(rows) == len(expected_members)
-        and len(result_ids) == len(expected_members) and all(row["passed"] is not None for row in rows)
+        and len(result_ids) == len(expected_members) and not unscored_rows
     )
     failed = sum(row["passed"] is False for row in rows)
     recorded = sum((dollars(s["cost"]) for s in sessions.values() if s.get("cost") is not None), Decimal(0))
     return {
-        "run_id": run["id"], "run_status": run["status"], "run_error": run.get("error"),
+        "run_id": run["id"], "run_status": run["status"],
+        "run_error": run.get("error") or (missing_evaluation_reason(missing) if missing else None),
         "outcome": ("red" if failed else "green") if valid else "incomplete",
         "passed": sum(row["passed"] is True for row in rows), "failed": failed,
-        "unscored": len(expected_members - seen) + sum(row["passed"] is None for row in rows),
+        "unscored": len(expected_members - seen) + unscored_rows,
         "missing_session_ids": sorted(expected_members - seen),
+        "n_a": n_a,
         "recorded_cost_usd": str(recorded),
         "cost_incomplete": len(sessions) != len(expected_members) or any(s.get("cost") is None for s in sessions.values()),
         "rows": rows,
