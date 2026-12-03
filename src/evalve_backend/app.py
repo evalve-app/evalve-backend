@@ -67,6 +67,7 @@ def create_app(
         docs_url=f"{PREFIX}/docs", openapi_url=f"{PREFIX}/openapi.json", redoc_url=None,
     )
     app.state.loop_store = PostgresStore(settings) if store is None else store
+    app.state.executor = executor
     app.state.session_cookie_name = settings.session_cookie_name
     app.state.settings = settings
     app.state.make_aws_client = make_aws_client

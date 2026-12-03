@@ -85,8 +85,20 @@ class RegistrationTest(RunWorkersTest):
         loop_id = self.started()
         mark = len(self.kitaru.requests)
         self.assertEqual(self.status(loop_id)["next"]["action"], "collect")
-        paths = [request.url.path for request in self.kitaru.requests[mark:]]
-        self.assertEqual([path for path in paths if path.endswith("/jobs") or path == WORKERS], [])
+        # The status reads the worker list for its warnings (sc-578). It registers no worker.
+        sent = [(r.method, r.url.path) for r in self.kitaru.requests[mark:]]
+        self.assertEqual([(m, p) for m, p in sent if p.endswith("/jobs") or (m, p) == ("POST", WORKERS)], [])
+
+    def test_the_status_warns_about_a_laptop_worker_and_not_about_the_workers_of_the_loop(self):
+        # sc-578: the workers that the backend registered have a job scope. Kitaru lists them with the laptop.
+        loop_id = self.started()
+        self.assertTrue(self.kitaru.workers)
+        self.kitaru.add_worker("laptop", [{"kind": "evaluator"}])
+        self.kitaru.add_worker("importer", [{"kind": "importer"}, {"kind": "analyzer"}])
+        detail = self.status(loop_id)
+        (warning,) = detail["warnings"]
+        self.assertIn("`laptop` (claims: evaluator; platform: bare)", warning)
+        self.assertEqual(detail["status"], "running")
 
     def test_the_next_drive_registers_only_the_workers_that_are_missing(self):
         for member in ("recorded-3", "recorded-4", "recorded-5"):

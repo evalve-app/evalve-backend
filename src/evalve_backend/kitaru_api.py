@@ -244,6 +244,15 @@ class KitaruApi:
     async def delete_worker(self, worker_id: str) -> None:
         await self._send("DELETE", f"/api/v1/workers/{worker_id}")
 
+    async def list_workers(self) -> list[dict]:
+        """The live workers of the server, each page. Kitaru leaves out a worker past its liveness
+        window, and it does not filter by account: a caller sees the workers of every account.
+
+        A worker has `name`, `owner_id`, `runtime.platform` and `scope`: `claims` (each a `kind` and an
+        `agent_version_id`, None for every agent version), `selectors` and `job_id`.
+        """
+        return await self._list("/api/v1/workers")
+
     async def list_tasks(self, job_id: str, kind: str | None = None) -> list[dict]:
         """The tasks of one job, each page. The agent task and the evaluator tasks of one Replay have
         the same job. A task has `kind`, `status` and `worker_id`: the worker of its last attempt."""

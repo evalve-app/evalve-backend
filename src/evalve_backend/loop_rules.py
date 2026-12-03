@@ -925,3 +925,56 @@ def end_state(stop: str, experiment: int | None = None) -> dict:
         raise ValueError(f"Not the end of a Loop: {stop!r}")
     status, outcome = END_STATES[stop]
     return {"status": status, "outcome": outcome}
+
+
+# sc-578: a live worker outside the Loop that can take its tasks. Kitaru 0.27.6 combines the claims of a
+# worker with OR, keeps a worker with a job scope to the tasks of that job, and gives the agent tasks of
+# each version to an `agent` claim with no version. A worker scope is a filter, not a lock (sc-383), so
+# the warning cannot prevent the claim. Selectors are not read: a warning for a worker that cannot
+# claim is accepted. The workers of a Loop task have a job scope, so no Loop is warned about another.
+FOREIGN_WORKER = (
+    "A worker that does not belong to this Loop is live and can take its tasks: `{name}` "
+    "(claims: {claims}; platform: {platform}). A Run that it takes part in is incomplete. "
+    "Stop it, or start it with `--claim importer --claim analyzer`."
+)
+
+
+def can_take_loop_tasks(worker: dict, agent_version_id: str) -> bool:
+    if worker.get("live") is False:
+        return False
+    scope = worker.get("scope") or {}
+    if scope.get("job_id"):
+        return False
+    claims = scope.get("claims") or []
+    if not claims:
+        return True
+    return any(
+        claim.get("kind") == "evaluator"
+        or (claim.get("kind") == "agent" and claim.get("agent_version_id") in (None, agent_version_id))
+        for claim in claims
+    )
+
+
+def foreign_workers(workers: list[dict], agent_version_id: str) -> list[dict]:
+    """The workers, in the order of the list, that are live, have no job scope, and can claim a task
+    of a Loop on `agent_version_id`. The account of a worker does not matter."""
+    return [worker for worker in workers if can_take_loop_tasks(worker, agent_version_id)]
+
+
+def _claim_text(claim: dict) -> str:
+    kind = str(claim.get("kind"))
+    version = claim.get("agent_version_id")
+    return f"{kind} for agent version {version}" if version else kind
+
+
+def worker_warnings(workers: list[dict], agent_version_id: str) -> list[str]:
+    """One warning for each worker of `foreign_workers`, with its name, claims and platform."""
+    warnings = []
+    for worker in foreign_workers(workers, agent_version_id):
+        claims = list(dict.fromkeys(_claim_text(c) for c in (worker.get("scope") or {}).get("claims") or []))
+        warnings.append(FOREIGN_WORKER.format(
+            name=worker.get("name") or worker.get("id"),
+            claims=", ".join(claims) or "none",
+            platform=(worker.get("runtime") or {}).get("platform") or "unknown",
+        ))
+    return warnings

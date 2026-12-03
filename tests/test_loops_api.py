@@ -51,7 +51,14 @@ FAILED_CASE = {
 SESSION = {"Cookie": "evalve_session=session-token-value", "X-CSRF-Token": "csrf-token-value"}
 
 
+# The live workers that the fake Kitaru lists (sc-578). A test sets them and the setUp clears them.
+WORKERS: list[dict] = []
+WORKER_LIST = ("GET", "/api/v1/workers")
+
+
 def identity(request):
+    if (request.method, request.url.path) == WORKER_LIST:
+        return httpx.Response(200, json={"items": WORKERS, "next_cursor": None})
     assert request.url.path == "/api/v1/accounts/me"
     if "Authorization" not in request.headers:
         session = (request.headers.get("Cookie"), request.headers.get("X-CSRF-Token"))
@@ -127,12 +134,19 @@ class FakeSteps:
         self.store.transition(owner, loop_id, ("running",), "cancelled", "stopped_by_user")
 
 
-class LoopApiTest(unittest.TestCase):
+class LoopApiCase(unittest.TestCase):
+    """The app with a memory store, fake Loop steps and a fake Kitaru, and helpers for the route tests."""
+
+    # Where the Runs of the Loops in the test execute. The worker warnings need `fargate` (sc-578).
+    EXECUTOR = "kitaru"
+
     def setUp(self):
         self.store = MemoryStore()
         self.steps = FakeSteps(self.store)
+        WORKERS.clear()
+        self.addCleanup(WORKERS.clear)
         self.kitaru = FakeKitaru(identity)
-        self.api = self.enterContext(client(self.kitaru, store=self.store, loop_steps=self.steps))
+        self.api = self.enterContext(client(self.kitaru, store=self.store, loop_steps=self.steps, executor=self.EXECUTOR))
 
     def start(self, settings=START, *, key="start", headers=AUTH):
         return self.api.post(LOOPS, headers=headers | {"Idempotency-Key": key}, json=settings)
@@ -159,6 +173,8 @@ class LoopApiTest(unittest.TestCase):
             ACCOUNT["id"], loop_id, 0, 1, result, datetime.now(timezone.utc) - age, needs_change=True,
         ))
 
+
+class LoopApiTest(LoopApiCase):
     def test_a_dashboard_session_refreshes_and_cancels_a_loop_with_its_cookie_and_csrf_token(self):
         loop_id = self.make_loop()
         self.assertEqual(self.api.get(f"{LOOPS}/{loop_id}", headers=SESSION).status_code, 200)
@@ -549,6 +565,87 @@ class LoopApiTest(unittest.TestCase):
         second = self.api.get(LOOPS, headers=TEAM_AUTH, params=filters | {"cursor": page["next_cursor"]}).json()
         self.assertEqual([row["loop_id"] for row in second["items"]], [oldest])
         self.assertIsNone(second["next_cursor"])
+
+
+class WorkerWarningTest(LoopApiCase):
+    """sc-578: start, status and propose warn about a live worker outside the Loop. The Loop continues."""
+
+    EXECUTOR = "fargate"
+
+    LAPTOP = {
+        "id": "laptop-id", "name": "laptop", "owner_id": "different-account", "live": True,
+        "scope": {"claims": [{"kind": "evaluator"}], "selectors": None, "job_id": None},
+        "runtime": {"platform": "bare"},
+    }
+    LOOP_WORKER = LAPTOP | {"name": "evalve-loop", "scope": LAPTOP["scope"] | {"job_id": "job-1"}}
+
+    def warned(self, reply) -> list[str]:
+        self.assertIn(reply.status_code, (200, 201), reply.text)
+        return reply.json()["warnings"]
+
+    def test_each_reply_has_an_empty_list_when_no_worker_qualifies(self):
+        WORKERS.extend([self.LOOP_WORKER, self.LAPTOP | {"scope": {"claims": [{"kind": "importer"}, {"kind": "analyzer"}]}}])
+        start = self.start()
+        loop_id = start.json()["loop_id"]
+        self.assertEqual(self.warned(start), [])
+        self.assertEqual(self.warned(self.api.get(f"{LOOPS}/{loop_id}", headers=AUTH)), [])
+        self.collect_a_failed_control_run(loop_id)
+        self.assertEqual(self.warned(self.api.post(f"{LOOPS}/{loop_id}/experiments", headers=AUTH, json=PROPOSAL)), [])
+
+    def test_start_status_and_propose_warn_about_a_worker_outside_the_loop(self):
+        WORKERS.append(self.LAPTOP)
+        start = self.start()
+        loop_id = start.json()["loop_id"]
+        (warning,) = self.warned(start)
+        self.assertEqual(warning, loop_rules.worker_warnings([self.LAPTOP], "agent-v2")[0])
+        self.assertIn("`laptop` (claims: evaluator; platform: bare)", warning)
+        self.assertEqual(self.warned(self.api.get(f"{LOOPS}/{loop_id}", headers=AUTH)), [warning])
+        # A teammate's status read warns too: the warning is about the Loop, not the caller.
+        self.assertEqual(self.warned(self.api.get(f"{LOOPS}/{loop_id}", headers=TEAM_AUTH)), [warning])
+        self.collect_a_failed_control_run(loop_id)
+        proposal = self.api.post(f"{LOOPS}/{loop_id}/experiments", headers=AUTH, json=PROPOSAL)
+        self.assertEqual(self.warned(proposal), [warning])
+        # The warning does not stop the Loop: the Experiment started.
+        self.assertEqual(self.api.get(f"{LOOPS}/{loop_id}", headers=AUTH).json()["status"], "running")
+        # The lookup reads the list with the caller's credential.
+        reads = [r for r in self.kitaru.requests if (r.method, r.url.path) == WORKER_LIST]
+        self.assertEqual({r.headers["Authorization"] for r in reads}, {AUTH["Authorization"], TEAM_AUTH["Authorization"]})
+
+    def test_a_reply_succeeds_with_no_warning_when_the_worker_list_cannot_be_read(self):
+        WORKERS.append(self.LAPTOP)
+        for status in (503, 403, 404):
+            with self.subTest(status=status):
+                self.kitaru.respond = lambda r, status=status: (
+                    httpx.Response(status, json={"detail": "No."}) if (r.method, r.url.path) == WORKER_LIST else identity(r)
+                )
+                start = self.start(key=f"start-{status}", settings=START | {"name": f"Loop {status}"})
+                self.assertEqual(self.warned(start), [])
+                loop_id = start.json()["loop_id"]
+                self.assertEqual(self.warned(self.api.get(f"{LOOPS}/{loop_id}", headers=AUTH)), [])
+
+    def test_a_worker_list_that_is_not_a_page_gives_no_warning(self):
+        self.kitaru.respond = lambda r: (
+            httpx.Response(200, json={"workers": []}) if (r.method, r.url.path) == WORKER_LIST else identity(r)
+        )
+        self.assertEqual(self.warned(self.start()), [])
+
+    def test_a_loop_that_has_ended_reads_no_worker_list(self):
+        WORKERS.append(self.LAPTOP)
+        loop_id = self.make_loop()
+        cancelled = self.api.post(f"{LOOPS}/{loop_id}/cancel", headers=AUTH)
+        self.assertEqual(self.warned(cancelled), [])
+        mark = len(self.kitaru.requests)
+        self.assertEqual(self.warned(self.api.get(f"{LOOPS}/{loop_id}", headers=AUTH)), [])
+        self.assertNotIn(WORKER_LIST, [(r.method, r.url.path) for r in self.kitaru.requests[mark:]])
+
+    def test_the_kitaru_executor_reads_no_worker_list(self):
+        # With the executor `kitaru`, the workers that run the Loop have no job scope: no warning names them.
+        WORKERS.append(self.LAPTOP)
+        with client(self.kitaru, store=self.store, loop_steps=self.steps, executor="kitaru") as api:
+            start = api.post(LOOPS, headers=AUTH | {"Idempotency-Key": "kitaru"}, json=START | {"name": "On Kitaru"})
+            self.assertEqual(self.warned(start), [])
+            self.assertEqual(self.warned(api.get(f"{LOOPS}/{start.json()['loop_id']}", headers=AUTH)), [])
+        self.assertNotIn(WORKER_LIST, [(r.method, r.url.path) for r in self.kitaru.requests])
 
 
 class OpenApiTest(unittest.TestCase):

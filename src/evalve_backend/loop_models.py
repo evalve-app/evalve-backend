@@ -301,12 +301,20 @@ class ExperimentRetryNotice(BaseModel):
     message: str
 
 
+WORKER_WARNINGS = (
+    "Warnings to show the person: each names a live worker outside this Loop that can take its tasks (sc-578). "
+    "The Loop continues. Empty when there is none, when the Loop has ended, when the executor is not `fargate`, "
+    "or when the worker list could not be read."
+)
+
+
 class ExperimentAccepted(BaseModel):
     experiment_id: str
     base_experiment: int | None = Field(description="The base's Loop-local Experiment number. Zero refers to Control.")
     notice: ExperimentRetryNotice | None = Field(
         default=None, description="Present when a repeated proposal supplies a different summary or estimate.",
     )
+    warnings: list[str] = Field(default_factory=list, description=WORKER_WARNINGS)
 
 
 class WinningChange(BaseModel):
@@ -456,6 +464,7 @@ class LoopDetail(LoopSummary):
     winner: WinningChange | None
     best_experiment: BestExperiment | None = Field(description=BEST_EXPERIMENT)
     no_experiment_did_better: bool = Field(description=NO_EXPERIMENT_DID_BETTER)
+    warnings: list[str] = Field(default_factory=list, description=WORKER_WARNINGS)
 
 
 class WorstCase(BaseModel):
