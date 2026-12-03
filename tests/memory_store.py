@@ -202,7 +202,7 @@ class MemoryStore(Store):
         return True
 
     def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change, removed_evaluators=(),
-                    experiment_state="running"):
+                    experiment_state="running", control_resolution=None):
         loop = self._running_loop(owner, loop_id)
         found = self._find_experiment(loop, experiment)
         saved = self._find_run(found, run)
@@ -210,6 +210,8 @@ class MemoryStore(Store):
             return False
         summary = json.loads(dump_store_json(result))
         evidence = summary.pop("rows")
+        if control_resolution:
+            loop["preflight"].update(control_resolution)
         saved.update(result=summary, evidence=evidence, collected_at=collected_at)
         for worker in self._workers.get((loop_id, experiment, run), []):
             worker["worker_token"] = None

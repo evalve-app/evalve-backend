@@ -61,8 +61,12 @@ class StartLoop(Input):
     k: PositiveCount = Field(default=3, description="The k of mean pass^k, fixed after start. Must not exceed n.")
     target: Target | None = Field(default=None, description="The optional Target for mean pass^k.")
     agent_version: Nonempty | None = None
-    control_model: Nonempty | None = None
-    control_prompt: str | None = None
+    control_model: Nonempty | None = Field(
+        default=None, description="Optional requested-model selector. Verified against recorded Control Replay calls.",
+    )
+    control_prompt: str | None = Field(
+        default=None, description="Optional system prompt selector. Verified against recorded Control Replay calls.",
+    )
     control_estimate_usd: Money | None = None
     hypothesis: str | None = None
     allow_live_tools: StrictBool = False
@@ -75,6 +79,25 @@ class ProposeExperiment(Input):
     model: Nonempty | None = None
     estimate_usd: Money | None = None
     control_model: Nonempty | None = None
+
+
+class BaselineSelectors(BaseModel):
+    control_prompt: str | None = None
+    control_model: str | None = None
+
+
+class BaselineCandidate(BaseModel):
+    system_prompt: str
+    requested_model: str
+    components: list[str]
+    selectors: BaselineSelectors
+
+
+class BaselineInspection(BaseModel):
+    agent_version: str
+    cohort_size: int
+    sessions_with_pairs: int
+    candidates: list[BaselineCandidate]
 
 
 class SetTarget(Input):
@@ -298,7 +321,7 @@ class LoopTaskStatus(BaseModel):
 
 class LoopDetail(LoopSummary):
     loop_task: LoopTaskStatus | None = None
-    setup: StartLoop
+    setup: StartLoop = Field(description="Loop settings. Once resolved, the control fields report the recorded baseline.")
     next: LoopNext | None
     needs: NeedsChange | None
     needs_target: NeedsTarget | None = None

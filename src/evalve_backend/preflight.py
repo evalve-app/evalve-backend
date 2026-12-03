@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal
 
 from evalve_backend import loop_rules, loop_tasks
 from evalve_backend.agent_images import AgentImageRepository
 from evalve_backend.auth import Account
+from evalve_backend.control_baseline import recorded_calls
 from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected
 from evalve_backend.loop_steps import PreflightRejected, PreparedStart
 from evalve_backend.store import RunPlan
@@ -61,6 +63,56 @@ async def _agent_version(api: KitaruApi, cfg: dict, agent_id: str, members: list
     if version["agent_id"] != agent_id or not version.get("run_spec"):
         raise PreflightRejected("Choose a runnable agent_version that belongs to the cohort's agent.")
     return version
+
+
+async def _cohort_members(api: KitaruApi, cohort_version_id: str) -> tuple[str, list[dict]]:
+    cohort_version = await _read(api.get_cohort_version(cohort_version_id), "The cohort version was not found.")
+    cohort = await _read(api.get_cohort(cohort_version["cohort_id"]), "The cohort was not found.")
+    members = await _read(api.list_cohort_sessions(cohort_version_id), "The cohort version was not found.")
+    if not members or len({m["id"] for m in members}) != cohort_version["session_count"]:
+        raise PreflightRejected("Could not read the complete nonempty cohort membership.")
+    return cohort["agent_id"], members
+
+
+async def inspect_baseline(api: KitaruApi, cohort_version_id: str, agent_version: str | None) -> dict:
+    """Suggest selectors using the cohort's recorded sessions on the version that will run."""
+    agent_id, members = await _cohort_members(api, cohort_version_id)
+    version = await _agent_version(api, {"agent_version": agent_version}, agent_id, members)
+    pairs: dict[tuple[str, str], set[str]] = {}
+    sessions_with_pairs = 0
+    for member in members:
+        if member.get("agent_version_id") != version["id"]:
+            continue
+        try:
+            nodes = await api.list_session_nodes(member["id"])
+        except KitaruNotFound:
+            continue
+        found = False
+        for prompt, model, component in recorded_calls(nodes):
+            if model is None:
+                continue
+            found = True
+            components = pairs.setdefault((prompt, model), set())
+            if component is not None:
+                components.add(component)
+        sessions_with_pairs += found
+
+    prompts = Counter(prompt for prompt, _model in pairs)
+    models = Counter(model for _prompt, model in pairs)
+    candidates = []
+    for (prompt, model), components in sorted(pairs.items()):
+        selectors = {}
+        if len(pairs) > 1:
+            if prompts[prompt] == 1:
+                selectors = {"control_prompt": prompt}
+            elif models[model] == 1:
+                selectors = {"control_model": model}
+            else:
+                selectors = {"control_prompt": prompt, "control_model": model}
+        candidates.append({"system_prompt": prompt, "requested_model": model,
+                           "components": sorted(components), "selectors": selectors})
+    return {"agent_version": f"{agent_id}@{version['version']}", "cohort_size": len(members),
+            "sessions_with_pairs": sessions_with_pairs, "candidates": candidates}
 
 
 async def _evaluators(api: KitaruApi, cfg: dict, agent_id: str) -> tuple[list[dict], list[dict]]:
@@ -150,12 +202,7 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     """
     if cfg.get("server_url") is not None and cfg["server_url"] != kitaru_url:
         raise PreflightRejected("server_url names a different Kitaru server from the one this backend uses.")
-    cohort_version = await _read(api.get_cohort_version(cfg["cohort_version_id"]), "The cohort version was not found.")
-    cohort = await _read(api.get_cohort(cohort_version["cohort_id"]), "The cohort was not found.")
-    agent_id = cohort["agent_id"]
-    members = await _read(api.list_cohort_sessions(cfg["cohort_version_id"]), "The cohort version was not found.")
-    if not members or len({m["id"] for m in members}) != cohort_version["session_count"]:
-        raise PreflightRejected("Could not read the complete nonempty cohort membership.")
+    agent_id, members = await _cohort_members(api, cfg["cohort_version_id"])
     n = cfg.get("n") if cfg.get("n") is not None else loop_rules.default_n(len(members))
     try:
         loop_rules.validate_run_counts(n, cfg["k"])
@@ -186,8 +233,6 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
         "member_order": [m["id"] for m in members],
         "evaluators": [f"{e['evaluator']}@{e['version']}" for e in evaluators], "evaluator_specs": evaluators,
         "control_estimate_usd": str(estimate),
-        "control_model": cfg.get("control_model") or (spec.get("env") or {}).get("OPENAI_MODEL"),
-        "control_prompt": cfg.get("control_prompt"),
         "requested_by": {"id": account.id, "name": account.name},
     }
     plan = RunPlan(estimate, cfg["cohort_version_id"], version["id"], datetime.now(timezone.utc))
