@@ -471,7 +471,10 @@ class LoopApiTest(unittest.TestCase):
         detail = self.api.get(f"{LOOPS}/{loop_id}", headers=TEAM_AUTH).json()
         control, candidate = detail["experiments"]
         self.assertIsNone(control["base_experiment"])
+        self.assertIsNone(control["proposed_edit"])
         self.assertEqual(candidate["base_experiment"], 0)
+        self.assertEqual(candidate["proposed_edit"], {"system_prompt": PROPOSAL["system_prompt"]})
+        self.assertEqual(candidate["override"], {"system_prompt": PROPOSAL["system_prompt"], "model": START["control_model"]})
         self.assertEqual(candidate["change"], PROPOSAL["change"])
         self.assertEqual(self.api.post(path, headers=AUTH, json=PROPOSAL | {"system_prompt": "Different."}).status_code, 409)
         self.assertEqual([call[0] for call in self.steps.calls].count("submit"), 2)

@@ -544,6 +544,7 @@
             "additionalProperties": {
               "type": "string"
             },
+            "description": "The prompt and model override sent to Kitaru.",
             "propertyNames": {
               "enum": [
                 "system_prompt",
@@ -552,6 +553,27 @@
             },
             "title": "Override",
             "type": "object"
+          },
+          "proposed_edit": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "system_prompt",
+                    "model"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The single prompt or model edit proposed for this Experiment. Null for Control or legacy Experiments.",
+            "title": "Proposed Edit"
           },
           "removed_evaluators": {
             "description": "Only for the Control Experiment: each evaluator that applies to no session. The Loop removed it from its settings after the Control Experiment, and it does not run in later Runs.",

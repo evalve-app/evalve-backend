@@ -220,7 +220,10 @@ class ExperimentSummary(BaseModel):
     base_experiment: int | None = Field(
         default=None, description="The base's Loop-local Experiment number. Zero refers to Control, which has no base.",
     )
-    override: dict[ChangeType, str]
+    override: dict[ChangeType, str] = Field(description="The prompt and model override sent to Kitaru.")
+    proposed_edit: dict[ChangeType, str] | None = Field(
+        default=None, description="The single prompt or model edit proposed for this Experiment. Null for Control or legacy Experiments.",
+    )
     change: str
     state: ExperimentState = Field(description=(
         "`running` until the Experiment has its first n complete Runs. Then `complete` when it gets no "
