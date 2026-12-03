@@ -227,25 +227,87 @@ def _failed_cases(run: dict | None) -> list[dict]:
     return [row for row in (run or {}).get("evidence") or [] if row["passed"] is False]
 
 
+def _baseline_state(loop: dict) -> dict:
+    config, preflight = loop["config"], loop["preflight"]
+    return {
+        **loop, "control_model": preflight.get("control_model") or config.get("control_model"),
+        "control_prompt": preflight.get("control_prompt", config.get("control_prompt")),
+    }
+
+
+def _preview(value: models.JsonValue) -> tuple[str | None, bool]:
+    if value is None:
+        return None, False
+    rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return rendered[:models.CHANGE_PREVIEW_LIMIT], len(rendered) > models.CHANGE_PREVIEW_LIMIT
+
+
+def _sample_preview(row: dict) -> dict:
+    input_preview, input_truncated = _preview(row.get("input"))
+    reply, reply_truncated = _preview(row["reply"])
+    evaluations = {}
+    for ref, evaluation in row["evaluations"].items():
+        explanation, truncated = _preview(evaluation["explanation"])
+        evaluations[ref] = evaluation | {"explanation": explanation, "explanation_truncated": truncated}
+    return row | {
+        "input": input_preview, "input_truncated": input_truncated,
+        "reply": reply, "reply_truncated": reply_truncated, "evaluations": evaluations,
+    }
+
+
+def _override_preview(experiment: dict) -> dict:
+    edit = experiment.get("proposed_edit") or experiment["override"]
+    return edit | {"system_prompt": edit["system_prompt"][:models.CHANGE_PREVIEW_LIMIT]} if "system_prompt" in edit else edit
+
+
+async def _change_evidence(store: Store, loop: dict) -> dict:
+    config = loop["config"]
+    base = loop_rules.experiment_base(config, loop)
+    first, _ = loop_rules.run_sets(config, loop, base)
+    scores = loop_rules.experiment_scores(loop, base, config["k"], first)
+    complete = loop_rules.complete_runs(loop, base)[:len(first)]
+    failed_by_session = {}
+    passed_by_session = {}
+    for run in complete:
+        for session in loop_rules.run_sessions(loop, base, run["result"]):
+            session_id = session["session_id"]
+            if session["result"] == "fail":
+                failed_by_session.setdefault(session_id, []).append(run["number"])
+            elif session["result"] == "pass":
+                passed_by_session.setdefault(session_id, run["number"])
+
+    failed = [session for session in scores["sessions"] if session in failed_by_session][:6]
+    passing = [session for session in scores["sessions"] if session in passed_by_session][:3]
+    run_numbers = dict.fromkeys([failed_by_session[session][0] for session in failed]
+                               + [passed_by_session[session] for session in passing])
+    evidence = {}
+    for number in run_numbers:
+        saved = await to_thread(store.get_run, None, loop["loop_id"], base, number)
+        rows = loop_rules.decided_run(loop, base, saved)["evidence"]
+        evidence[number] = {row["baseline_session_id"]: row | {"run_number": number} for row in rows}
+
+    state = _baseline_state(loop)
+    return {
+        "base_experiment": base, **loop_rules.experiment_prompt_model(state, base, state["control_model"]),
+        "mean": loop_rules.mean_text(scores["mean"]) if scores["mean"] is not None else None,
+        "sessions": [{"session_id": session, **score} for session, score in scores["sessions"].items()],
+        "failed_cases": [_sample_preview(evidence[failed_by_session[session][0]][session])
+                         | {"failed_runs": len(failed_by_session[session]), "scored_runs": len(first)}
+                         for session in failed],
+        "passing_cases": [_sample_preview(evidence[passed_by_session[session]][session]) for session in passing],
+    }
+
+
 async def _detail(store: Store, loop: dict, request: Request) -> dict:
     decision = _choose(loop) if loop["status"] == "running" else None
     needs = None
     if decision and decision["action"] == "needs_change":
-        experiment = loop["experiments"][-1]
-        # SC-615 replaces these cases. Until then they come from the latest complete Run in which a session failed.
-        runs = [loop_rules.decided_run(loop, experiment["number"], run) for run in experiment["runs"]]
-        failed = next((run for run in reversed(runs)
-                       if (run["result"] or {}).get("outcome") == "complete" and run["result"]["failed"]), None)
-        evidence = None
-        if failed is not None:
-            saved = await to_thread(store.get_run, None, loop["loop_id"], experiment["number"], failed["number"])
-            evidence = loop_rules.decided_run(loop, experiment["number"], saved)
         since = loop["waiting_since"]
         needs = {
             "experiment": decision["experiment"], "allowed_changes": loop["config"]["allowed_changes"],
             "allowed_models": loop["config"]["allowed_models"],
-            "overrides_tried": [e.get("proposed_edit") or e["override"] for e in loop["experiments"] if e["number"] > 0],
-            "failed_cases": _failed_cases(evidence), "idle_deadline": since + loop_rules.IDLE_LIMIT if since else None,
+            "overrides_tried": [_override_preview(e) for e in loop["experiments"] if e["number"] > 0],
+            **await _change_evidence(store, loop), "idle_deadline": since + loop_rules.IDLE_LIMIT if since else None,
         }
     target_wait = None
     if decision and decision["action"] == "needs_target":
@@ -451,11 +513,7 @@ async def run_evidence(loop_id: str, experiment: ExperimentNumber, run: RunNumbe
 
 def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: datetime) -> tuple[dict, RunPlan]:
     config = loop["config"]
-    preflight = loop["preflight"]
-    state = {
-        **loop, "control_model": preflight.get("control_model") or config.get("control_model"),
-        "control_prompt": preflight.get("control_prompt", config.get("control_prompt")),
-    }
+    state = _baseline_state(loop)
     try:
         candidate = loop_rules.resolve_candidate(config, state, override, body.change, body.control_model)
     except loop_rules.CandidateError as error:
@@ -464,7 +522,7 @@ def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: d
     if estimate is None and body.estimate_usd is None:
         raise HTTPException(422, "Provide an estimate for this proposed Experiment.")
     estimate = max(value for value in (estimate, body.estimate_usd) if value is not None)
-    plan = RunPlan(estimate, config["cohort_version_id"], preflight["agent_version_id"], now)
+    plan = RunPlan(estimate, config["cohort_version_id"], loop["preflight"]["agent_version_id"], now)
     return candidate, plan
 
 

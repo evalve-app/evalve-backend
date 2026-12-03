@@ -161,6 +161,28 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(fake.requests[0].extensions["timeout"]["read"], 15)
 
+    async def test_status_sample_ids_locate_the_full_replay_through_run_evidence(self):
+        full_row = {
+            "replay_id": "replay-2", "input": {"messages": ["Full input " * 300]},
+            "reply": "r" * 3000, "evaluations": {"policy@1": {"explanation": "e" * 3000}},
+        }
+        status = {"loop_id": "loop-1", "next": {"action": "needs_change", "experiment": 3}, "needs": {
+            "base_experiment": 1, "failed_cases": [{"run_number": 2, "replay_id": "replay-2",
+                                                  "reply": "r" * 1200, "reply_truncated": True}],
+        }}
+        fake = FakeBackend(answer(body=status), answer(body={"evidence": [{"replay_id": "other"}, full_row]}))
+        async with session(fake) as client:
+            status_result = await client.call_tool("evalve_loop_status", {"loop_id": "loop-1"})
+            detail = json.loads(text(status_result))
+            [sample] = detail["needs"]["failed_cases"]
+            result = await client.call_tool("evalve_loop_run_evidence", {
+                "loop_id": detail["loop_id"], "experiment": detail["needs"]["base_experiment"], "run": sample["run_number"],
+            })
+        self.assertTrue(sample["reply_truncated"])
+        row = next(row for row in json.loads(text(result))["evidence"] if row["replay_id"] == sample["replay_id"])
+        self.assertEqual(row, full_row)
+        self.assertEqual(fake.requests[-1].url.path, "/evalve/v1/loops/loop-1/experiments/1/runs/2")
+
     async def test_a_loop_id_cannot_change_the_route(self):
         fake = FakeBackend()
         async with session(fake) as client:

@@ -372,7 +372,7 @@ def resolve_candidate(cfg: dict, state: dict, edit: dict, change: str, control_m
         raise CandidateError("Resolve the Control prompt and model before proposing an Experiment.")
     control = {"system_prompt": state["control_prompt"], "model": pinned}
     base_number = experiment_base(cfg, state)
-    base = control if base_number == 0 else control | state["experiments"][base_number]["override"]
+    base = experiment_prompt_model(state, base_number, pinned)
     override = base | edit
     pair = _prompt_model_pair(override)
     if pair == _prompt_model_pair(control):
@@ -380,6 +380,12 @@ def resolve_candidate(cfg: dict, state: dict, edit: dict, change: str, control_m
     if any(pair == _prompt_model_pair(control | experiment["override"]) for experiment in state["experiments"][1:]):
         raise CandidateError("This prompt and model have already been tried.")
     return {"base_experiment": base_number, "override": override, "change": change.strip(), "control_model": pinned}
+
+
+def experiment_prompt_model(state: dict, number: int, control_model: str | None) -> dict:
+    """Resolve the prompt and model of an Experiment against the recorded Control baseline."""
+    control = {"system_prompt": state["control_prompt"], "model": control_model}
+    return control if number == 0 else control | state["experiments"][number]["override"]
 
 
 def _prompt_model_pair(override: dict) -> tuple[str | None, str | None]:
@@ -392,12 +398,17 @@ def evaluator_ref(spec: dict) -> str:
     return f"{spec['evaluator']}@{spec['version']}"
 
 
-def complete_results(state: dict, number: int) -> list[dict]:
-    """The results of the complete Runs of one Experiment. An incomplete Run decides nothing."""
+def complete_runs(state: dict, number: int) -> list[dict]:
+    """The complete Runs of one Experiment, in Run order."""
     if len(state["experiments"]) <= number:
         return []
-    return [run["result"] for run in state["experiments"][number]["runs"]
+    return [run for run in state["experiments"][number]["runs"]
             if run["result"] is not None and run["result"]["outcome"] != "incomplete"]
+
+
+def complete_results(state: dict, number: int) -> list[dict]:
+    """The results of the complete Runs of one Experiment. An incomplete Run decides nothing."""
+    return [run["result"] for run in complete_runs(state, number)]
 
 
 def control_results(state: dict) -> list[dict]:
@@ -841,7 +852,8 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
             "result_status": session.get("status"), "error": replay.get("error") or session.get("error"),
             "passed": all(session_evaluations[ref]["passed"] is True for ref in counted) if complete and counted else None,
             "counts": bool(counted),
-            "evaluations": session_evaluations, "reply": session.get("outputs"), "cost_usd": session.get("cost"),
+            "evaluations": session_evaluations, "input": session.get("inputs"),
+            "reply": session.get("outputs"), "cost_usd": session.get("cost"),
         })
     seen = {row["baseline_session_id"] for row in rows}
     # A session with two replays in one Run has no one result in it.

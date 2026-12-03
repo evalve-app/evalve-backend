@@ -43,6 +43,7 @@ FAILED_CASE = {
     "passed": False, "counts": True,
     "evaluations": {"refund_policy@3": {"id": "evaluation", "passed": False, "explanation": "Escalate.", "n_a": False,
                                         "counts": True}},
+    "input": {"messages": [{"role": "user", "content": "Can I get a refund?"}]},
     "reply": {"text": "Try again."}, "cost_usd": "0.15",
 }
 
@@ -314,7 +315,9 @@ class LoopApiTest(unittest.TestCase):
         self.assertEqual(status.json()["status"], "running")
         self.assertEqual(status.json()["next"]["action"], "needs_change")
         self.assertEqual(status.json()["needs"]["failed_cases"][0]["case"], FAILED_CASE["case"])
-        self.assertEqual(self.api.get(evidence, headers=TEAM_AUTH).json()["failed_cases"], [FAILED_CASE])
+        run_evidence = self.api.get(evidence, headers=TEAM_AUTH).json()
+        self.assertEqual(run_evidence["evidence"], [FAILED_CASE])
+        self.assertEqual(run_evidence["failed_cases"], [FAILED_CASE])
         self.assertEqual(self.api.get(f"{detail}/report", headers=TEAM_AUTH).status_code, 409)
         self.assertEqual(self.api.post(f"{detail}/experiments", headers=TEAM_AUTH, json=PROPOSAL).status_code, 404)
         self.assertEqual(self.api.post(f"{detail}/cancel", headers=TEAM_AUTH).status_code, 404)

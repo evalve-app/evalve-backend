@@ -348,6 +348,68 @@ class DriveAndRefreshTest(StepsTest):
 
 
 class PassingTest(StepsTest):
+    def test_needs_change_samples_the_base_in_cohort_order_with_counts_from_its_first_runs(self):
+        for number in range(8, 2, -1):
+            self.kitaru.add_member(f"session-{number}")
+        self.kitaru.add_member("uncounted-session")
+        loop_id = self.started(n=5, k=1, target="0.9", budget_usd="12")
+        for run in range(1, 6):
+            results = {(index, "policy"): [run not in (2, 4)] for index in range(8)}
+            results[8, "policy"] = [None if run == 5 else False]
+            self.kitaru.finish(self.latest_run(), results=results)
+            self.status(loop_id)
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        for _ in range(5):
+            self.kitaru.finish(self.latest_run(), results={(index, "policy"): [False] for index in range(8)})
+            self.status(loop_id)
+
+        needs = self.status(loop_id)["needs"]
+        self.assertEqual((needs["experiment"], needs["base_experiment"], needs["mean"]), (2, 0, "0.6000"))
+        self.assertEqual([session["session_id"] for session in needs["sessions"]], self.kitaru.members)
+        self.assertEqual([session["group"] for session in needs["sessions"]], ["inconsistent"] * 8 + [None])
+        failed, passing = needs["failed_cases"], needs["passing_cases"]
+        self.assertEqual([case["baseline_session_id"] for case in failed], self.kitaru.members[:6])
+        self.assertEqual([(case["run_number"], case["failed_runs"], case["scored_runs"]) for case in failed],
+                         [(2, 2, 5)] * 6)
+        self.assertEqual([case["baseline_session_id"] for case in passing], self.kitaru.members[:3])
+        self.assertEqual([case["run_number"] for case in passing], [1, 1, 1])
+
+    def test_status_caps_each_preview_and_run_evidence_returns_the_original_values(self):
+        loop_id = self.started(n=1, k=1, target="0.9")
+        run_id = self.latest_run()
+        self.finish("fail")
+        failed, passing = [row for row in self.kitaru.replays.values() if row["experiment_run_id"] == run_id]
+        replay_input = {"messages": [{"role": "user", "content": "é" * 3000}], "metadata": [True, None]}
+        reply = "r" * 3000
+        explanation = "e" * 3000
+        failed_session = failed["result_session_id"]
+        self.kitaru.sessions[failed_session].update(inputs=replay_input, outputs=reply)
+        self.kitaru.sessions[passing["result_session_id"]].update(inputs="Short input", outputs={"text": reply})
+        for evaluation in self.kitaru.evaluations.values():
+            if evaluation["session_id"] == failed_session:
+                evaluation["explanation"] = explanation
+
+        needs = self.status(loop_id)["needs"]
+        [sample] = needs["failed_cases"]
+        self.assertEqual(sample["input"], json.dumps(replay_input, ensure_ascii=False)[:1200])
+        self.assertEqual(sample["reply"], reply[:1200])
+        self.assertEqual((sample["input_truncated"], sample["reply_truncated"]), (True, True))
+        preview = sample["evaluations"]["policy@1"]
+        self.assertEqual((preview["explanation"], preview["explanation_truncated"]), (explanation[:1200], True))
+        [passed] = needs["passing_cases"]
+        self.assertEqual(passed["input"], "Short input")
+        self.assertEqual(passed["reply"], json.dumps({"text": reply})[:1200])
+        self.assertEqual((passed["input_truncated"], passed["reply_truncated"]), (False, True))
+        self.assertFalse(passed["evaluations"]["policy@1"]["explanation_truncated"])
+
+        path = f"{LOOPS}/{loop_id}/experiments/{needs['base_experiment']}/runs/{sample['run_number']}"
+        response = self.api.get(path, headers=OWNER)
+        self.assertEqual(response.status_code, 200, response.text)
+        row = next(row for row in response.json()["evidence"] if row["replay_id"] == sample["replay_id"])
+        self.assertEqual(row["input"], replay_input)
+        self.assertEqual(row["reply"], reply)
+        self.assertEqual(row["evaluations"]["policy@1"]["explanation"], explanation)
+
     def test_a_control_experiment_in_which_each_session_passes_each_run_is_already_passing(self):
         loop_id = self.started()
         self.finish("pass")
@@ -422,7 +484,8 @@ class PassingTest(StepsTest):
 
     def test_an_experiment_that_misses_the_target_on_its_confirmation_runs_does_not_pass(self):
         loop_id = self.waiting_for_a_change()
-        self.assertEqual(self.propose(loop_id).status_code, 201)
+        prompt = CHANGE["system_prompt"] + " Keep it concise." * 200
+        self.assertEqual(self.propose(loop_id, CHANGE | {"system_prompt": prompt}).status_code, 201)
         for outcome in ("pass", "pass", "pass", "fail"):
             self.finish(outcome)
             self.status(loop_id)
@@ -431,6 +494,14 @@ class PassingTest(StepsTest):
         self.assertEqual((detail["experiments"][1]["state"], detail["experiments"][1]["mean"],
                           detail["experiments"][1]["confirmation_mean"]), ("not_passed", "1.0000", "0.5000"))
         self.assertIsNone(detail["winner"])
+        needs = detail["needs"]
+        self.assertEqual((needs["experiment"], needs["base_experiment"], needs["mean"]), (2, 1, "1.0000"))
+        self.assertEqual((needs["system_prompt"], needs["model"]), (prompt, CONTROL_MODEL))
+        self.assertEqual(needs["overrides_tried"], [{"system_prompt": prompt[:1200]}])
+        self.assertEqual(self.stored(loop_id)["experiments"][1]["proposed_edit"], {"system_prompt": prompt})
+        self.assertEqual([session["group"] for session in needs["sessions"]], ["consistent_pass", "consistent_pass"])
+        self.assertEqual(needs["failed_cases"], [])
+        self.assertEqual([case["run_number"] for case in needs["passing_cases"]], [1, 1])
 
     def test_model_candidate_uses_the_recorded_prompt_and_requires_an_estimate_for_the_new_model(self):
         loop_id = self.started(control_prompt=None, n=1, k=1, target="0.9")
@@ -527,7 +598,8 @@ class WhereAnEvaluatorAppliesTest(StepsTest):
         self.finish_with(tone_2=[None])
         detail = self.status(loop_id)
         self.assertEqual((detail["next"]["action"], detail["next"]["experiment"]), ("needs_change", 2))
-        [case] = detail["needs"]["failed_cases"]
+        self.assertEqual(detail["needs"]["base_experiment"], 0)
+        [case] = self.evidence(loop_id, 1, 1)[1:]
         tone = case["evaluations"]["tone@1"]
         self.assertEqual((case["case"], tone["passed"], tone["n_a"], tone["counts"]), ("Case 2", None, True, True))
 
@@ -543,6 +615,21 @@ class WhereAnEvaluatorAppliesTest(StepsTest):
         self.assertEqual(((reply["result"]["passed"], reply["result"]["failed"]), reply["failed_cases"]), ((2, 0), []))
         case_1 = reply["evidence"][0]
         self.assertEqual((case_1["passed"], case_1["evaluations"]["tone@1"]["counts"]), (True, False))
+
+    def test_needs_change_uses_finalized_control_applicability_to_pick_the_first_failure(self):
+        loop_id = self.started(**TWO_EVALUATORS, target="0.9")
+        self.finish_with(tone_1=[False])
+        self.status(loop_id)
+        self.finish_with(tone_1=[None], policy_1=[False])
+        needs = self.status(loop_id)["needs"]
+
+        [failed] = needs["failed_cases"]
+        passing = needs["passing_cases"][0]
+        self.assertEqual(failed["baseline_session_id"], passing["baseline_session_id"])
+        self.assertEqual(needs["sessions"][0], {"session_id": failed["baseline_session_id"], "group": "inconsistent"})
+        self.assertEqual((failed["run_number"], failed["failed_runs"], failed["scored_runs"]), (2, 1, 2))
+        self.assertEqual((passing["run_number"], passing["passed"], passing["evaluations"]["tone@1"]["counts"]),
+                         (1, True, False))
 
     def test_two_results_from_one_evaluator_one_pass_and_one_fail_give_a_fail(self):
         loop_id = self.control_with(policy_2=[True, False], tone_2=[True, None])
