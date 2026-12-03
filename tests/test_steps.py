@@ -1302,6 +1302,23 @@ class SafetyLimitTest(StepsTest):
         self.assertEqual(detail["reason"], loop_rules.TWO_EXPERIMENTS_INCOMPLETE)
         self.assertEqual(len(self.kitaru.runs), 6)
 
+    def test_two_incomplete_confirmation_runs_end_the_experiment_and_not_the_loop(self):
+        loop_id = self.waiting_for_a_change()
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        for outcome in ("pass", "pass"):
+            self.finish(outcome)
+            self.status(loop_id)
+        self.assertEqual(self.status(loop_id)["experiments"][1]["state"], "confirming")
+        self.finish("incomplete")
+        self.status(loop_id)
+        self.finish("incomplete")
+        detail = self.status(loop_id)
+        self.assertEqual(detail["status"], "running")
+        self.assertEqual((detail["next"]["action"], detail["next"]["experiment"]), ("needs_change", 2))
+        self.assertEqual(detail["experiments"][1]["state"], "incomplete")
+        self.assertEqual(self.stored(loop_id)["experiments"][1]["state"], "incomplete")
+        self.assertEqual(len(self.kitaru.runs), 6)
+
     def test_the_change_of_an_experiment_that_incomplete_runs_ended_cannot_be_tried_again(self):
         loop_id = self.waiting_for_a_change()
         self.assertEqual(self.propose(loop_id).status_code, 201)
