@@ -536,16 +536,17 @@ def applying_to_cohort(state: dict, results: list[dict]) -> dict[str, set[str]]:
     return applying(checked["members"], [evaluator_ref(spec) for spec in checked["evaluator_specs"]], results)
 
 
-def removed_evaluators(state: dict, next_action: str) -> list[dict]:
-    """The evaluators that leave the settings of the Loop with the Run just collected (ADR 0010 point 13).
+def unused_evaluators(state: dict) -> list[dict]:
+    """Each evaluator that applies to no session, with its reason (ADR 0010 point 13, SC-639).
 
-    `state` holds the collected Run, and `next_action` is what `decide` gives for it. When that Run ends
-    the Control Experiment and the Loop goes on to a change, or waits for a target before one, each
-    evaluator that applies to no session goes, with its reason, so it does not run in later Runs. A Loop
-    that ends keeps its settings: no later Run comes, and an empty list of evaluators would not be valid
-    settings.
+    `state` holds the Run just collected. Only the complete Runs of the Control Experiment decide, and a
+    later Run can only take more sessions away from an evaluator, so the list can only grow and is never
+    wrong. The collect of each Control Run records it, so a Loop that ends in the Control Experiment, for
+    any reason, still reports it. It is empty after the Control Experiment and before its first complete
+    Run. Whether the evaluators also leave the settings of the Loop is a separate choice of the caller
+    (`leaves_settings`).
     """
-    if state["experiments"][-1]["number"] != 0 or next_action not in ("needs_change", "needs_target"):
+    if state["experiments"][-1]["number"] != 0:
         return []
     results = control_results(state)
     applies = applying_to_cohort(state, results)
@@ -554,6 +555,16 @@ def removed_evaluators(state: dict, next_action: str) -> list[dict]:
         for ref in (evaluator_ref(spec) for spec in state["preflight"]["evaluator_specs"])
         if not any(ref in refs for refs in applies.values())
     ]
+
+
+def leaves_settings(next_action: str) -> bool:
+    """True when the unused evaluators leave the settings of the Loop with the Run just collected.
+
+    That is when the Loop goes on to a change, or waits for a target before one, so they do not run in
+    later Runs. A Loop that ends keeps its settings: no later Run comes, and an empty list of evaluators
+    would not be valid settings. It still reports them (`unused_evaluators`).
+    """
+    return next_action in ("needs_change", "needs_target")
 
 
 def evaluation(results: list[dict]) -> dict:
