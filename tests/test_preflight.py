@@ -50,6 +50,7 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((checked["agent_version"], checked["agent_version_id"]), (f"{AGENT_ID}@2", AGENT_VERSION_ID))
         self.assertEqual(checked["run_spec_hash"], run_spec_hash(self.kitaru.agent_versions[AGENT_VERSION_ID]))
         self.assertEqual(checked["members"], {"recorded-1": "Case 1", "recorded-2": "Case 2"})
+        self.assertEqual(checked["member_order"], ["recorded-1", "recorded-2"])
         self.assertEqual(checked["evaluators"], ["policy@1"])
         self.assertEqual(checked["evaluator_specs"], [{
             "evaluator": "policy", "version": 1, "version_id": EVALUATOR_VERSION_ID,

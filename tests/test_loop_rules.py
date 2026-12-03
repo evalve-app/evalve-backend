@@ -754,6 +754,13 @@ class ControlMeanTest(unittest.TestCase):
         self.assertEqual(scores["sessions"]["recorded-2"], {"group": None})
         self.assertEqual(scores["sessions"]["recorded-1"], {"group": "consistent_fail"})
 
+    def test_the_sessions_follow_the_cohort_order_that_the_preflight_recorded(self):
+        # PostgreSQL keeps the preflight as jsonb, which can give the keys of `members` back in another order.
+        state = self.mixed()
+        state["preflight"] = state["preflight"] | {"members": {"recorded-2": "Case 2", "recorded-1": "Case 1"},
+                                                   "member_order": ["recorded-1", "recorded-2"]}
+        self.assertEqual(list(loop_rules.experiment_scores(state, 0, 2)["sessions"]), ["recorded-1", "recorded-2"])
+
     def test_the_mean_is_shown_to_four_places(self):
         self.assertEqual(loop_rules.mean_text(Fraction(2, 3)), "0.6667")
         self.assertEqual(loop_rules.mean_text(Fraction(1)), "1.0000")

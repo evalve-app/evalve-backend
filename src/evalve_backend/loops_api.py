@@ -509,27 +509,33 @@ async def set_target(loop_id: str, body: models.SetTarget, request: Request, cal
     second call gets 409. The wait limit does not start again, so the Loop then waits for its first
     change until the same deadline.
     """
-    loop = await _load(store, loop_id, owner=caller.id)
-    if loop["status"] == "running" and _choose(loop, now=datetime.now(timezone.utc))["action"] == "stop_idle":
-        reason = await _step(_execution(steps).expire_waiting(caller.id, loop_id, caller.credential))
-        if reason is not None:
-            raise HTTPException(409, reason)
-    # Serialize the write with expiry and with a second call, as a proposal does.
+    await _load(store, loop_id, owner=caller.id)
+    # Serialize the write with expiry and with a second call, as a proposal does. The wait limit is
+    # checked under the lock, so a deadline that passes before the write ends the Loop and is never missed.
     lock = await to_thread(store.lock_loop, loop_id)
     if lock is None:
         raise HTTPException(503, "The Loop is busy. Try again.")
+    expired = False
     try:
         loop = await _load(store, loop_id, owner=caller.id)
-        if loop["status"] != "running" or _choose(loop, now=datetime.now(timezone.utc))["action"] != "needs_target":
+        action = _choose(loop, now=datetime.now(timezone.utc))["action"] if loop["status"] == "running" else None
+        if action == "stop_idle":
+            expired = True
+        elif action != "needs_target":
             raise HTTPException(409, NOT_WAITING_FOR_TARGET)
-        try:
-            loop_rules.check_target(loop["config"], loop, body.target)
-        except loop_rules.TargetError as error:
-            raise HTTPException(422, str(error)) from None
-        if not await to_thread(store.set_target, caller.id, loop_id, _decimal_string(body.target)):
-            raise HTTPException(409, NOT_WAITING_FOR_TARGET)
+        else:
+            try:
+                loop_rules.check_target(loop["config"], loop, body.target)
+            except loop_rules.TargetError as error:
+                raise HTTPException(422, str(error)) from None
+            if not await to_thread(store.set_target, caller.id, loop_id, _decimal_string(body.target)):
+                raise HTTPException(409, NOT_WAITING_FOR_TARGET)
     finally:
         await to_thread(lock.release)
+    if expired:
+        # Expiry takes the same lock, so it runs after the release.
+        reason = await _step(_execution(steps).expire_waiting(caller.id, loop_id, caller.credential))
+        raise HTTPException(409, reason or NOT_WAITING_FOR_TARGET)
     return await _detail(store, await _load(store, loop_id, owner=caller.id), request)
 
 

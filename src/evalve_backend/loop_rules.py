@@ -393,13 +393,16 @@ def experiment_scores(state: dict, number: int, k: int) -> dict:
 
     The Control Experiment decides where an evaluator applies, and a session passes in a Run when each
     evaluator that applies to it gives a pass. A session to which no evaluator applies is not in the mean
-    and has no group. `sessions` follows the order of the cohort. The mean is exact, so that a mean of
-    1.00 and a comparison with the target do not depend on rounding. It is None when no session counts.
+    and has no group. `sessions` follows the order of the cohort, which the preflight records in
+    `member_order` (a Loop started before it falls back to the keys of `members`). The mean is exact, so
+    that a mean of 1.00 and a comparison with the target do not depend on rounding. It is None when no
+    session counts.
     """
     results = complete_results(state, number)
     applies = applying_to_cohort(state, control_results(state))
     sessions, scores = {}, []
-    for session, refs in applies.items():
+    for session in state["preflight"].get("member_order") or list(applies):
+        refs = applies[session]
         if not refs:
             sessions[session] = {"group": None}
             continue
