@@ -374,6 +374,17 @@ class ScoreRunTest(unittest.TestCase):
         self.assertEqual((scored["recorded_cost_usd"], scored["costs"]),
                          ("0.50", {"recorded-1": "0.40", "recorded-2": "0.10"}))
 
+    def test_a_session_with_two_replays_in_one_run_is_unscored_once(self):
+        self.evaluations[0] = self.verdict(1, "policy", False)
+        self.replays.append({"id": "replay-3", "baseline_session_id": "recorded-1", "result_session_id": "result-3",
+                             "status": "completed"})
+        self.sessions["result-3"] = {"status": "completed", "cost": "0.30"}
+        self.evaluations += [self.verdict(3, "policy", True), self.verdict(3, "tone", True)]
+        scored = self.score()
+        self.assertEqual((scored["outcome"], scored["passed"], scored["failed"], scored["unscored"]),
+                         ("incomplete", 1, 0, 1))
+        self.assertEqual(scored["unscored_session_ids"], ["recorded-1"])
+
     def test_the_result_lists_each_session_that_the_run_could_not_score(self):
         self.replays[1] |= {"status": "failed", "result_session_id": None}
         self.assertEqual(self.score()["unscored_session_ids"], ["recorded-2"])
@@ -1217,6 +1228,31 @@ class RunSessionsTest(unittest.TestCase):
         result = add_experiment(self.state, {"model": "model-b"}, "incomplete")["runs"][0]["result"]
         self.assertEqual(self.sessions(1, result)[0],
                          {"session_id": "recorded-1", "result": "unscored", "cost_usd": None, "evaluations": {}})
+
+
+class DecidedRunTest(unittest.TestCase):
+    """A collected Run as the Control Experiment decides it (sc-617): one decision for each session gives the
+    counts, the result of each session and each row of the evidence."""
+
+    def setUp(self):
+        self.state = new_state()
+        self.run = add_run(self.state, "incomplete")
+        self.run["result"] |= {"verdicts": {"recorded-1": FAILING, "recorded-2": PASSING},
+                               "unscored_session_ids": ["recorded-1"], "passed": 1, "failed": 1, "unscored": 2}
+        self.run["evidence"] = [
+            {"baseline_session_id": "recorded-1", "passed": False, "counts": True,
+             "evaluations": {ref: {"passed": False} for ref in FAILING}},
+            {"baseline_session_id": "recorded-1", "passed": None, "counts": True,
+             "evaluations": {ref: {"passed": None} for ref in FAILING}},
+            {"baseline_session_id": "recorded-2", "passed": True, "counts": True,
+             "evaluations": {ref: {"passed": True} for ref in PASSING}},
+        ]
+
+    def test_a_session_that_the_run_could_not_score_counts_once_and_has_no_failed_row(self):
+        decided = loop_rules.decided_run(self.state, 0, self.run)
+        result = decided["result"]
+        self.assertEqual((result["passed"], result["failed"], result["unscored"]), (1, 0, 1))
+        self.assertEqual([row["passed"] for row in decided["evidence"]], [None, None, True])
 
 
 class EndStateTest(LoopFixture):

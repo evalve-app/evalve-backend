@@ -171,6 +171,40 @@ MIGRATIONS = (
         ALTER TABLE experiments ADD CONSTRAINT experiments_base
             FOREIGN KEY (loop_id, base_experiment) REFERENCES experiments (loop_id, number);
     """),
+    # sc-617: the result of a Run names the sessions it could not score and keeps the cost of each session.
+    # A Run collected before has neither, so they come from its evidence, by the rules of `score_run`: a
+    # session is unscored when it has no replay, two replays, or a replay that did not complete, ended with an
+    # error or lacks the result of an evaluator. Its cost adds up its result sessions, each one time.
+    (8, """
+        UPDATE runs SET result = result || jsonb_build_object(
+            'unscored_session_ids', (
+                SELECT coalesce(jsonb_agg(session ORDER BY session), '[]'::jsonb) FROM (
+                    SELECT jsonb_array_elements_text(coalesce(result -> 'missing_session_ids', '[]'::jsonb))
+                    UNION
+                    SELECT r ->> 'baseline_session_id' FROM jsonb_array_elements(evidence) AS r
+                    WHERE coalesce(r ->> 'replay_status', '') <> 'completed'
+                       OR coalesce(r ->> 'result_status', '') <> 'completed'
+                       OR r ->> 'error' IS NOT NULL
+                       OR EXISTS (SELECT 1 FROM jsonb_each(coalesce(r -> 'evaluations', '{}'::jsonb)) AS e
+                                  WHERE e.value ->> 'id' IS NULL)
+                    UNION
+                    SELECT r ->> 'baseline_session_id' FROM jsonb_array_elements(evidence) AS r
+                    GROUP BY 1 HAVING count(*) > 1
+                ) AS unscored (session)
+            ),
+            'costs', (
+                SELECT coalesce(jsonb_object_agg(session, spent::text), '{}'::jsonb) FROM (
+                    SELECT session, sum(cost) AS spent FROM (
+                        SELECT DISTINCT r ->> 'baseline_session_id', r ->> 'result_session_id',
+                               CASE WHEN r ->> 'result_session_id' IS NOT NULL THEN (r ->> 'cost_usd')::numeric END
+                        FROM jsonb_array_elements(evidence) AS r
+                    ) AS replays (session, result_id, cost)
+                    GROUP BY session
+                ) AS spent
+            )
+        )
+        WHERE result IS NOT NULL AND NOT result ? 'unscored_session_ids';
+    """),
 )
 
 

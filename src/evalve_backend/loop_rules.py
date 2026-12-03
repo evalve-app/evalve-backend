@@ -592,14 +592,15 @@ def run_sessions(state: dict, number: int, result: dict) -> list[dict]:
 
 
 def decided_run(state: dict, number: int, run: dict) -> dict:
-    """One collected Run of Experiment `number` as the Control Experiment decides it now: its result with the
-    result of each session, its `passed` and `failed` from those results, and each row of its evidence, if
-    it has them, with what counts.
+    """One collected Run of Experiment `number` as the Control Experiment decides it now: one decision for each
+    session of the cohort (`run_sessions`) gives the result of each session, the counts `passed`, `failed`
+    and `unscored`, and each row of the evidence, if the Run has them.
 
-    `score_run` stores the totals and the rows when it collects the Run. A Run of the Control Experiment is
+    `score_run` stores the counts and the rows when it collects the Run. A Run of the Control Experiment is
     scored with only the Control Runs before it, so an N/A in a later Control Run can change what counts in
-    it. Each answer shows the Run through this function, so the totals, the failed cases and the result of
-    each session agree.
+    it. Each answer shows the Run through this function, so the counts, the failed cases and the result of
+    each session agree. A row keeps its evaluations: a session with two replays has two rows, and neither
+    passes or fails, because the session is `unscored`.
     """
     if run.get("result") is None:
         return run
@@ -607,22 +608,23 @@ def decided_run(state: dict, number: int, run: dict) -> dict:
     results = [session["result"] for session in sessions]
     decided = run | {"result": run["result"] | {
         "sessions": sessions, "passed": results.count("pass"), "failed": results.count("fail"),
+        "unscored": results.count("unscored"),
     }}
     if run.get("evidence") is not None:
+        decision = {session["session_id"]: session["result"] for session in sessions}
         counted = counted_evaluators(state, number, run["result"])
-        decided["evidence"] = [_decided_row(row, counted.get(row["baseline_session_id"], set()))
-                               for row in run["evidence"]]
+        decided["evidence"] = [
+            _decided_row(row, decision.get(row["baseline_session_id"]), counted.get(row["baseline_session_id"], set()))
+            for row in run["evidence"]
+        ]
     return decided
 
 
-def _decided_row(row: dict, counted: set[str]) -> dict:
-    """One row of evidence with the evaluators that count now. What counts can only get smaller after the
-    Run was scored, so a row with no `passed` then (it was not scored, or nothing counted) still has none."""
-    passed = row["passed"]
-    if passed is not None:
-        passed = all(row["evaluations"][ref]["passed"] is True for ref in counted) if counted else None
+def _decided_row(row: dict, session_result: str | None, counted: set[str]) -> dict:
+    """One row of evidence with the decision for its session: it passes or fails only with its session, and
+    each evaluation says whether it counts."""
     return row | {
-        "passed": passed, "counts": bool(counted),
+        "passed": {"pass": True, "fail": False}.get(session_result), "counts": bool(counted),
         "evaluations": {ref: item | {"counts": ref in counted} for ref, item in row["evaluations"].items()},
     }
 
@@ -842,12 +844,14 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
             "evaluations": session_evaluations, "reply": session.get("outputs"), "cost_usd": session.get("cost"),
         })
     seen = {row["baseline_session_id"] for row in rows}
+    # A session with two replays in one Run has no one result in it.
+    unscored_ids |= {session for session in seen if sum(row["baseline_session_id"] == session for row in rows) > 1}
     expected_members = state["members"].keys()
     valid = (
         run["status"] == "completed" and seen == expected_members and len(rows) == len(expected_members)
         and len(result_ids) == len(expected_members) and not unscored_ids
     )
-    failed = sum(row["passed"] is False for row in rows)
+    scored_rows = [row for row in rows if row["baseline_session_id"] not in unscored_ids]
     recorded = sum((dollars(s["cost"]) for s in sessions.values() if s.get("cost") is not None), Decimal(0))
     # A session of the cohort can have several replays, each with its own result session, and each was spent.
     spent: dict[str, dict[str, Decimal]] = {}
@@ -859,8 +863,9 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
         "run_id": run["id"], "run_status": run["status"],
         "run_error": run.get("error") or (missing_evaluation_reason(missing) if missing else None),
         "outcome": "complete" if valid else "incomplete",
-        "passed": sum(row["passed"] is True for row in rows), "failed": failed,
-        "unscored": len(expected_members - seen) + sum(row["baseline_session_id"] in unscored_ids for row in rows),
+        "passed": sum(row["passed"] is True for row in scored_rows),
+        "failed": sum(row["passed"] is False for row in scored_rows),
+        "unscored": len(unscored_ids | (expected_members - seen)),
         "missing_session_ids": sorted(expected_members - seen),
         "unscored_session_ids": sorted(unscored_ids | (expected_members - seen)),
         "n_a": n_a,
