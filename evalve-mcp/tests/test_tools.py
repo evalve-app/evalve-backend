@@ -187,7 +187,8 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         status = tools["evalve_loop_status"].description
         for words in (
             "Kitaru experiment id", "idle_deadline", "winner", "record a finished Run",
-            "start the next Run",
+            "start the next Run", "best_experiment", "no_experiment_did_better", "worse_sessions",
+            "result of each session",
         ):
             self.assertIn(words, status)
 

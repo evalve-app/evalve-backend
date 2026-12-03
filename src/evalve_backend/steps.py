@@ -155,7 +155,6 @@ class KitaruLoopSteps:
                         else:
                             await step.loop_task_lifecycle.stop(step.loop_id)
                             await step.delete_workers()
-                            await step.publish()
             except KitaruTransient:
                 raise StepUnavailable from None
             except ExecutionFailed as error:
@@ -215,7 +214,7 @@ class _Step:
         if not await self.load():
             return None
         decision = self.decide()
-        if decision["action"] == "stop_idle" and await self.end("stop_idle", decision["reason"], publish_result=False):
+        if decision["action"] == "stop_idle" and await self.end("stop_idle", decision["reason"]):
             return decision["reason"]
         return None
 
@@ -244,8 +243,6 @@ class _Step:
             return None
         # An ending Loop deletes workers in end(), after the task stop attempt.
         await self.delete_workers()
-        if collected:
-            await self.publish()
         return decision
 
     async def advance(self) -> None:
@@ -444,7 +441,7 @@ class _Step:
         state = self.state()
         return ExperimentSpec(
             name=experiment["name"], idempotency_key=experiment["name"], agent_id=self.loop["agent_id"],
-            description=loop_rules.description(self.config, state, experiment),
+            description=loop_rules.description(self.config, experiment),
             override=loop_rules.candidate_overrides(state, experiment["override"]),
             tool_policy=self.config["tool_policy"], evaluators=self.loop["preflight"]["evaluator_specs"],
             experiment_id=experiment["experiment_id"],
@@ -643,10 +640,9 @@ class _Step:
             "recorded_cost_usd": "0", "cost_incomplete": True, "rows": [],
         }
 
-    # Ending and publishing.
+    # Ending.
 
-    async def end(self, stop: str, reason: str | None, experiment: int | None = None, *,
-                  publish_result: bool = True) -> bool:
+    async def end(self, stop: str, reason: str | None, experiment: int | None = None) -> bool:
         ending = loop_rules.end_state(stop, experiment)
         # The store can hold a run ID that this call recorded after it read the Loop.
         if not await self.load():
@@ -661,27 +657,4 @@ class _Step:
             await self.load()
             # No Run of an ended Loop is open, so each worker that is left goes.
             await self.delete_workers()
-            if publish_result:
-                await self.publish(ended=stop, reason=reason)
         return ended
-
-    async def publish(self, *, ended: str | None = None, reason: str | None = None) -> None:
-        """Write the `Evalve result:` line on the Control Experiment, as `loop.py` does.
-
-        A failed publish does not fail the call. The store holds the result, and the dashboard shows
-        the last line that was published (a known gap, noted outside this story).
-        """
-        control = self.loop["experiments"][0]
-        if control["experiment_id"] is None:
-            return
-        try:
-            experiment = await self.api.get_experiment(control["experiment_id"])
-            original = experiment.get("description") or ""
-            metadata = loop_rules.result_metadata(self.config, self.state(), self.now, self.loop["waiting_since"],
-                                                  ended=ended, reason=reason)
-            lines = [line for line in original.splitlines() if not line.startswith(loop_rules.RESULT_PREFIX)]
-            updated = "\n".join([*lines, loop_rules.RESULT_PREFIX + loop_rules.compact(metadata)])
-            if updated != original:
-                await self.api.update_description(control["experiment_id"], updated)
-        except (KitaruTransient, KitaruRejected) as error:
-            logger.warning("Could not publish the result of Loop %s (%s).", self.loop_id, type(error).__name__)

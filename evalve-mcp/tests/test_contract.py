@@ -132,8 +132,10 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("detail", schemas["ApiError"]["properties"])
         self.assertIn("id", schemas["Account"]["properties"])
         self.assertIn("next_cursor", schemas["LoopList"]["properties"])
-        for field in ("needs", "next", "winner", "outcome"):
+        for field in ("needs", "next", "winner", "outcome", "best_experiment", "no_experiment_did_better"):
             self.assertIn(field, schemas["LoopDetail"]["properties"])
+        self.assertIn("worse_sessions", schemas["ExperimentSummary"]["properties"])
+        self.assertIn("sessions", schemas["RunResult"]["properties"])
         self.assertIn("idle_deadline", schemas["NeedsChange"]["properties"])
 
 

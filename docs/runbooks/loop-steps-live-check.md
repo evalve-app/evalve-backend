@@ -126,7 +126,7 @@ If the Run comes back red or incomplete instead, the Loop asks for a change. Tha
 
 **C3. The dashboard still shows it.** Open the Evalve dashboard on the AWS deployment and find the agent's experiment named `evalve-<loop_id>-exp-0`. **Pass:** the dashboard lists the Loop with its settings and a finished result.
 
-You can also look at the experiment's description in Kitaru. It must end with an `Evalve result:` line whose `status` is `stop_success`:
+You can also look at the experiment's description in Kitaru. It must be the one line `Round 0: Unchanged control`, with no `Evalve loop:` or `Evalve result:` line. The result is in the status call only:
 
 ```bash
 EXP_ID=$(curl -sS -H "Authorization: Bearer $KITARU_API_KEY" "$E/$LOOP_ID" | jq -r '.experiments[0].experiment_id')

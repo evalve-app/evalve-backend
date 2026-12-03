@@ -2,9 +2,8 @@
 
 Ported from evalve-ui/public/skills/evalve-loop/0.1.0/scripts/loop.py, with the changes of sc-324 (the
 names) and sc-327 (the rules). The state is `experiments[].runs[].result`: `loop.py` calls an Experiment a
-lap and a Run an attempt. The two description lines are a wire format that the dashboard reads, so they keep
-the old words (`Round`, `lap`, `laps`, `attempts`, `winner_lap`). SC-609 publishes the new settings
-`n`, `k`, `target` and `max_experiments` in the Control Experiment description.
+lap and a Run an attempt. The numbers and the result of a Loop (ADR 0010 points 26 to 29) come from here
+and go out through the API only: since sc-617 no `Evalve loop:` or `Evalve result:` line goes to Kitaru.
 """
 
 from __future__ import annotations
@@ -18,9 +17,6 @@ from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from fractions import Fraction
 from math import comb
 from urllib.parse import urlsplit
-
-SETTINGS_PREFIX = "Evalve loop: "
-RESULT_PREFIX = "Evalve result: "
 
 # A Loop that waits for a change for longer than this ends as `stop_idle`.
 IDLE_LIMIT = timedelta(hours=24)
@@ -481,24 +477,132 @@ def experiment_report(cfg: dict, state: dict, number: int) -> dict:
     session to which no evaluator applies has `counts` false and no passes. The sessions and `mean` come
     from the first n complete Runs only. `confirmation_mean` is the mean of the n confirmation Runs alone,
     and it is None until they are all complete, so the two numbers stay apart.
+
+    `worse_sessions` are the sessions that passed in fewer of the first n Runs than in the n Runs of the
+    Control Experiment. Both have n Runs, so the passes compare directly. It is None until the Experiment
+    has its n Runs. The cost of each session stands next to its cost in the Control Experiment, and it
+    decides nothing (point 29).
     """
     first, confirmation = run_sets(cfg, state, number)
     runs = len(first)
     scores = experiment_scores(state, number, cfg["k"], first) if runs >= cfg["n"] else None
     confirmed = (experiment_scores(state, number, cfg["k"], confirmation)["mean"]
                  if len(confirmation) >= cfg["n"] else None)
-    sessions = []
+    control = session_passes(state, 0, run_sets(cfg, state, 0)[0])
+    costs, control_costs = session_costs(state, number), session_costs(state, 0)
+    sessions, worse = [], []
     for session, passes in session_passes(state, number, first).items():
         counted = passes is not None
         score = pass_k(passes, runs, cfg["k"]) if scores and counted else None
+        if scores and counted and passes < control[session]:
+            worse.append(session)
         sessions.append({
             "session_id": session, "counts": counted, "passes": passes, "runs": runs,
             "pass_k": mean_text(score) if score is not None else None,
             "group": scores["sessions"][session]["group"] if scores else None,
+            "cost_usd": str(costs[session][0]), "cost_runs": costs[session][1],
+            "control_cost_usd": str(control_costs[session][0]), "control_cost_runs": control_costs[session][1],
         })
     mean = scores["mean"] if scores else None
     return {"mean": mean_text(mean) if mean is not None else None,
-            "confirmation_mean": mean_text(confirmed) if confirmed is not None else None, "sessions": sessions}
+            "confirmation_mean": mean_text(confirmed) if confirmed is not None else None, "sessions": sessions,
+            "worse_sessions": worse if scores else None}
+
+
+def run_sessions(state: dict, number: int, result: dict) -> list[dict]:
+    """The result of each session in one collected Run of Experiment `number`, in cohort order.
+
+    It follows the rules of `session_passes`, so each result agrees with the passes, the groups and the mean:
+    an evaluation counts where the Control Experiment decided that its evaluator applies, and in a Run of
+    the Control Experiment an N/A in that Run also does not count. A session is `unscored` when the Run could
+    not score it, `not_counted` when no evaluation counts, and else `pass` when each evaluation that counts
+    is a pass, or `fail`.
+    """
+    applies = applying_to_cohort(state, control_results(state))
+    verdicts, n_a = result.get("verdicts") or {}, result.get("n_a") or {}
+    unscored, costs = set(result.get("unscored_session_ids") or []), result.get("costs") or {}
+    sessions = []
+    for session in state["preflight"].get("member_order") or list(applies):
+        listed = set(n_a.get(session, []))
+        counted = applies[session] - (listed if number == 0 else set())
+        evaluations = {ref: {"passed": passed, "n_a": ref in listed, "counts": ref in counted}
+                       for ref, passed in (verdicts.get(session) or {}).items()}
+        counting = [item["passed"] for item in evaluations.values() if item["counts"]]
+        if session in unscored or session not in verdicts:
+            session_result = "unscored"
+        elif not counting:
+            session_result = "not_counted"
+        else:
+            session_result = "pass" if all(passed is True for passed in counting) else "fail"
+        sessions.append({"session_id": session, "result": session_result, "cost_usd": costs.get(session),
+                         "evaluations": evaluations})
+    return sessions
+
+
+def session_costs(state: dict, number: int) -> dict[str, tuple[Decimal, int]]:
+    """For each session of the cohort, its recorded cost added up over the collected Runs of one Experiment,
+    and the number of those Runs that recorded a cost for it. An incomplete Run counts, because it was spent."""
+    costs = {session: (Decimal(0), 0) for session in state["preflight"]["members"]}
+    if len(state["experiments"]) > number:
+        for run in state["experiments"][number]["runs"]:
+            for session, cost in ((run["result"] or {}).get("costs") or {}).items():
+                if cost is not None and session in costs:
+                    total, runs = costs[session]
+                    costs[session] = (total + dollars(cost), runs + 1)
+    return costs
+
+
+def control_mean(cfg: dict, state: dict) -> tuple[Fraction | None, int]:
+    """The mean of the Control Experiment over its n Runs, and those Runs. The mean is None before the n Runs,
+    and when no session counts."""
+    first = run_sets(cfg, state, 0)[0]
+    return (experiment_scores(state, 0, cfg["k"], first)["mean"] if len(first) >= cfg["n"] else None), len(first)
+
+
+def has_n_runs(cfg: dict, state: dict, number: int) -> bool:
+    return len(run_sets(cfg, state, number)[0]) >= cfg["n"]
+
+
+def best_experiment(cfg: dict, state: dict) -> dict | None:
+    """The best Experiment so far (ADR 0010 point 27), or None.
+
+    Only a later Experiment with its first n complete Runs can be the best, and its mean is over each of its
+    complete Runs, so also over its confirmation Runs. It must be higher than the mean of the Control
+    Experiment. On a tie the earlier Experiment stays the best, so a later one must be strictly higher.
+    """
+    control, control_runs = control_mean(cfg, state)
+    if control is None:
+        return None
+    best, best_mean, best_runs = None, control, 0
+    for experiment in state["experiments"][1:]:
+        if not has_n_runs(cfg, state, experiment["number"]):
+            continue
+        results = complete_results(state, experiment["number"])[:2 * cfg["n"]]
+        mean = experiment_scores(state, experiment["number"], cfg["k"], results)["mean"]
+        if mean is not None and mean > best_mean:
+            best, best_mean, best_runs = experiment, mean, len(results)
+    if best is None:
+        return None
+    return {"experiment": best["number"], "experiment_id": best["experiment_id"], "override": best["override"],
+            "change": best["change"], "mean": mean_text(best_mean), "runs": best_runs,
+            "control_mean": mean_text(control), "control_runs": control_runs}
+
+
+def named_best_experiment(cfg: dict, state: dict, outcome: str | None) -> dict:
+    """What a Loop says about its best Experiment, for its outcome (ADR 0010 point 28). None is a running Loop.
+
+    A running Loop and a Loop that a limit ended (`budget_reached`, `max_experiments`) name the best
+    Experiment. A Loop that passed names its winner instead, and a Loop that did not finish (`error`,
+    `stopped_by_user`, `stopped_idle`) must not point at an Experiment. `no_experiment_did_better` says that
+    the Loop could name one, and that a later Experiment with its n Runs was compared with the Control
+    Experiment and none did better. Before such a comparison there is nothing to say.
+    """
+    if outcome not in (None, "budget_reached", "max_experiments"):
+        return {"best_experiment": None, "no_experiment_did_better": False}
+    best = best_experiment(cfg, state)
+    compared = control_mean(cfg, state)[0] is not None and any(
+        has_n_runs(cfg, state, experiment["number"]) for experiment in state["experiments"][1:])
+    return {"best_experiment": best, "no_experiment_did_better": best is None and compared}
 
 
 def mean_text(mean: Fraction) -> str:
@@ -618,7 +722,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
     in_control = state["experiments"][-1]["number"] == 0
     applies = applying(state["members"], list(refs.values()), control_results(state))
     sessions = {session_id: sessions[session_id] for session_id in result_ids if session_id in sessions}
-    rows, n_a, missing, unscored_rows = [], {}, [], 0
+    rows, n_a, missing, unscored_ids = [], {}, [], set()
     for replay in replays:
         baseline_id = replay["baseline_session_id"]
         result_id = replay.get("result_session_id")
@@ -638,7 +742,8 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
             replay["status"] == "completed" and session.get("status") == "completed" and not session.get("error")
             and all(found.get(evaluator_id) for evaluator_id in refs)
         )
-        unscored_rows += not complete
+        if not complete:
+            unscored_ids.add(baseline_id)
         rows.append({
             "case": session_name, "baseline_session_id": baseline_id,
             "replay_id": replay["id"], "replay_status": replay["status"], "result_session_id": result_id,
@@ -651,7 +756,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
     expected_members = state["members"].keys()
     valid = (
         run["status"] == "completed" and seen == expected_members and len(rows) == len(expected_members)
-        and len(result_ids) == len(expected_members) and not unscored_rows
+        and len(result_ids) == len(expected_members) and not unscored_ids
     )
     failed = sum(row["passed"] is False for row in rows)
     recorded = sum((dollars(s["cost"]) for s in sessions.values() if s.get("cost") is not None), Decimal(0))
@@ -660,11 +765,14 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
         "run_error": run.get("error") or (missing_evaluation_reason(missing) if missing else None),
         "outcome": "complete" if valid else "incomplete",
         "passed": sum(row["passed"] is True for row in rows), "failed": failed,
-        "unscored": len(expected_members - seen) + unscored_rows,
+        "unscored": len(expected_members - seen) + sum(row["baseline_session_id"] in unscored_ids for row in rows),
         "missing_session_ids": sorted(expected_members - seen),
+        "unscored_session_ids": sorted(unscored_ids | (expected_members - seen)),
         "n_a": n_a,
         "verdicts": {row["baseline_session_id"]: {ref: item["passed"] for ref, item in row["evaluations"].items()}
                      for row in rows},
+        "costs": {row["baseline_session_id"]: None if row["cost_usd"] is None else str(dollars(row["cost_usd"]))
+                  for row in rows},
         "recorded_cost_usd": str(recorded),
         "cost_incomplete": len(sessions) != len(expected_members) or any(s.get("cost") is None for s in sessions.values()),
         "rows": rows,
@@ -678,68 +786,17 @@ def plan_submission(cfg: dict, state: dict, step: dict, estimate: Decimal) -> di
     return {"estimate": estimate}
 
 
-def description(cfg: dict, state: dict, experiment: dict) -> str:
-    """The Kitaru experiment description for one Experiment. The dashboard reads the `Evalve loop:` line."""
-    number = experiment["number"]
+def description(cfg: dict, experiment: dict) -> str:
+    """The Kitaru experiment description for one Experiment: one line with its number, its change and the
+    hypothesis of the Loop. The experiment list of the dashboard shows the change from this line. The line
+    keeps the old word `Round`, because the dashboard reads the line of a Skill Loop and of a backend Loop
+    with one parser (`lapSummary`), and that parser removes `Round <number>:`. The numbers and the result
+    of a Loop are in the API of the backend (sc-617), so no line of settings or of the result is written
+    here."""
     change = " ".join(experiment["change"].splitlines())
     if cfg.get("hypothesis"):
         change += " Hypothesis: " + " ".join(cfg["hypothesis"].splitlines())
-    lines = [f"Round {number}: {change}"]
-    settings = {"schema_version": 1, "loop_id": state["loop_id"], "requested_by": state["requested_by"], "lap": number}
-    if number == 0:
-        settings.update({key: cfg[key] for key in (
-            "name", "cohort_version_id", "n", "k", "max_experiments",
-            "budget_usd", "allowed_changes", "allowed_models",
-        )})
-        settings["target"] = cfg.get("target")
-        settings["agent_version_id"] = state["preflight"]["agent_version_id"]
-        settings["evaluators"] = state["preflight"]["evaluators"]
-    lines.append(SETTINGS_PREFIX + compact(settings))
-    return "\n".join(lines)
-
-
-def experiment_summaries(state: dict) -> list[dict]:
-    """One entry per Experiment, for the `laps` list of the `Evalve result:` line."""
-    result = []
-    for experiment in state["experiments"]:
-        runs = experiment["runs"]
-        outcomes = [(r["result"] or {}).get("outcome") for r in runs]
-        published = []
-        for run in runs:
-            if run["run_id"]:
-                scored = run["result"] or {}
-                published.append({"run_id": run["run_id"], **{
-                    key: scored.get(key) for key in ("outcome", "passed", "failed", "unscored")
-                }})
-        result.append({
-            "lap": experiment["number"], "experiment_id": experiment["experiment_id"], "change": experiment["change"],
-            "runs": published, "attempts": len(runs),
-            "incomplete": outcomes.count("incomplete"),
-        })
-    return result
-
-
-def result_metadata(cfg: dict, state: dict, now: datetime | None = None, waiting_since: datetime | None = None,
-                    *, ended: str | None = None, reason: str | None = None) -> dict:
-    """The body of the `Evalve result:` line. Its words are the ones the dashboard reads.
-
-    `ended` is the stop that ended the Loop (a key of END_STATES or `stop_success`) when the caller
-    already ended it, for example by a cancel or a Kitaru error that `decide` cannot see. Its `reason`
-    replaces the reason of the decision.
-    """
-    step = decide(cfg, state, now, waiting_since)
-    status = step["action"] if step["action"].startswith("stop_") else "running"
-    if ended is not None:
-        if ended != "stop_success" and ended not in END_STATES:
-            raise ValueError(f"Not the end of a Loop: {ended!r}")
-        status, step = ended, step | {"reason": reason}
-    return {
-        "schema_version": 1, "loop_id": state["loop_id"], "status": status,
-        "winner_lap": step.get("experiment") if status == "stop_success" else None,
-        "baseline_model": state["control_model"], "baseline_prompt": state.get("control_prompt"),
-        "attempts": step["runs"], "recorded_cost_usd": step["recorded_cost_usd"],
-        "accounted_cost_usd": step["accounted_cost_usd"], "reason": step.get("reason"), "laps": experiment_summaries(state),
-    }
+    return f"Round {experiment['number']}: {change}"
 
 
 def end_state(stop: str, experiment: int | None = None) -> dict:

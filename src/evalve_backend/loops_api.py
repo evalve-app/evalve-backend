@@ -213,6 +213,14 @@ def _winner(loop: dict) -> dict | None:
     }
 
 
+def _with_sessions(loop: dict, number: int, run: dict) -> dict:
+    """A Run with the result of each session, which the Run alone cannot give: the Control Experiment decides
+    where an evaluator applies."""
+    if run["result"] is None:
+        return run
+    return run | {"result": run["result"] | {"sessions": loop_rules.run_sessions(loop, number, run["result"])}}
+
+
 def _totals(loop: dict) -> dict:
     recorded, accounted = loop_rules.accounted_spend(loop)
     return {
@@ -262,6 +270,7 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
     removed = loop["preflight"].get("removed_evaluators", [])
     experiments = [
         experiment | loop_rules.experiment_report(loop["config"], loop, experiment["number"])
+        | {"runs": [_with_sessions(loop, experiment["number"], run) for run in experiment["runs"]]}
         | ({"removed_evaluators": removed} if experiment["number"] == 0 else {})
         for experiment in loop["experiments"]
     ]
@@ -269,7 +278,8 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
     checked = loop["preflight"]
     if checked.get("control_prompt") and checked.get("control_model"):
         setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
-    return {**loop, **_totals(loop), "experiments": experiments, "setup": setup, "next": decision,
+    best = loop_rules.named_best_experiment(loop["config"], loop, loop["outcome"])
+    return {**loop, **_totals(loop), **best, "experiments": experiments, "setup": setup, "next": decision,
             "needs": needs, "needs_target": target_wait, "loop_task": summary}
 
 
@@ -441,7 +451,8 @@ async def run_evidence(loop_id: str, experiment: ExperimentNumber, run: RunNumbe
     item = await to_thread(store.get_run, None, loop_id, experiment, run)
     if item is None:
         raise HTTPException(404, "Run not found.")
-    return {**item, "failed_cases": _failed_cases(item)}
+    loop = await _load(store, loop_id)
+    return {**_with_sessions(loop, experiment, item), "failed_cases": _failed_cases(item)}
 
 
 def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: datetime) -> tuple[dict, RunPlan]:
@@ -588,4 +599,4 @@ async def final_report(loop_id: str, caller: SignedIn, store: LoopStore):
     loop = await _load(store, loop_id)
     if loop["status"] == "running":
         raise HTTPException(409, "The Loop is still running. Check its status.")
-    return {**loop, **_totals(loop)}
+    return {**loop, **_totals(loop), **loop_rules.named_best_experiment(loop["config"], loop, loop["outcome"])}
