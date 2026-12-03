@@ -72,6 +72,34 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
         self.assertFalse(self.store.accepts_loop_task(loop_id, self.store.latest_loop_task(loop_id)["secret_hash"]))
         self.stub.assert_no_pending_responses()
 
+    def test_three_failed_launches_in_experiment_2_end_the_loop_and_not_only_the_experiment(self):
+        self.queue_launch()
+        loop_id = self.started(n=1, k=1, target="0.9")
+        self.ready(loop_id)
+        for number in (1, 2):
+            self.finish("fail")
+            step = self.status(loop_id)["next"]
+            self.assertEqual((step["action"], step["experiment"]), ("needs_change", number))
+            if number == 1:
+                self.assertEqual(self.propose(loop_id).status_code, 201)
+        runs = len(self.kitaru.requests_to("POST", test_steps.RUNS))
+        # The Loop task dies while the Loop waits for the change of Experiment 2.
+        self.store._tasks[loop_id][0]["last_poll_at"] -= timedelta(minutes=1)
+        self.stub.add_response("describe_tasks", {"tasks": [{
+            "taskArn": self.task_arn("original"), "lastStatus": "STOPPED", "stoppedReason": "task died",
+        }]})
+        self.stub.add_response("stop_task", {})
+        self.queue_launch(failure="capacity unavailable")
+        self.propose(loop_id, test_steps.CHANGE | {"experiment": 2, "system_prompt": "Cite the date."})
+        for _ in range(2):
+            self.queue_launch(failure="capacity unavailable")
+            detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"]), ("failed", "error"))
+        self.assertTrue(detail["reason"].startswith("The Loop task did not start 3 times."), detail["reason"])
+        self.assertEqual([experiment["state"] for experiment in detail["experiments"]], ["complete", "complete", "running"])
+        self.assertEqual(len(self.kitaru.requests_to("POST", test_steps.RUNS)), runs)
+        self.stub.assert_no_pending_responses()
+
     def test_a_non_throttling_registration_refusal_ends_the_loop_immediately(self):
         self.stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
         self.stub.add_client_error("register_task_definition", "AccessDeniedException", http_status_code=400)

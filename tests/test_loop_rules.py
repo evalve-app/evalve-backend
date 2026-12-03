@@ -657,6 +657,65 @@ class IncompleteLimitTest(unittest.TestCase):
         self.assertEqual((step["action"], step["reason"]), ("stop_incomplete", "Two Runs in a row could not be scored."))
         self.assertEqual(loop_rules.end_state(step["action"]), {"status": "failed", "outcome": "error"})
 
+    def test_two_incomplete_runs_in_a_row_in_experiment_2_end_experiment_2_and_ask_for_a_change(self):
+        cfg, state = config(target="0.9"), new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, "fail", "fail")
+        add_experiment(state, {"model": "model-c"}, "pass", "incomplete")
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "retry")
+        add_run(state, "incomplete")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["experiment"]), ("needs_change", 3))
+
+    def test_two_experiments_in_a_row_that_incomplete_runs_end_end_the_loop_with_an_error(self):
+        cfg, state = config(target="0.9", budget_usd="5.00"), new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, "fail", "fail")
+        add_experiment(state, {"model": "model-c"}, "incomplete", "incomplete")
+        add_experiment(state, {"system_prompt": "Be brief."}, "incomplete", "pass", "incomplete")
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "retry")
+        add_run(state, "incomplete")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["reason"]), (
+            "stop_incomplete", "Two Experiments in a row ended because two Runs in a row could not be scored."))
+        self.assertEqual(loop_rules.end_state(step["action"]), {"status": "failed", "outcome": "error"})
+
+    def test_an_experiment_that_incomplete_runs_end_counts_for_the_limit_on_experiments(self):
+        cfg, state = config(target="0.9", max_experiments=1), new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, "incomplete", "incomplete")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["reason"]), ("stop_attempt_cap", "The limit on Experiments was reached."))
+        self.assertEqual(loop_rules.end_state(step["action"]), {"status": "completed", "outcome": "max_experiments"})
+
+    def test_a_complete_experiment_between_two_ended_experiments_resets_the_count(self):
+        cfg, state = config(target="0.9"), new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, "incomplete", "incomplete")
+        add_experiment(state, {"model": "model-c"}, "fail", "fail")
+        add_experiment(state, {"system_prompt": "Be brief."}, "incomplete", "incomplete")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["experiment"]), ("needs_change", 4))
+
+    def test_an_experiment_that_incomplete_runs_end_has_the_state_incomplete(self):
+        cfg, state = config(target="0.9"), new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, "incomplete")
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "running")
+        add_run(state, "incomplete")
+        self.assertEqual([loop_rules.experiment_state(cfg, state, n) for n in (0, 1)], ["complete", "incomplete"])
+
+    def test_a_control_experiment_that_incomplete_runs_end_is_still_running_when_the_loop_ends(self):
+        cfg, state = config(), new_state()
+        add_run(state, "incomplete")
+        add_run(state, "incomplete")
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 0), "running")
+
     def test_a_complete_run_between_two_incomplete_runs_resets_the_count(self):
         cfg, state = config(), new_state()
         for outcome in ("incomplete", "pass", "incomplete"):
@@ -693,7 +752,7 @@ class IdleLimitTest(unittest.TestCase):
         step = self.decide(self.state, hours=24.5)
         self.assertEqual(step["action"], "stop_idle")
         self.assertIn("24 hours", step["reason"])
-        self.assertEqual(loop_rules.end_state(step["action"]), {"status": "completed", "outcome": "stopped_idle"})
+        self.assertEqual(loop_rules.end_state(step["action"]), {"status": "cancelled", "outcome": "stopped_idle"})
 
     def test_a_loop_whose_change_arrived_is_not_idle(self):
         add_experiment(self.state, {"model": "model-b"})
@@ -787,6 +846,7 @@ class ControlMeanTest(unittest.TestCase):
         self.assertEqual(loop_rules.decide(config(), state)["action"], "needs_target")
         late = loop_rules.decide(config(), state, self.WAITING_SINCE + timedelta(hours=24.5), self.WAITING_SINCE)
         self.assertEqual((late["action"], late["reason"]), ("stop_idle", "The Loop waited more than 24 hours for a target."))
+        self.assertEqual(loop_rules.end_state(late["action"]), {"status": "cancelled", "outcome": "stopped_idle"})
 
     def test_a_target_ends_the_wait_and_the_loop_asks_for_the_first_change(self):
         step = loop_rules.decide(config(target="0.9"), self.mixed())
@@ -876,7 +936,7 @@ class EndStateTest(LoopFixture):
         expected = {
             "stop_attempt_cap": ("completed", "max_experiments"),
             "stop_budget": ("completed", "budget_reached"),
-            "stop_idle": ("completed", "stopped_idle"),
+            "stop_idle": ("cancelled", "stopped_idle"),
             "stop_incomplete": ("failed", "error"),
             "cancelled": ("cancelled", "stopped_by_user"),
             "error": ("failed", "error"),

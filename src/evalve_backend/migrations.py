@@ -151,15 +151,16 @@ MIGRATIONS = (
             (status = 'running' AND outcome IS NULL)
             OR (outcome IS NOT NULL AND (
                 (status = 'completed' AND outcome IN (
-                    'passed', 'already_passing', 'max_experiments', 'budget_reached', 'stopped_idle'
+                    'passed', 'already_passing', 'max_experiments', 'budget_reached'
                 ))
-                OR (status = 'cancelled' AND outcome = 'stopped_by_user')
+                OR (status = 'cancelled' AND outcome IN ('stopped_by_user', 'stopped_idle'))
                 OR (status = 'failed' AND outcome = 'error')
             ))
         );
         -- The mean of an Experiment comes from the verdicts of its Runs, so only the state is stored.
+        -- `incomplete`: two incomplete Runs in a row ended an Experiment after the Control Experiment.
         ALTER TABLE experiments ADD COLUMN state text NOT NULL DEFAULT 'running'
-            CHECK (state IN ('running', 'complete'));
+            CHECK (state IN ('running', 'complete', 'incomplete'));
     """),
 )
 
