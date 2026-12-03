@@ -146,9 +146,10 @@ class Store(Protocol):
         collect that ends the Control Experiment gives them, so no later Experiment runs them.
         `needs_change` is true when the Loop waits after the Run, for a change or for a target before
         the first change: the collect time becomes `waiting_since`, from which the wait limit counts.
-        `experiment_state` is the state of the Experiment with this Run (`loop_rules.experiment_state`):
-        `complete` after its n-th complete Run, `incomplete` when two incomplete Runs in a row ended it. The
-        Experiment gets it in the same transaction, so the state and the Runs agree.
+        `experiment_state` is the state of the Experiment with this Run (`loop_rules.experiment_state`).
+        It is stored in the same transaction, so the state and the Runs agree: the n-th complete Run makes
+        the Experiment `complete` or `confirming`, the 2n-th makes it `passed` or `not_passed`, and two
+        incomplete Runs in a row make it `incomplete`.
         That same collect can record the resolved baseline or its error with the Run result.
         """
         ...

@@ -160,7 +160,7 @@ MIGRATIONS = (
         -- The mean of an Experiment comes from the verdicts of its Runs, so only the state is stored.
         -- `incomplete`: two incomplete Runs in a row ended an Experiment after the Control Experiment.
         ALTER TABLE experiments ADD COLUMN state text NOT NULL DEFAULT 'running'
-            CHECK (state IN ('running', 'complete', 'incomplete'));
+            CHECK (state IN ('running', 'complete', 'incomplete', 'confirming', 'passed', 'not_passed'));
     """),
 )
 

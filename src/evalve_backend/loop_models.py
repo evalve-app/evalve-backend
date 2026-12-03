@@ -14,7 +14,7 @@ NextAction = Literal["start_control", "resume_start", "collect", "replay", "retr
 ChangeType = Literal["system_prompt", "model"]
 SessionGroup = Literal["consistent_pass", "inconsistent", "consistent_fail"]
 RunOutcome = Literal["complete", "incomplete"]
-ExperimentState = Literal["running", "complete", "incomplete"]
+ExperimentState = Literal["running", "complete", "incomplete", "confirming", "passed", "not_passed"]
 Nonempty = Annotated[str, Field(min_length=1)]
 Money = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 PositiveCount = Annotated[StrictInt, Field(ge=1)]
@@ -220,15 +220,24 @@ class ExperimentSummary(BaseModel):
     override: dict[ChangeType, str]
     change: str
     state: ExperimentState = Field(description=(
-        "`complete` once the Experiment has its n complete Runs. `incomplete` when two incomplete Runs in a row "
-        "ended an Experiment after the Control Experiment: it counts for the limit on Experiments, and its change "
-        "cannot be tried again."
+        "`running` until the Experiment has its first n complete Runs. Then `complete` when it gets no "
+        "confirmation (the Control Experiment, or a mean below the target), or `confirming` when its mean "
+        "reaches the target and it gets n confirmation Runs. After those, `passed` when the mean of the "
+        "confirmation Runs alone also reaches the target, else `not_passed`. `incomplete` when two incomplete "
+        "Runs in a row ended an Experiment after the Control Experiment, also during its confirmation: it counts "
+        "for the limit on Experiments, and its change cannot be tried again."
     ))
     mean: Decimal | None = Field(description=(
-        "The mean pass^k over the sessions that count, to four decimal places. Null until the Experiment has its "
-        "n complete Runs."
+        "The mean pass^k of the first n complete Runs over the sessions that count, to four decimal places. Null "
+        "until the Experiment has its first n complete Runs."
     ))
-    sessions: list[ExperimentSession] = Field(description="Each session of the cohort, in cohort order.")
+    confirmation_mean: Decimal | None = Field(description=(
+        "The mean pass^k of the n confirmation Runs alone, to four decimal places. Null until the Experiment has "
+        "its n confirmation Runs, and for an Experiment that gets no confirmation."
+    ))
+    sessions: list[ExperimentSession] = Field(description=(
+        "Each session of the cohort, in cohort order, with the numbers of the first n complete Runs."
+    ))
     runs: list[RunSummary]
     removed_evaluators: list[RemovedEvaluator] = Field(default_factory=list, description=(
         "Only for the Control Experiment: each evaluator that applies to no session. The Loop removed it from "
@@ -245,6 +254,13 @@ class WinningChange(BaseModel):
     experiment_id: str | None
     override: dict[ChangeType, str]
     change: str
+    mean: Decimal | None = Field(description=(
+        "The mean pass^k of the first n complete Runs, to four decimal places. It reached the target."
+    ))
+    confirmation_mean: Decimal | None = Field(description=(
+        "The mean pass^k of the n confirmation Runs alone, to four decimal places. It also reached the target. "
+        "Each mean is null only when the Experiment does not have those Runs."
+    ))
 
 
 class Spend(BaseModel):
