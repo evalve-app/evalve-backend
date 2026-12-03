@@ -64,6 +64,7 @@ class FakeKitaru:
         self.members = list(MEMBERS)
         self.cohort_versions = {COHORT_VERSION_ID: {"id": COHORT_VERSION_ID, "cohort_id": COHORT_ID, "session_count": 2}}
         self.cohorts = {COHORT_ID: {"id": COHORT_ID, "agent_id": AGENT_ID}}
+        self.session_nodes: dict[str, list[dict]] = {}
         self.sessions = {
             session_id: {"id": session_id, "name": f"Case {n}", "agent_version_id": AGENT_VERSION_ID,
                          "cost": "0.05", "status": "completed", "cohort_version_ids": [COHORT_VERSION_ID]}
@@ -191,6 +192,10 @@ class FakeKitaru:
                 "id": result_id, "status": "completed", "cost": cost, "outputs": f"reply {index}",
                 "experiment_run_id": run_id, "cohort_version_ids": [],
             }
+            self.session_nodes[result_id] = [{
+                "id": f"{result_id}-chat", "node_type": "llm_call", "requested_model": CONTROL_MODEL,
+                "inputs": {"instructions": "Answer the customer."}, "system_prompt_selector": "/instructions",
+            }]
             for spec in experiment["evaluators"]:
                 written = (results or {}).get((index, spec["evaluator"]), [not (outcome == "red" and index == 0)])
                 for number, passed in enumerate(written, 1):
@@ -275,6 +280,7 @@ class FakeKitaru:
             ("GET", r"/api/v1/agents/([^/]+)/versions", self._agent_versions),
             ("GET", r"/api/v1/agent-versions/([^/]+)", lambda r, i: self._one(self.agent_versions, i)),
             ("GET", r"/api/v1/sessions", self._sessions),
+            ("GET", r"/api/v1/sessions/([^/]+)/nodes", self._session_nodes),
             ("GET", r"/api/v1/evaluators", lambda r: self._page(r, self.evaluators.values())),
             ("GET", r"/api/v1/evaluators/([^/]+)/versions/(\d+)",
              lambda r, i, v: self._one(self.evaluator_versions, (i, int(v)))),
@@ -392,6 +398,13 @@ class FakeKitaru:
         # As in Kitaru, a session list has no inputs or outputs unless include_payloads is set.
         payloads = request.url.params.get("include_payloads") == "true"
         return self._page(request, self.sessions.values(), self._session_field, ({} if payloads else {"inputs", "outputs"}))
+
+    def _session_nodes(self, request: httpx.Request, session_id: str) -> httpx.Response:
+        if session_id not in self.sessions:
+            return httpx.Response(404, json={"detail": "Session not found."})
+        payloads = request.url.params.get("include_payloads") == "true"
+        return self._page(request, self.session_nodes.get(session_id, []),
+                          leave_out=set() if payloads else {"inputs", "outputs"})
 
     def _page(self, request: httpx.Request, items, field=None, leave_out=frozenset()) -> httpx.Response:
         field = field or (lambda item, name: item.get(name))

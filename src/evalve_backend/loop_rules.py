@@ -223,6 +223,14 @@ def accounted_spend(state: dict) -> tuple[Decimal, Decimal]:
     return recorded, charged
 
 
+def candidate_overrides(state: dict, change: dict) -> dict:
+    """Fill the unchanged field from the recorded baseline for a candidate."""
+    # Older Experiments used sparse overrides. Keep their Kitaru specs stable on retries.
+    if not change or not state["preflight"].get("control_baseline_resolved"):
+        return change
+    return {"system_prompt": state["control_prompt"], "model": state["control_model"]} | change
+
+
 def estimate_run(state: dict, override: dict) -> Decimal | None:
     # A different model needs its own estimate. The control model's historical costs
     # can also inform prompt candidates, with the largest observed run as a floor.
@@ -261,6 +269,9 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     def decision(action: str, **details):
         return {**summary, "action": action, **details}
 
+    # The final Control Run is stored while settlement applies the terminal error.
+    if reason := state.get("preflight", {}).get("control_baseline_error"):
+        return decision("collect", experiment=0, reason=reason)
     if runs and runs[-1]["result"] is None:
         run_id = runs[-1]["run_id"]
         return decision("collect" if run_id else "resume_start", experiment=experiment["number"], run_id=run_id)
@@ -319,7 +330,7 @@ def validate_candidate(cfg: dict, state: dict, override: dict, change: str, cont
         if "system_prompt" not in cfg["allowed_changes"]:
             raise CandidateError("The form must enable system prompt changes.")
         prompt = override["system_prompt"]
-        if not isinstance(prompt, str) or not prompt.strip() or prompt == state["control_prompt"]:
+        if not isinstance(prompt, str) or not prompt.strip() or prompt.strip() == (state["control_prompt"] or "").strip():
             raise CandidateError("Provide a nonempty system prompt that changes the control prompt.")
     if any(experiment["override"] == override for experiment in state["experiments"]):
         raise CandidateError("This override has already been tried. Choose a change based on the failed cases.")
@@ -551,7 +562,7 @@ def result_metadata(cfg: dict, state: dict, now: datetime | None = None, waiting
     return {
         "schema_version": 1, "loop_id": state["loop_id"], "status": status,
         "winner_lap": step.get("experiment") if status == "stop_success" else None,
-        "baseline_model": state["control_model"],
+        "baseline_model": state["control_model"], "baseline_prompt": state.get("control_prompt"),
         "attempts": step["runs"], "recorded_cost_usd": step["recorded_cost_usd"],
         "accounted_cost_usd": step["accounted_cost_usd"], "reason": step.get("reason"), "laps": experiment_summaries(state),
     }

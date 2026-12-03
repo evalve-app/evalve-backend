@@ -193,13 +193,16 @@ class MemoryStore(Store):
         saved["run_id"] = kitaru_id
         return True
 
-    def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change, removed_evaluators=()):
+    def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change,
+                    removed_evaluators=(), control_resolution=None):
         loop = self._running_loop(owner, loop_id)
         saved = self._find_run(self._find_experiment(loop, experiment), run)
         if saved is None or saved["run_id"] is None or saved["run_id"] != result["run_id"] or saved["collected_at"] is not None:
             return False
         summary = json.loads(dump_store_json(result))
         evidence = summary.pop("rows")
+        if control_resolution:
+            loop["preflight"].update(control_resolution)
         saved.update(result=summary, evidence=evidence, collected_at=collected_at)
         for worker in self._workers.get((loop_id, experiment, run), []):
             worker["worker_token"] = None

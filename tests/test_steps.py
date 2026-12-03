@@ -11,6 +11,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -116,6 +117,87 @@ class DriveAndRefreshTest(StepsTest):
 
     def kitaru_calls_since(self, mark: int) -> set[str]:
         return {request.url.path for request in self.kitaru.requests[mark:]}
+
+    def test_control_baseline_comes_from_the_recorded_chat_call(self):
+        body = {key: value for key, value in START.items() if key not in {"control_prompt", "control_model"}}
+        reply = self.api.post(LOOPS, headers=OWNER | {"Idempotency-Key": "start"}, json=body)
+        self.assertEqual(reply.status_code, 201, reply.text)
+        loop_id = reply.json()["loop_id"]
+        self.finish("red")
+
+        for replay in self.kitaru.replays.values():
+            session_id = replay["result_session_id"]
+            self.kitaru.session_nodes[session_id] = [
+                {"id": f"{session_id}-embedding", "node_type": "llm_call",
+                 "requested_model": "text-embedding-3-small", "inputs": {"text": "Refund question"}},
+                {"id": f"{session_id}-chat", "node_type": "llm_call", "requested_model": "gpt-4o-mini",
+                 "inputs": {"instructions": "  Answer using the refund policy.  "},
+                 "system_prompt_selector": "/instructions"},
+            ]
+
+        detail = self.status(loop_id, SESSION)
+        self.assertEqual(detail["next"]["action"], "needs_change")
+        self.assertEqual(
+            (detail["setup"]["control_prompt"], detail["setup"]["control_model"]),
+            ("Answer using the refund policy.", "gpt-4o-mini"),
+        )
+
+    def test_concurrent_status_waits_for_control_baseline_to_be_saved(self):
+        loop_id = self.started(control_prompt=None)
+        self.finish("red")
+        reading_nodes, release_nodes = Event(), Event()
+
+        def block_node_read():
+            reading_nodes.set()
+            self.assertTrue(release_nodes.wait(5))
+
+        self.kitaru.observe("GET", r"/api/v1/sessions/[^/]+/nodes", block_node_read)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            settling = pool.submit(self.status, loop_id, SESSION)
+            try:
+                self.assertTrue(reading_nodes.wait(5))
+                with client(self.kitaru, store=self.store) as reader:
+                    response = reader.get(f"{LOOPS}/{loop_id}", headers=OWNER)
+                self.assertEqual(response.status_code, 200, response.text)
+                concurrent = response.json()
+                self.assertEqual(concurrent["next"]["action"], "collect")
+                self.assertIsNone(concurrent["setup"]["control_prompt"])
+            finally:
+                release_nodes.set()
+            settled = settling.result(timeout=5)
+        self.assertEqual(settled["next"]["action"], "needs_change")
+        self.assertEqual(self.status(loop_id)["setup"], settled["setup"])
+
+    def test_control_baseline_uses_replays_from_earlier_control_runs(self):
+        loop_id = self.started(control_prompt=None)
+        self.finish("green")
+        first_sessions = list(self.kitaru.session_nodes)
+        self.assertEqual(self.status(loop_id)["next"]["action"], "collect")
+        self.finish("red")
+        for session_id, nodes in self.kitaru.session_nodes.items():
+            if session_id not in first_sessions:
+                nodes.clear()
+        detail = self.status(loop_id)
+        self.assertEqual(detail["next"]["action"], "needs_change")
+        self.assertEqual(detail["setup"]["control_prompt"], "Answer the customer.")
+
+    def test_control_baseline_error_keeps_the_collected_run(self):
+        loop_id = self.started()
+        self.finish("red")
+        self.kitaru.session_nodes.clear()
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"], detail["next"]), ("failed", "error", None))
+        self.assertIn("No Control Replay recorded a nonblank system prompt", detail["reason"])
+        self.assertEqual(self.outcomes(loop_id), [["red"]])
+
+    def test_transient_control_node_failure_retries_collection(self):
+        loop_id = self.started()
+        self.finish("red")
+        self.kitaru.fail("GET", r"/api/v1/sessions/[^/]+/nodes", 503)
+        response = self.api.get(f"{LOOPS}/{loop_id}", headers=OWNER)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.outcomes(loop_id), [[None]])
+        self.assertEqual(self.status(loop_id)["next"]["action"], "needs_change")
 
     def test_the_kitaru_executor_returns_no_loop_task_status(self):
         reply = self.start()
@@ -245,12 +327,14 @@ class PassingTest(StepsTest):
     def test_a_change_starts_experiment_1_and_a_green_experiment_1_passes(self):
         loop_id = self.started()
         self.finish("red")
-        self.status(loop_id)
+        baseline_model = self.status(loop_id)["setup"]["control_model"]
         reply = self.propose(loop_id)
         self.assertEqual(reply.status_code, 201, reply.text)
         experiment = self.kitaru.experiments[reply.json()["experiment_id"]]
         self.assertEqual(experiment["name"], f"evalve-{loop_id}-exp-1")
         self.assertEqual(experiment["override"]["system_prompt"], CHANGE["system_prompt"])
+        self.assertEqual(experiment["override"]["model"], baseline_model)
+        self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {"system_prompt": CHANGE["system_prompt"]})
         self.assertIsNone(self.stored(loop_id)["waiting_since"])
         self.finish("green")
         self.status(loop_id)
@@ -259,6 +343,28 @@ class PassingTest(StepsTest):
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
         self.assertEqual(detail["winner"]["experiment"], 1)
         self.assertEqual(self.outcomes(loop_id), [["red"], ["green", "green"]])
+        published = self.published(loop_id)
+        self.assertEqual((published["baseline_prompt"], published["baseline_model"]), (START["control_prompt"], baseline_model))
+
+    def test_model_candidate_uses_the_recorded_prompt_and_requires_an_estimate_for_the_new_model(self):
+        loop_id = self.started(control_prompt=None)
+        self.finish("red")
+        for nodes in self.kitaru.session_nodes.values():
+            nodes[0]["inputs"]["instructions"] = "Recorded prompt."
+        self.status(loop_id)
+
+        same_prompt = self.propose(loop_id, CHANGE | {"system_prompt": "  Recorded prompt.  "})
+        self.assertEqual(same_prompt.status_code, 422, same_prompt.text)
+        model_change = {"experiment": 1, "change": "Try a larger model", "model": "gpt-large"}
+        missing_estimate = self.propose(loop_id, model_change)
+        self.assertEqual(missing_estimate.status_code, 422, missing_estimate.text)
+        self.assertIn("Provide an estimate", missing_estimate.json()["detail"])
+        reply = self.propose(loop_id, model_change | {"estimate_usd": "0.20"})
+        self.assertEqual(reply.status_code, 201, reply.text)
+        experiment = self.kitaru.experiments[reply.json()["experiment_id"]]
+        self.assertEqual(experiment["override"]["system_prompt"], "Recorded prompt.")
+        self.assertEqual(experiment["override"]["model"], "gpt-large")
+        self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {"model": "gpt-large"})
 
     def test_green_incomplete_green_passes_with_a_streak_of_2(self):
         loop_id = self.started()

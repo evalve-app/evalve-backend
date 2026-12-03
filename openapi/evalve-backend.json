@@ -432,7 +432,8 @@
             "$ref": "#/components/schemas/RunCount"
           },
           "setup": {
-            "$ref": "#/components/schemas/StartLoop-Output"
+            "$ref": "#/components/schemas/StartLoop-Output",
+            "description": "Loop settings. Once resolved, the control fields report the recorded baseline."
           },
           "slug": {
             "title": "Slug",
@@ -939,7 +940,8 @@
             "$ref": "#/components/schemas/RunCount"
           },
           "setup": {
-            "$ref": "#/components/schemas/StartLoop-Output"
+            "$ref": "#/components/schemas/StartLoop-Output",
+            "description": "Loop settings. Once resolved, the control fields report the recorded baseline."
           },
           "slug": {
             "title": "Slug",
@@ -1667,6 +1669,7 @@
                 "type": "null"
               }
             ],
+            "description": "Optional requested-model selector. Verified against recorded Control Replay calls.",
             "title": "Control Model"
           },
           "control_prompt": {
@@ -1678,6 +1681,7 @@
                 "type": "null"
               }
             ],
+            "description": "Optional system prompt selector. Verified against recorded Control Replay calls.",
             "title": "Control Prompt"
           },
           "evaluators": {
@@ -1832,6 +1836,7 @@
                 "type": "null"
               }
             ],
+            "description": "Optional requested-model selector. Verified against recorded Control Replay calls.",
             "title": "Control Model"
           },
           "control_prompt": {
@@ -1843,6 +1848,7 @@
                 "type": "null"
               }
             ],
+            "description": "Optional system prompt selector. Verified against recorded Control Replay calls.",
             "title": "Control Prompt"
           },
           "evaluators": {

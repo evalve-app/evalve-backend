@@ -12,7 +12,7 @@ from evalve_backend.kitaru_api import KitaruApi, KitaruTransient
 from evalve_backend.loop_steps import PreflightRejected
 from evalve_backend.preflight import preflight, run_spec_hash
 from fake_kitaru import (
-    AGENT_ID, AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, EVALUATOR_ID, EVALUATOR_VERSION_ID, FakeKitaru,
+    AGENT_ID, AGENT_VERSION_ID, COHORT_VERSION_ID, EVALUATOR_ID, EVALUATOR_VERSION_ID, FakeKitaru,
 )
 from helpers import KITARU_URL, TOKEN
 
@@ -55,7 +55,8 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
             "evaluator": "policy", "version": 1, "version_id": EVALUATOR_VERSION_ID,
             "params": {"strict": True}, "connection_id": None,
         }])
-        self.assertEqual((checked["control_model"], checked["control_estimate_usd"]), (CONTROL_MODEL, "0.10"))
+        self.assertEqual(checked["control_estimate_usd"], "0.10")
+        self.assertNotIn("control_model", checked)
         self.assertEqual(checked["requested_by"], {"id": "account-1", "name": "jack"})
         plan = prepared.first_run
         self.assertEqual((plan.estimated_cost_usd, plan.cohort_version_id, plan.agent_version_id),
@@ -75,8 +76,10 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         await self.refused("Provide control_estimate_usd")
         self.assertEqual((await self.run_preflight(control_estimate_usd="0.25")).first_run.estimated_cost_usd, Decimal("0.25"))
 
-    async def test_the_supplied_control_model_wins(self):
-        self.assertEqual((await self.run_preflight(control_model="gpt-large")).preflight["control_model"], "gpt-large")
+    async def test_preflight_leaves_the_supplied_baseline_selectors_for_settlement(self):
+        prepared = await self.run_preflight(control_model="gpt-large", control_prompt="Answer the customer.")
+        self.assertNotIn("control_model", prepared.preflight)
+        self.assertNotIn("control_prompt", prepared.preflight)
 
     async def test_another_kitaru_server_is_refused_before_any_request(self):
         await self.refused("different Kitaru server", server_url="https://other.example.test")

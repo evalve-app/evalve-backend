@@ -243,7 +243,11 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
     removed = loop["preflight"].get("removed_evaluators", [])
     experiments = [experiment | {"removed_evaluators": removed} if experiment["number"] == 0 else experiment
                    for experiment in loop["experiments"]]
-    return {**loop, **_totals(loop), "experiments": experiments, "setup": loop["config"], "next": decision,
+    setup = loop["config"]
+    checked = loop["preflight"]
+    if checked.get("control_prompt") and checked.get("control_model"):
+        setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
+    return {**loop, **_totals(loop), "experiments": experiments, "setup": setup, "next": decision,
             "needs": needs, "loop_task": summary}
 
 
@@ -413,7 +417,7 @@ def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: d
         candidate = loop_rules.validate_candidate(config, state, override, body.change, body.control_model)
     except loop_rules.CandidateError as error:
         raise HTTPException(422, str(error)) from None
-    estimate = loop_rules.estimate_run(state, override)
+    estimate = loop_rules.estimate_run(state, loop_rules.candidate_overrides(state, override))
     if estimate is None and body.estimate_usd is None:
         raise HTTPException(422, "Provide an estimate for this proposed Experiment.")
     estimate = max(value for value in (estimate, body.estimate_usd) if value is not None)

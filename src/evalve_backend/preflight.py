@@ -184,8 +184,6 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
         "members": {m["id"]: m.get("name") or m["id"] for m in members},
         "evaluators": [f"{e['evaluator']}@{e['version']}" for e in evaluators], "evaluator_specs": evaluators,
         "control_estimate_usd": str(estimate),
-        "control_model": cfg.get("control_model") or (spec.get("env") or {}).get("OPENAI_MODEL"),
-        "control_prompt": cfg.get("control_prompt"),
         "requested_by": {"id": account.id, "name": account.name},
     }
     plan = RunPlan(estimate, cfg["cohort_version_id"], version["id"], datetime.now(timezone.utc))
