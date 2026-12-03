@@ -302,12 +302,13 @@ class DriveAndRefreshTest(StepsTest):
     def test_a_refresh_ends_a_loop_whose_last_result_makes_it_pass(self):
         loop_id = self.waiting_for_a_change()
         self.assertEqual(self.propose(loop_id).status_code, 201)
-        self.finish("pass")
-        self.status(loop_id)
+        for _ in range(3):
+            self.finish("pass")
+            self.status(loop_id)
         self.finish("pass")
         detail = self.status(loop_id, SESSION)
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
-        self.assertEqual(self.outcomes(loop_id), [["complete", "complete"], ["complete", "complete"]])
+        self.assertEqual(self.outcomes(loop_id), [["complete", "complete"], ["complete"] * 4])
         self.assertEqual(self.published(loop_id)["status"], "stop_success")
 
     def test_a_refresh_does_not_send_a_start_that_never_reached_kitaru(self):
@@ -394,15 +395,49 @@ class PassingTest(StepsTest):
         self.assertEqual(experiment["override"]["model"], baseline_model)
         self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {"system_prompt": CHANGE["system_prompt"]})
         self.assertIsNone(self.stored(loop_id)["waiting_since"])
-        self.finish("pass")
-        self.status(loop_id)
+        for _ in range(3):
+            self.finish("pass")
+            self.status(loop_id)
         self.finish("pass")
         detail = self.status(loop_id)
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
         self.assertEqual(detail["winner"]["experiment"], 1)
-        self.assertEqual(self.outcomes(loop_id), [["complete", "complete"], ["complete", "complete"]])
+        self.assertEqual(self.outcomes(loop_id), [["complete", "complete"], ["complete"] * 4])
         published = self.published(loop_id)
         self.assertEqual((published["baseline_prompt"], published["baseline_model"]), (START["control_prompt"], baseline_model))
+
+    def test_an_experiment_at_the_target_runs_its_confirmation_runs_and_the_winner_has_two_means(self):
+        loop_id = self.waiting_for_a_change()
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        for _ in range(2):
+            self.finish("pass")
+            self.status(loop_id)
+        detail = self.status(loop_id)
+        experiment = detail["experiments"][1]
+        self.assertEqual((detail["status"], experiment["state"]), ("running", "confirming"))
+        self.assertEqual((experiment["mean"], experiment["confirmation_mean"]), ("1.0000", None))
+        self.assertEqual(len(self.kitaru.runs), 5)
+        for _ in range(2):
+            self.finish("pass")
+            self.status(loop_id)
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
+        self.assertEqual((detail["experiments"][1]["state"], detail["experiments"][1]["confirmation_mean"]),
+                         ("passed", "1.0000"))
+        report = self.api.get(f"{LOOPS}/{loop_id}/report", headers=OWNER).json()
+        self.assertEqual((report["winner"]["mean"], report["winner"]["confirmation_mean"]), ("1.0000", "1.0000"))
+
+    def test_an_experiment_that_misses_the_target_on_its_confirmation_runs_does_not_pass(self):
+        loop_id = self.waiting_for_a_change()
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        for outcome in ("pass", "pass", "pass", "fail"):
+            self.finish(outcome)
+            self.status(loop_id)
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["next"]["action"]), ("running", "needs_change"))
+        self.assertEqual((detail["experiments"][1]["state"], detail["experiments"][1]["mean"],
+                          detail["experiments"][1]["confirmation_mean"]), ("not_passed", "1.0000", "0.5000"))
+        self.assertIsNone(detail["winner"])
 
     def test_model_candidate_uses_the_recorded_prompt_and_requires_an_estimate_for_the_new_model(self):
         loop_id = self.started(control_prompt=None, n=1, k=1, target="0.9")
@@ -475,7 +510,8 @@ class WhereAnEvaluatorAppliesTest(StepsTest):
 
     def test_an_n_a_in_the_control_experiment_stops_that_result_from_counting_in_each_later_run(self):
         loop_id = self.waiting_for_experiment_1(policy_1=[False], tone_1=[None])
-        for run in (1, 2):
+        # Runs 3 and 4 are the confirmation Runs.
+        for run in (1, 2, 3, 4):
             self.finish_with(tone_1=[False])
             self.status(loop_id)
             case_1 = self.evidence(loop_id, 1, run)[0]

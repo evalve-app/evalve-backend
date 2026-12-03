@@ -251,9 +251,12 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     ADR 0010 points 4 and 7), a mean of 1.00, or a target from the start that the mean reaches, is a pass
     (`already_passing`), and a Loop with no target waits for one (`needs_target`). The wait for the target
     and the wait for the first change share one wait limit, because `waiting_since` is set once, when the
-    last Run of the Control Experiment is collected. A later Experiment passes when its mean reaches the
-    target; SC-613 adds the confirmation Runs before that pass. Below the target, the Loop asks for the
-    next change, or stops at the limit on Experiments.
+    last Run of the Control Experiment is collected. A later Experiment whose mean reaches the target is
+    not a pass yet: it gets n confirmation Runs (SC-613, ADR 0010 point 5), and it passes only when the mean
+    of those Runs alone also reaches the target. During confirmation only the budget can stop the Loop: the
+    Experiment is already counted against the limit on Experiments, and the Loop waits for no person. Below
+    the target, or after a failed confirmation, the Loop asks for the next change, or stops at the limit on
+    Experiments.
     """
     experiments = state["experiments"]
     experiment = experiments[-1] if experiments else None
@@ -277,11 +280,16 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
         # A later Run of the Control Experiment can only take more results away, so nothing can come back.
         return decision("stop_no_evaluator", reason=NO_EVALUATOR_APPLIES)
     idle = now is not None and waiting_since is not None and now - waiting_since > IDLE_LIMIT
-    if experiment and experiment_complete(cfg, state, experiment["number"]):
+    status = experiment_state(cfg, state, experiment["number"]) if experiment else None
+    if status in ("complete", "passed", "not_passed"):
         number = experiment["number"]
-        mean = experiment_scores(state, number, cfg["k"])["mean"]
         target = cfg.get("target")
-        if (number == 0 and mean == 1) or (target is not None and mean >= Fraction(target)):
+        if number == 0:
+            mean = experiment_scores(state, 0, cfg["k"])["mean"]
+            passed = mean == 1 or (target is not None and mean >= Fraction(target))
+        else:
+            passed = status == "passed"
+        if passed:
             return decision("stop_success", experiment=number)
         if state.get("budget_stop"):
             return decision("stop_budget", reason=state["budget_stop"])
@@ -364,9 +372,41 @@ def control_results(state: dict) -> list[dict]:
     return complete_results(state, 0)
 
 
-def experiment_complete(cfg: dict, state: dict, number: int) -> bool:
-    """True when the Experiment has its n complete Runs. Its mean pass^k then decides."""
-    return len(complete_results(state, number)) >= cfg["n"]
+def run_sets(cfg: dict, state: dict, number: int) -> tuple[list[dict], list[dict]]:
+    """The first n complete Runs of an Experiment, and the confirmation Runs: the n complete Runs after them.
+
+    The order of the complete Runs decides the set of a Run, so no Run stores its set. An incomplete Run is
+    in neither set, because it decides nothing.
+    """
+    results = complete_results(state, number)
+    return results[:cfg["n"]], results[cfg["n"]:2 * cfg["n"]]
+
+
+def experiment_state(cfg: dict, state: dict, number: int) -> str:
+    """Where one Experiment is (ADR 0010 point 5): `running`, `complete`, `confirming`, `passed` or `not_passed`.
+
+    `complete` is an Experiment with its first n complete Runs that does not get confirmation: the Control
+    Experiment, or a mean below the target. A later Experiment whose first mean reaches the target is
+    `confirming` until it has n confirmation Runs. Then the mean of the confirmation Runs alone decides,
+    because the first Runs chose the Experiment and must not also be the proof.
+    """
+    first, confirmation = run_sets(cfg, state, number)
+    if len(first) < cfg["n"]:
+        return "running"
+    target = cfg.get("target")
+    if number == 0 or target is None:
+        return "complete"
+    if not reaches(experiment_scores(state, number, cfg["k"], first)["mean"], target):
+        return "complete"
+    if len(confirmation) < cfg["n"]:
+        return "confirming"
+    confirmed = reaches(experiment_scores(state, number, cfg["k"], confirmation)["mean"], target)
+    return "passed" if confirmed else "not_passed"
+
+
+def reaches(mean: Fraction | None, target) -> bool:
+    """True when a mean reaches the target. A mean of None (no session counts) reaches no target."""
+    return mean is not None and mean >= Fraction(target)
 
 
 def pass_k(passes: int, runs: int, k: int) -> Fraction:
@@ -374,15 +414,18 @@ def pass_k(passes: int, runs: int, k: int) -> Fraction:
     return Fraction(comb(passes, k), comb(runs, k))
 
 
-def session_passes(state: dict, number: int) -> dict[str, int | None]:
+def session_passes(state: dict, number: int, results: list[dict] | None = None) -> dict[str, int | None]:
     """The passes of each session in the complete Runs of one Experiment, in cohort order.
+
+    `results` limits the count to one set of Runs (see `run_sets`). Without it, each complete Run counts.
 
     The Control Experiment decides where an evaluator applies, and a session passes in a Run when each
     evaluator that applies to it gives a pass. A session to which no evaluator applies gets None: it is
     neither passed nor failed. The order is the order of the cohort, which the preflight records in
     `member_order` (a Loop started before it falls back to the keys of `members`).
     """
-    results = complete_results(state, number)
+    if results is None:
+        results = complete_results(state, number)
     applies = applying_to_cohort(state, control_results(state))
     passes = {}
     for session in state["preflight"].get("member_order") or list(applies):
@@ -393,16 +436,19 @@ def session_passes(state: dict, number: int) -> dict[str, int | None]:
     return passes
 
 
-def experiment_scores(state: dict, number: int, k: int) -> dict:
+def experiment_scores(state: dict, number: int, k: int, results: list[dict] | None = None) -> dict:
     """The mean pass^k of one Experiment and the group of each session (ADR 0010 points 1 and 26).
 
     The caller gives an Experiment with at least k complete Runs, because a pass^k needs them. A session
     to which no evaluator applies is not in the mean and has no group. The mean is exact, so that a mean
     of 1.00 and a comparison with the target do not depend on rounding. It is None when no session counts.
+    `results` limits the numbers to one set of Runs (see `run_sets`). Without it, each complete Run counts.
     """
-    runs = len(complete_results(state, number))
+    if results is None:
+        results = complete_results(state, number)
+    runs = len(results)
     sessions, scores = {}, []
-    for session, passes in session_passes(state, number).items():
+    for session, passes in session_passes(state, number, results).items():
         if passes is None:
             sessions[session] = {"group": None}
             continue
@@ -413,16 +459,21 @@ def experiment_scores(state: dict, number: int, k: int) -> dict:
 
 
 def experiment_report(cfg: dict, state: dict, number: int) -> dict:
-    """The numbers of one Experiment that the API shows: its mean and each session (ADR 0010 point 26).
+    """The numbers of one Experiment that the API shows: its means and each session (ADR 0010 points 26, 28).
 
     The passes of a session show while the Experiment runs. Its pass^k, its group and the mean of the
     Experiment wait for the n complete Runs, because only those decide, and they are None before. A
-    session to which no evaluator applies has `counts` false and no passes.
+    session to which no evaluator applies has `counts` false and no passes. The sessions and `mean` come
+    from the first n complete Runs only. `confirmation_mean` is the mean of the n confirmation Runs alone,
+    and it is None until they are all complete, so the two numbers stay apart.
     """
-    runs = len(complete_results(state, number))
-    scores = experiment_scores(state, number, cfg["k"]) if runs >= cfg["n"] else None
+    first, confirmation = run_sets(cfg, state, number)
+    runs = len(first)
+    scores = experiment_scores(state, number, cfg["k"], first) if runs >= cfg["n"] else None
+    confirmed = (experiment_scores(state, number, cfg["k"], confirmation)["mean"]
+                 if len(confirmation) >= cfg["n"] else None)
     sessions = []
-    for session, passes in session_passes(state, number).items():
+    for session, passes in session_passes(state, number, first).items():
         counted = passes is not None
         score = pass_k(passes, runs, cfg["k"]) if scores and counted else None
         sessions.append({
@@ -431,7 +482,8 @@ def experiment_report(cfg: dict, state: dict, number: int) -> dict:
             "group": scores["sessions"][session]["group"] if scores else None,
         })
     mean = scores["mean"] if scores else None
-    return {"mean": mean_text(mean) if mean is not None else None, "sessions": sessions}
+    return {"mean": mean_text(mean) if mean is not None else None,
+            "confirmation_mean": mean_text(confirmed) if confirmed is not None else None, "sessions": sessions}
 
 
 def mean_text(mean: Fraction) -> str:

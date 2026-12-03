@@ -202,7 +202,7 @@ class MemoryStore(Store):
         return True
 
     def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change, removed_evaluators=(),
-                    experiment_complete=False, control_resolution=None):
+                    experiment_state=None, control_resolution=None):
         loop = self._running_loop(owner, loop_id)
         found = self._find_experiment(loop, experiment)
         saved = self._find_run(found, run)
@@ -216,8 +216,8 @@ class MemoryStore(Store):
         for worker in self._workers.get((loop_id, experiment, run), []):
             worker["worker_token"] = None
         loop.update(waiting_since=collected_at if needs_change else None, updated_at=datetime.now(timezone.utc))
-        if experiment_complete:
-            found["state"] = "complete"
+        if experiment_state is not None:
+            found["state"] = experiment_state
         if refs := {item["evaluator"] for item in removed_evaluators}:
             config, checked = loop["config"], loop["preflight"]
             config["evaluators"] = [item for item in config.get("evaluators", []) if item["ref"] not in refs]

@@ -159,7 +159,7 @@ MIGRATIONS = (
         );
         -- The mean of an Experiment comes from the verdicts of its Runs, so only the state is stored.
         ALTER TABLE experiments ADD COLUMN state text NOT NULL DEFAULT 'running'
-            CHECK (state IN ('running', 'complete'));
+            CHECK (state IN ('running', 'complete', 'confirming', 'passed', 'not_passed'));
     """),
 )
 
