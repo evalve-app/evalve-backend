@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, Strict
 
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
 LoopOutcome = Literal["passed", "already_passing", "max_experiments", "budget_reached", "stopped_idle", "stopped_by_user", "error"]
-NextAction = Literal["start_control", "resume_start", "collect", "replay", "retry", "needs_target", "needs_change",
+NextAction = Literal["start_control", "resume_start", "collect", "replay", "retry", "needs_change",
                      "stop_success", "stop_attempt_cap", "stop_budget", "stop_idle", "stop_incomplete",
                      "stop_no_evaluator"]
 ChangeType = Literal["system_prompt", "model"]
@@ -60,7 +60,12 @@ class StartLoop(Input):
         "10 cohort sessions, 5 for 10 to 50, and 3 for more than 50. Confirmation is a second set of n Runs.",
     )
     k: PositiveCount = Field(default=3, description="The k of mean pass^k, fixed after start. Must not exceed n.")
-    target: Target | None = Field(default=None, description="The optional Target for mean pass^k.")
+    target: Target | None = Field(default=Decimal("1.0"), description=(
+        "Fixed mean pass^k target. Omitted or null uses 1.0; zero is valid. For target comparisons only, "
+        "round both score and target to two decimals on the 0–1 scale, with halfway values rounded up. "
+        "This applies to Control, candidate qualification and fresh confirmation, including the default "
+        "target. Responses preserve the original target and scores."
+    ))
     agent_version: Nonempty | None = None
     control_model: Nonempty | None = Field(
         default=None, description="Optional requested-model selector. Verified against recorded Control Replay calls.",
@@ -99,11 +104,6 @@ class BaselineInspection(BaseModel):
     cohort_size: int
     sessions_with_pairs: int
     candidates: list[BaselineCandidate]
-
-
-class SetTarget(Input):
-    target: Target = Field(description="The target for mean pass^k. It must be higher than the mean of the Control "
-                                       "Experiment, and it is fixed when it is set.")
 
 
 class ApiError(BaseModel):
@@ -272,11 +272,11 @@ class ExperimentSummary(BaseModel):
         "for the limit on Experiments, and its change cannot be tried again."
     ))
     mean: Decimal | None = Field(description=(
-        "The mean pass^k of the first n complete Runs over the sessions that count, to four decimal places. Null "
+        "The mean pass^k of the first n complete Runs over the sessions that count, before target-comparison rounding. Null "
         "until the Experiment has its first n complete Runs."
     ))
     confirmation_mean: Decimal | None = Field(description=(
-        "The mean pass^k of the n confirmation Runs alone, to four decimal places. Null until the Experiment has "
+        "The mean pass^k of the n confirmation Runs alone, before target-comparison rounding. Null until the Experiment has "
         "its n confirmation Runs, and for an Experiment that gets no confirmation."
     ))
     sessions: list[ExperimentSession] = Field(description=(
@@ -315,10 +315,10 @@ class WinningChange(BaseModel):
     override: dict[ChangeType, str]
     change: str
     mean: Decimal | None = Field(description=(
-        "The mean pass^k of the first n complete Runs, to four decimal places. It reached the target."
+        "The mean pass^k of the first n complete Runs, before target-comparison rounding. It reached the target."
     ))
     confirmation_mean: Decimal | None = Field(description=(
-        "The mean pass^k of the n confirmation Runs alone, to four decimal places. It also reached the target. "
+        "The mean pass^k of the n confirmation Runs alone, before target-comparison rounding. It also reached the target. "
         "Each mean is null only when the Experiment does not have those Runs."
     ))
 
@@ -329,10 +329,10 @@ class BestExperiment(BaseModel):
     override: dict[ChangeType, str]
     change: str
     mean: Decimal = Field(description=(
-        "The mean pass^k over each complete Run of the Experiment, its confirmation Runs too, to four decimal places."
+        "The mean pass^k over each complete Run of the Experiment, its confirmation Runs too, before target-comparison rounding."
     ))
     runs: int = Field(description="The complete Runs behind `mean`.")
-    control_mean: Decimal = Field(description="The mean pass^k of the Control Experiment, to four decimal places.")
+    control_mean: Decimal = Field(description="The mean pass^k of the Control Experiment, before target-comparison rounding.")
     control_runs: int = Field(description="The complete Runs behind `control_mean`.")
 
 
@@ -404,7 +404,7 @@ class NeedsChange(BaseModel):
     base_experiment: int
     system_prompt: str | None = Field(description="The exact system prompt of the base Experiment, without a preview limit.")
     model: str | None
-    mean: Decimal | None = Field(description="Mean pass^k over the base Experiment's first n complete Runs.")
+    mean: Decimal | None = Field(description="Mean pass^k over the base Experiment's first n complete Runs, before target-comparison rounding.")
     sessions: list[SessionScore]
     allowed_changes: list[ChangeType]
     allowed_models: list[str]
@@ -413,18 +413,6 @@ class NeedsChange(BaseModel):
     passing_cases: list[ChangeSample]
     idle_deadline: datetime | None
 
-
-class NeedsTarget(BaseModel):
-    """What a Loop with no target shows while it waits for one after the Control Experiment."""
-
-    control_mean: Decimal = Field(description="The mean pass^k of the Control Experiment, to four decimal places. "
-                                              "A target must be higher.")
-    sessions: list[SessionScore] = Field(description="Each session of the cohort, in cohort order, with its group in "
-                                                     "the Control Experiment.")
-    idle_deadline: datetime | None = Field(description=(
-        "When the Loop ends as `stopped_idle`. The wait for the target and the wait for the first change share "
-        "this one deadline: setting the target does not move it."
-    ))
 
 
 class LoopListItem(LoopSummary):
@@ -450,12 +438,18 @@ class LoopTaskStatus(BaseModel):
     message: str | None
 
 
+class LoopSetup(StartLoop):
+    target: Target = Field(description=(
+        "The original fixed target before comparison rounding. Always resolved before Control starts; "
+        "an omitted or null start target becomes 1.0."
+    ))
+
+
 class LoopDetail(LoopSummary):
     loop_task: LoopTaskStatus | None = None
-    setup: StartLoop = Field(description="Loop settings. Once resolved, the control fields report the recorded baseline.")
+    setup: LoopSetup = Field(description="Loop settings. Once resolved, the control fields report the recorded baseline.")
     next: LoopNext | None
     needs: NeedsChange | None
-    needs_target: NeedsTarget | None = None
     spend: Spend
     runs: RunCount
     experiments: list[ExperimentSummary]

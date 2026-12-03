@@ -191,7 +191,7 @@ class LoopTaskPollTest(unittest.TestCase):
             ("GET", "/evalve/v1/me", {}), ("GET", LOOPS, {}), ("GET", detail, {}), ("GET", f"{detail}/report", {}),
             ("GET", f"{LOOPS}/baseline-preview", {}),
             ("GET", f"{detail}/experiments/0/runs/1", {}), ("POST", LOOPS, {"json": {}}),
-            ("POST", f"{detail}/experiments", {"json": {}}), ("POST", f"{detail}/target", {"json": {}}),
+            ("POST", f"{detail}/experiments", {"json": {}}),
             ("POST", f"{detail}/cancel", {}),
             ("POST", "/evalve/v1/agent-images/push-credential", {}),
         ]

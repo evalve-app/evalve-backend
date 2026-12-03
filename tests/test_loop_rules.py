@@ -19,7 +19,7 @@ CONTROL_MODEL = "control-model"
 
 
 def config(**limits) -> dict:
-    return {"n": 2, "k": 2, "max_experiments": 10, "budget_usd": "1.00"} | limits
+    return {"n": 2, "k": 2, "max_experiments": 10, "budget_usd": "1.00", "target": "1.0"} | limits
 
 
 MEMBERS = {"recorded-1": "Case 1", "recorded-2": "Case 2"}
@@ -977,11 +977,11 @@ class ControlMeanTest(unittest.TestCase):
         both, failed = {"policy@1": True, "tone@1": True}, {"policy@1": False, "tone@1": True}
         return self.control({"recorded-1": both, "recorded-2": failed}, {"recorded-1": both, "recorded-2": both})
 
-    def test_a_loop_with_no_target_waits_for_one_until_the_wait_limit(self):
+    def test_a_loop_below_the_default_target_waits_for_a_change_until_the_wait_limit(self):
         state = self.mixed()
-        self.assertEqual(loop_rules.decide(config(), state)["action"], "needs_target")
+        self.assertEqual(loop_rules.decide(config(), state)["action"], "needs_change")
         late = loop_rules.decide(config(), state, self.WAITING_SINCE + timedelta(hours=24.5), self.WAITING_SINCE)
-        self.assertEqual((late["action"], late["reason"]), ("stop_idle", "The Loop waited more than 24 hours for a target."))
+        self.assertEqual((late["action"], late["reason"]), ("stop_idle", "The Loop waited more than 24 hours for a change."))
         self.assertEqual(loop_rules.end_state(late["action"]), {"status": "cancelled", "outcome": "stopped_idle"})
 
     def test_a_target_ends_the_wait_and_the_loop_asks_for_the_first_change(self):
@@ -1005,17 +1005,11 @@ class ControlMeanTest(unittest.TestCase):
         self.assertEqual(loop_rules.experiment_state(config(), state, 0), "running")
         self.assertEqual(loop_rules.decide(config(), state)["action"], "replay")
 
-    def test_a_target_must_be_higher_than_the_mean_of_the_control_experiment(self):
-        loop_rules.check_target(config(), self.mixed(), Decimal("0.51"))
-        with self.assertRaises(loop_rules.TargetError) as refused:
-            loop_rules.check_target(config(), self.mixed(), Decimal("0.5"))
-        self.assertEqual(str(refused.exception), "The target must be higher than the mean of the Control Experiment, 0.5000.")
-
-    def test_the_evaluators_that_apply_to_no_session_leave_when_the_loop_waits_for_a_target(self):
+    def test_the_evaluators_that_apply_to_no_session_leave_when_the_loop_waits_for_a_change(self):
         state = self.mixed()
         for run in state["experiments"][0]["runs"]:
             run["result"]["n_a"] = {"recorded-1": ["tone@1"], "recorded-2": ["tone@1"]}
-        self.assertTrue(loop_rules.leaves_settings("needs_target"))
+        self.assertTrue(loop_rules.leaves_settings("needs_change"))
         self.assertEqual(loop_rules.unused_evaluators(state), [{
             "evaluator": "tone@1",
             "reason": "It applies to no session of the cohort. In the Runs of the Control Experiment, it gave an N/A for each session.",
@@ -1053,7 +1047,7 @@ class ExperimentReportTest(unittest.TestCase):
     def test_each_session_that_counts_has_one_of_the_three_groups_and_the_mean_leaves_out_the_others(self):
         state = self.state(*[self.verdicts(True, n != 2, False) for n in range(1, 6)])
         report = loop_rules.experiment_report(config(n=5, k=3), state, 0)
-        self.assertEqual(report["mean"], "0.4667")
+        self.assertEqual(report["mean"], "0.4666666666666666666666666667")
         self.assertEqual(self.scores(report), [
             {"session_id": "recorded-1", "counts": True, "passes": 5, "runs": 5, "pass_k": "1.0000", "group": "consistent_pass"},
             {"session_id": "recorded-2", "counts": True, "passes": 4, "runs": 5, "pass_k": "0.4000", "group": "inconsistent"},
@@ -1353,3 +1347,35 @@ class PureModuleTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TargetComparisonTest(unittest.TestCase):
+    def test_comparison_rounding_keeps_exact_halfway_values_and_both_sides_of_the_boundary(self):
+        for mean, target, expected in (
+            ("0.79996", "0.80", True),
+            ("0.796", "0.804", True),
+            ("0.794", "0.804", False),
+            ("0.805", "0.81", True),
+            ("0.80499999999999999999999999999", "0.81", False),
+            ("0.80", "0.805", False),
+            ("0.80", "0.80499999999999999999999999999", True),
+            ("0.995", "1.0", True),
+            ("0.99499999999999999999999999999", "1.0", False),
+            ("0", "0", True),
+        ):
+            with self.subTest(mean=mean, target=target):
+                self.assertEqual(loop_rules.reaches(Fraction(mean), target), expected)
+        self.assertFalse(loop_rules.reaches(None, "0"))
+
+    def test_actual_score_reporting_does_not_replace_the_score_with_a_comparison_value(self):
+        self.assertEqual(loop_rules.actual_mean_text(Fraction("0.79996")), "0.79996")
+        self.assertEqual(loop_rules.actual_mean_text(Fraction("0.99996")), "0.99996")
+        self.assertEqual(loop_rules.actual_mean_text(Fraction("0.996")), "0.9960")
+        self.assertEqual(loop_rules.actual_mean_text(Fraction(2, 3)), "0.6666666666666666666666666667")
+
+    def test_config_defaults_a_missing_or_null_target_and_preserves_an_explicit_zero(self):
+        for settings in ({}, {"target": None}, {"target": "0"}, {"target": "0.804000000000000001"}):
+            with self.subTest(settings=settings):
+                cfg = loop_rules.validate_config(form(**settings))
+                expected = "1.0" if settings.get("target") is None else settings["target"]
+                self.assertEqual(cfg["target"], expected)

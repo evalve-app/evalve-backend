@@ -74,10 +74,11 @@ class LoopSettingsTest(unittest.TestCase):
         self.assertEqual(len(self.kitaru.requests), 1)
         self.assertEqual(self.store.list_loops(None), [])
 
-    def test_a_start_with_no_target_is_accepted(self):
+    def test_a_start_with_no_target_persists_and_returns_the_default(self):
         reply = self.start()
         self.assertEqual(reply.status_code, 201, reply.text)
-        self.assertIsNone(reply.json()["setup"]["target"])
+        self.assertEqual(Decimal(reply.json()["setup"]["target"]), Decimal("1.0"))
+        self.assertEqual(Decimal(self.store.get_loop(None, reply.json()["loop_id"])["config"]["target"]), Decimal("1.0"))
         self.assertEqual(len(self.kitaru.requests_to("POST", r"/api/v1/experiments/[^/]+/runs")), 1)
 
     def test_target_accepts_both_boundaries_and_exact_decimal_strings(self):

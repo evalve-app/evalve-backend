@@ -13,7 +13,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timedelta
-from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from math import comb
 from urllib.parse import urlsplit
@@ -65,10 +65,6 @@ def dollars(value) -> Decimal:
 
 class CandidateError(ValueError):
     """The proposed change cannot be tried. The message says why."""
-
-
-class TargetError(ValueError):
-    """The target cannot be set. The message says why."""
 
 
 def config_dollars(cfg: dict, key: str) -> Decimal:
@@ -123,11 +119,12 @@ def validate_config(form: dict) -> dict:
             raise ConfigError(f"{key} must be a positive integer.")
     if cfg.get("n") is not None:
         validate_run_counts(cfg["n"], cfg["k"])
-    if cfg.get("target") is not None:
-        target = config_dollars(cfg, "target")
-        if target > 1:
-            raise ConfigError("target must be between 0 and 1 inclusive.")
-        cfg["target"] = str(target)
+    if cfg.get("target") is None:
+        cfg["target"] = "1.0"
+    target = config_dollars(cfg, "target")
+    if target > 1:
+        raise ConfigError("target must be between 0 and 1 inclusive.")
+    cfg["target"] = str(target)
     budget = config_dollars(cfg, "budget_usd")
     if budget <= 0:
         raise ConfigError("budget_usd must be positive.")
@@ -237,7 +234,7 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     """The next action of a Loop.
 
     The module reads no clock. `now` and `waiting_since` (when the last Run of the Experiment was
-    collected) are given by the caller. A Loop that waits for a target or a change for more than
+    collected) are given by the caller. A Loop that waits for a change for more than
     IDLE_LIMIT (the wait limit) stops as `stop_idle`. Without both times, the wait limit is not checked. A Loop in which no
     evaluator applies to any session stops as `stop_no_evaluator` before it can pass, because a Run in
     which nothing counts has no failed session.
@@ -249,11 +246,11 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     `stop_incomplete`. A failed start of a Loop task is not a Run, so this module does not see it.
 
     Each Experiment gets its n complete Runs (SC-611, ADR 0010 point 3): a failed session does not end it,
-    and an incomplete Run gets a retry. Then its mean pass^k decides. For the Control Experiment (SC-612,
-    ADR 0010 points 4 and 7), a mean of 1.00, or a target from the start that the mean reaches, is a pass
-    (`already_passing`), and a Loop with no target waits for one (`needs_target`). The wait for the target
-    and the wait for the first change share one wait limit, because `waiting_since` is set once, when the
-    last Run of the Control Experiment is collected. A later Experiment whose mean reaches the target is
+    and an incomplete Run gets a retry. Then its mean pass^k decides. The target is fixed at start and
+    defaults to 1.0 (SC-646). Both the score and target round to two decimals, with halfway values rounded
+    up, for target comparisons only. Control meeting the target ends as `already_passing` without
+    confirmation. Otherwise the first-change wait starts when the last Control Run is collected.
+    A later Experiment whose mean reaches the target is
     not a pass yet: it gets n confirmation Runs (SC-613, ADR 0010 point 5), and it passes only when the mean
     of those Runs alone also reaches the target. During confirmation only the budget can stop the Loop: the
     Experiment is already counted against the limit on Experiments, and the Loop waits for no person. Below
@@ -285,12 +282,11 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     current = experiment_state(cfg, state, experiment["number"]) if experiment else "running"
     if current not in ("running", "confirming"):
         number = experiment["number"]
-        target = cfg.get("target")
         if current == "passed":
             return decision("stop_success", experiment=number)
         if current == "complete" and number == 0:
             mean = experiment_scores(state, 0, cfg["k"])["mean"]
-            if mean == 1 or (target is not None and mean >= Fraction(target)):
+            if reaches(mean, cfg["target"]):
                 return decision("stop_success", experiment=number)
         if current == "incomplete" and experiment_state(cfg, state, number - 1) == "incomplete":
             return decision("stop_incomplete", reason=TWO_EXPERIMENTS_INCOMPLETE)
@@ -298,10 +294,6 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
             return decision("stop_budget", reason=state["budget_stop"])
         if charged >= dollars(cfg["budget_usd"]):
             return decision("stop_budget", reason="The replay budget was reached.")
-        if target is None:
-            if idle:
-                return decision("stop_idle", reason="The Loop waited more than 24 hours for a target.")
-            return decision("needs_target")
         if number >= cfg["max_experiments"]:
             return decision("stop_attempt_cap", reason="The limit on Experiments was reached.")
         if idle:
@@ -440,8 +432,8 @@ def experiment_state(cfg: dict, state: dict, number: int) -> str:
     ended = number > 0 and two_incomplete_in_a_row(state["experiments"][number]["runs"])
     if len(first) < cfg["n"]:
         return "incomplete" if ended else "running"
-    target = cfg.get("target")
-    if number == 0 or target is None:
+    target = cfg["target"]
+    if number == 0:
         return "complete"
     if not reaches(experiment_scores(state, number, cfg["k"], first)["mean"], target):
         return "complete"
@@ -452,8 +444,15 @@ def experiment_state(cfg: dict, state: dict, number: int) -> str:
 
 
 def reaches(mean: Fraction | None, target) -> bool:
-    """True when a mean reaches the target. A mean of None (no session counts) reaches no target."""
-    return mean is not None and mean >= Fraction(target)
+    """Compare score and target at two decimals, rounding halfway up without a prior decimal conversion.
+
+    Integer arithmetic keeps exact halfway values and arbitrarily precise targets independent of the
+    Decimal context. A mean of None (no session counts) reaches no target.
+    """
+    def hundredths(value: Fraction) -> int:
+        return (200 * value.numerator + value.denominator) // (2 * value.denominator)
+
+    return mean is not None and hundredths(mean) >= hundredths(Fraction(target))
 
 
 def pass_k(passes: int, runs: int, k: int) -> Fraction:
@@ -487,8 +486,8 @@ def experiment_scores(state: dict, number: int, k: int, results: list[dict] | No
     """The mean pass^k of one Experiment and the group of each session (ADR 0010 points 1 and 26).
 
     The caller gives an Experiment with at least k complete Runs, because a pass^k needs them. A session
-    to which no evaluator applies is not in the mean and has no group. The mean is exact, so that a mean
-    of 1.00 and a comparison with the target do not depend on rounding. It is None when no session counts.
+    to which no evaluator applies is not in the mean and has no group. The mean stays exact for ranking
+    and reporting; only `reaches` rounds it for target comparisons. It is None when no session counts.
     `results` limits the numbers to one set of Runs (see `run_sets`). Without it, each complete Run counts.
     """
     if results is None:
@@ -559,8 +558,8 @@ def experiment_report(cfg: dict, state: dict, number: int) -> dict:
             "control_cost_usd": str(control_costs[session][0]), "control_cost_runs": control_costs[session][1],
         })
     mean = scores["mean"] if scores else None
-    return {"mean": mean_text(mean) if mean is not None else None,
-            "confirmation_mean": mean_text(confirmed) if confirmed is not None else None, "sessions": sessions,
+    return {"mean": actual_mean_text(mean) if mean is not None else None,
+            "confirmation_mean": actual_mean_text(confirmed) if confirmed is not None else None, "sessions": sessions,
             "worse_sessions": worse if scores else None}
 
 
@@ -675,8 +674,8 @@ def best_experiment(cfg: dict, state: dict) -> dict | None:
     results = complete_results(state, number)
     control, control_runs = control_mean(cfg, state)
     return {"experiment": number, "experiment_id": best["experiment_id"], "override": best["override"],
-            "change": best["change"], "mean": mean_text(experiment_scores(state, number, cfg["k"], results)["mean"]),
-            "runs": len(results), "control_mean": mean_text(control), "control_runs": control_runs}
+            "change": best["change"], "mean": actual_mean_text(experiment_scores(state, number, cfg["k"], results)["mean"]),
+            "runs": len(results), "control_mean": actual_mean_text(control), "control_runs": control_runs}
 
 
 def named_best_experiment(cfg: dict, state: dict, outcome: str | None) -> dict:
@@ -701,15 +700,16 @@ def mean_text(mean: Fraction) -> str:
     return str((Decimal(mean.numerator) / Decimal(mean.denominator)).quantize(Decimal("0.0001"), ROUND_HALF_EVEN))
 
 
-def check_target(cfg: dict, state: dict, target: Decimal) -> None:
-    """Check a target that is set after the Control Experiment.
+def actual_mean_text(mean: Fraction) -> str:
+    """Report the calculated mean without the target comparison's rounding.
 
-    The target must be higher than the mean of the Control Experiment (ADR 0010 point 4): a target that the
-    Control Experiment already reaches gives the Loop nothing to do. Raises TargetError.
+    At least four decimal places preserve the existing representation of short values. Longer values
+    keep decimal precision, so reporting cannot turn 0.79996 into its comparison value of 0.80.
     """
-    mean = experiment_scores(state, 0, cfg["k"])["mean"]
-    if Fraction(target) <= mean:
-        raise TargetError(f"The target must be higher than the mean of the Control Experiment, {mean_text(mean)}.")
+    with localcontext() as context:
+        context.prec = max(28, len(str(mean.numerator)), len(str(mean.denominator)))
+        value = Decimal(mean.numerator) / Decimal(mean.denominator)
+        return format(value, ".4f") if value.as_tuple().exponent > -4 else str(value)
 
 
 def applying(members, refs: list[str], results: list[dict]) -> dict[str, set[str]]:
@@ -755,11 +755,11 @@ def unused_evaluators(state: dict) -> list[dict]:
 def leaves_settings(next_action: str) -> bool:
     """True when the unused evaluators leave the settings of the Loop with the Run just collected.
 
-    That is when the Loop goes on to a change, or waits for a target before one, so they do not run in
+    That is when the Loop goes on to a change, so they do not run in
     later Runs. A Loop that ends keeps its settings: no later Run comes, and an empty list of evaluators
     would not be valid settings. It still reports them (`unused_evaluators`).
     """
-    return next_action in ("needs_change", "needs_target")
+    return next_action == "needs_change"
 
 
 def evaluation(results: list[dict]) -> dict:
