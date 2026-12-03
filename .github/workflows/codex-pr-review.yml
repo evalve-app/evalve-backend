@@ -1,0 +1,27 @@
+name: Codex PR review
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+concurrency:
+  group: codex-review-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+
+jobs:
+  review:
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: evalve-app/evalve-deploy/.github/workflows/reusable-pr-review.yml@c07fe90f2868673440c246df596b982e69268abc
+    with:
+      review_ref: c07fe90f2868673440c246df596b982e69268abc
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      SHORTCUT_API_TOKEN: ${{ secrets.SHORTCUT_API_TOKEN }}
