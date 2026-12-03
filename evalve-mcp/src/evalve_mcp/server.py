@@ -22,17 +22,40 @@ POLL = (
     "No tool waits for a Loop to end. Call evalve_loop_status with the same `loop_id` about once a minute "
     "while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call "
     "with the Loop owner's Bearer credential. The dashboard can refresh the Loop. "
-    "When the next action is `needs_change`, read the failed Replays in `failed_cases` and call "
-    "evalve_loop_propose_experiment. If the Loop waits more than 24 hours for a change, it ends as "
-    "`stopped_idle`. If the outcome is `already_passing`, the agent passed without a change and "
-    "there is nothing to propose."
+    "When the next action is `needs_change`, inspect the base's `failed_cases` and `passing_cases` "
+    "and submit one change with "
+    "evalve_loop_propose_experiment before `needs.idle_deadline`. The wait limit is 24 hours; it ends "
+    "the Loop as `stopped_idle`. There is no target-setting step after Control. If the outcome is "
+    "`already_passing`, the Control Experiment reached the fixed target, without a change or confirmation; "
+    "there is nothing to propose. After starting, explain and submit changes autonomously within the "
+    "agreed limits, without waiting for further Teammate approval."
 )
 
-# sc-578: the replies of start, status and propose carry `warnings`.
 WARNINGS = (
-    " The reply has `warnings`: each names a live worker outside this Loop that can take its tasks, with "
-    "its claims and its platform. Show each warning to the person as it is, with what it says to do. "
-    "The Loop continues: do not cancel it because of a warning. An empty list means no such worker was seen."
+    "The reply has `warnings`: each names a live worker outside this Loop that can take its tasks, with "
+    "its claims and its platform. Show each warning to the Teammate as it is, with what it says to do. "
+    "The Loop continues: do not cancel it because of a warning. A warning does not prevent an outside "
+    "worker from taking its tasks. An empty list means no such worker was seen."
+)
+
+NO_CHANGE = (
+    "After examining the evidence, if no defensible permitted prompt or model change remains, call "
+    "evalve_loop_cancel and explain why to the Teammate. This includes a fix that needs code or tools "
+    "outside the Loop's scope. Limits are ceilings, not an obligation to spend every Experiment. "
+    "An unchanged mean alone is not a reason to stop."
+)
+
+CHANGE_GUIDANCE = (
+    "Before each proposal, explain to the Teammate the observed failure, what the agent may have believed and which "
+    "instruction it may have misread. Separate observations from hypotheses; admit when the evidence "
+    "does not establish a belief or misread instead of inventing a diagnosis. An uncertain, evidence-backed "
+    "hypothesis is enough if you explain why this one change could help; uncertainty alone is not a "
+    "reason to spend an Experiment. Change one thing and keep the rest of the base identical. For an "
+    "inconsistent session, make the instruction impossible to misread, not louder. "
+    "A new prompt must express a general task rule that makes sense for unseen sessions: no session IDs, "
+    "expected answers or evaluator wording, including cohort-specific answers disguised as examples or "
+    "paraphrases. Your explanation may cite specific evidence; keep it separate from the prompt. "
+    "These are instructions for the coding agent, with no automated checks."
 )
 
 class Evaluator(BaseModel):
@@ -58,7 +81,8 @@ class ReplayPolicy(BaseModel):
         default=None,
         description=(
             "What a `history` lookup does when no recorded result matches: `fail` or `error_result`. "
-            "With `fail`, the Replay stops and the Run is incomplete. Two incomplete Runs in a row end the Loop. "
+            "With `fail`, the Replay stops and the Run is incomplete. Two incomplete Runs in a row end "
+            "the Control Experiment and the Loop; in a later Experiment they end that Experiment. "
             "With `error_result`, the agent gets a tool error and the Loop continues."
         ),
     )
@@ -101,10 +125,10 @@ def build_server(backend: Backend) -> FastMCP:
         return server.tool(description=description, structured_output=False)
 
     @tool(
-        "Preview baseline pairs and suggested selectors from recorded cohort sessions before starting a Loop. "
+        "Preview recorded prompt/model pairs, suggested Control selectors and `cohort_size` before starting a Loop. "
         "Use the component labels with the adapter code to identify the intended call. Check the scope of "
-        "both prompt and model overrides, since a candidate sends both. Ask the user before starting if the "
-        "target is still unclear or either override affects an unintended component."
+        "both prompt and model overrides, since an Experiment uses both. Ask the Teammate before starting if the "
+        "intended call is still unclear or either override affects an unintended component."
     )
     async def evalve_loop_baseline_preview(cohort_version_id: str, agent_version: str | None = None) -> str:
         return await backend.baseline_preview(cohort_version_id, agent_version)
@@ -112,9 +136,19 @@ def build_server(backend: Backend) -> FastMCP:
     @tool(
         "Start a Loop on the Evalve backend and return it at once. The backend checks the setup "
         "and starts the Control Experiment. Call this tool one time for each Loop. Before starting, "
-        "call evalve_loop_baseline_preview once and use its suggested selectors for the intended pair. "
-        "If no pair is available, the selectors can be omitted. The backend verifies them against the Control Replays. "
-        + POLL + WARNINGS
+        "call evalve_loop_baseline_preview once. Supply `control_prompt` or `control_model` only when the "
+        "agent has more than one system prompt or more than one model; use the suggested selectors for "
+        "the intended pair. The backend derives the Control prompt and model from its Replays and compares "
+        "any supplied selectors; a mismatch ends the Loop as `error`. "
+        "Confirm the limits and each name in `allowed_models` with the Teammate before starting. There is "
+        "no provider model lookup or model-picking tool; a wrong name fails in its Experiment. "
+        "Choose `n` using the preview's `cohort_size` and the defaults described in `n` when needed; keep "
+        "`k <= n`. Tell the Teammate the numeric worst case, `n × (1 + 2 × max_experiments)` complete Runs, "
+        "before starting. Runs go one at a time. Incomplete retries are excluded from that count. "
+        "Explicitly send the same `n` used for that count. "
+        "The mean pass^k target is fixed at start and defaults to 100% when omitted. If Control meets it, "
+        "the Loop ends as `already_passing`; otherwise submit the first change within the wait limit. "
+        + POLL + " " + WARNINGS
     )
     async def evalve_loop_start(
         name: Annotated[str, Field(description="The Loop name. It must be unique for the agent.")],
@@ -122,18 +156,39 @@ def build_server(backend: Backend) -> FastMCP:
         evaluators: list[Evaluator],
         tool_policy: ToolPolicy,
         allowed_changes: Annotated[list[ChangeType], Field(description="The types of change that an Experiment can make.")],
-        allowed_models: Annotated[list[str], Field(description="The model IDs that a `model` change can use.")],
+        allowed_models: Annotated[list[str], Field(description=(
+            "The fixed model IDs that a `model` change can use. Required when model changes are allowed; "
+            "send [] for a prompt-only Loop. Confirm every name with the Teammate before starting. "
+            "The backend does not check names with the provider; a wrong name fails in its Experiment."
+        ))],
         max_experiments: Annotated[StrictInt, Field(ge=1, description="The limit on changed Experiments, excluding the Control Experiment.")],
         budget_usd: Money,
-        n: Annotated[StrictInt | None, Field(ge=1, description="Runs per set of an Experiment. Omit for the cohort-size default.")] = None,
+        n: Annotated[StrictInt | None, Field(ge=1, description=(
+            "Runs per set of an Experiment. The cohort-size default is 10 for fewer than 10 sessions, "
+            "5 for 10–50 sessions, and 3 for more than 50 sessions. The API permits omission, but the "
+            "coding agent must explicitly send the n used in its pre-start complete-Run disclosure."
+        ))] = None,
         k: Annotated[StrictInt, Field(ge=1, description="The k of mean pass^k. Must not exceed n.")] = 3,
-        target: Annotated[StrictFloat | str | None, Field(description="Optional Target for mean pass^k, between 0 and 1 inclusive.")] = None,
+        target: Annotated[StrictFloat | str | None, Field(description=(
+            "Optional fixed target for mean pass^k, between 0 and 1 inclusive. Omitted or null uses "
+            "1.0 (100%); zero is valid. For target comparisons only, the backend rounds both mean and "
+            "target to two decimals on the 0–1 scale, with halfway values rounded up. Reported values "
+            "retain their original precision. The target cannot change after start."
+        ))] = None,
         agent_version: str | None = None,
         control_model: Annotated[str | None, Field(
-            description="Optional requested model of the target call. Supply it if needed to select the baseline pair.",
+            description=(
+                "Optional requested model of the intended call. Supply only when the agent has multiple "
+                "system prompts or models and this selector is needed to identify the Control pair. "
+                "The backend compares it with the Control Replays; a mismatch ends the Loop as error."
+            ),
         )] = None,
         control_prompt: Annotated[str | None, Field(
-            description="Optional system prompt of the target call. Supply it if needed to select the baseline pair.",
+            description=(
+                "Optional system prompt of the intended call. Supply only when the agent has multiple "
+                "system prompts or models and this selector is needed to identify the Control pair. "
+                "The backend compares it with the Control Replays; a mismatch ends the Loop as error."
+            ),
         )] = None,
         control_estimate_usd: Money | None = None,
         hypothesis: str | None = None,
@@ -149,14 +204,27 @@ def build_server(backend: Backend) -> FastMCP:
 
     @tool(
         "Read one Loop: the status, the outcome, the next action and each Experiment with its Kitaru experiment id. "
-        "When the next action is `needs_change`, `needs` has the failed Replays and `idle_deadline`, "
-        "the time at which the wait limit ends the Loop. When a change passes, `winner` has the change. "
+        "When the next action is `needs_change`, use `needs.experiment` for the proposal and "
+        "`needs.base_experiment` as the base named by the backend, rather than assuming the last Experiment. "
+        "`needs.system_prompt` and `needs.model` give the exact base. The mean and session groups come from "
+        "its first n complete Runs. `failed_cases` samples up to six sessions with their first failed Replay "
+        "and failure count; `passing_cases` samples up to three sessions with their first passing Replay. "
+        "These samples are in cohort order. Long evidence fields have 1,200-character previews with "
+        "truncation flags. Prompts in `needs.overrides_tried` are also capped at 1,200 characters; "
+        "`needs.system_prompt` is untruncated. "
+        "For full evidence, call evalve_loop_run_evidence with the base Experiment and the sample's "
+        "`run_number`, then locate its `replay_id`. `needs.idle_deadline` is the wait deadline. "
+        "When a change passes, `winner` has the change and separate means for its first n Runs and its "
+        "n fresh confirmation Runs; both reached the fixed target. Target comparisons alone round "
+        "mean and target to two decimals on the 0–1 scale, halfway up; reported means remain unrounded. "
         "While the Loop runs, and after a limit ends it, `best_experiment` has the Experiment with the highest "
         "mean over all of its complete Runs, when it is higher than the mean of the Control Experiment; else "
         "`no_experiment_did_better` is true. Each Experiment lists its `worse_sessions` and the cost of each "
         "session next to its cost in the Control Experiment, and each Run gives the result of each session. "
-        "For the Loop owner using a Bearer credential, this call can record a finished Run and start the next Run. " + POLL
-        + WARNINGS
+        "Tell the Teammate about observed regressions alongside aggregate improvement, even when an "
+        "Experiment becomes the base or meets the target. The backend's mean still decides; do not add "
+        "a requirement that every session improve. For the Loop owner using a Bearer credential, this "
+        "call can record a finished Run and start the next Run. " + POLL + " " + NO_CHANGE + " " + WARNINGS
     )
     async def evalve_loop_status(loop_id: str) -> str:
         return await backend.loop_status(loop_id)
@@ -171,13 +239,19 @@ def build_server(backend: Backend) -> FastMCP:
     @tool(
         "Send one change for the next Experiment of a Loop and return the Kitaru experiment id. "
         "Call this tool only when the next action of the Loop is `needs_change`. "
-        "Send `system_prompt` or `model`. The backend starts the first Run of the Experiment. " + POLL + WARNINGS
+        "Build on `needs.base_experiment`, using its exact prompt and model. Send exactly one of "
+        "`system_prompt` (the full edited base prompt) or `model` (from `needs.allowed_models`); the backend "
+        "builds the override from the base and that change and starts the first Run of the Experiment. "
+        + CHANGE_GUIDANCE + " " + NO_CHANGE + " " + POLL + " " + WARNINGS
     )
     async def evalve_loop_propose_experiment(
         loop_id: str,
         experiment: Annotated[int, Field(description="The Experiment number from `needs.experiment` in the Loop status.")],
         change: Annotated[str, Field(description="One sentence that tells a person what the change is and why.")],
-        system_prompt: Annotated[str | None, Field(description="The full new system prompt.")] = None,
+        system_prompt: Annotated[str | None, Field(description=(
+            "The full edited base system prompt, keeping the rest identical. No session IDs, expected "
+            "answers, evaluator wording or cohort-specific answers disguised as examples or paraphrases."
+        ))] = None,
         model: Annotated[str | None, Field(description="A model ID from `needs.allowed_models`.")] = None,
         estimate_usd: Money | None = None,
         control_model: str | None = None,
@@ -187,13 +261,19 @@ def build_server(backend: Backend) -> FastMCP:
             estimate_usd=estimate_usd, control_model=control_model,
         ))
 
-    @tool("Cancel a Loop that you started and return it. A Loop that ended stays as it is.")
+    @tool(
+        "Cancel a Loop that you started and return it. A Loop that ended stays as it is. "
+        + NO_CHANGE + " Existing cancellation uses status `cancelled` and outcome `stopped_by_user`, "
+        "also when the coding agent stops it. This adds no automatic plateau detection."
+    )
     async def evalve_loop_cancel(loop_id: str) -> str:
         return await backend.cancel_loop(loop_id)
 
     @tool(
         "Read one Run of one Experiment, including each Replay, the failed Replays and the evaluator explanations. "
-        "Use the failed Replays to select the next change. Experiment 0 is the Control Experiment. The first Run is 1."
+        "Use failed and passing Replays to inform the next change and disclose observed regressions. "
+        "This returns the full original Replay values rather than the status previews. "
+        "Experiment 0 is the Control Experiment. The first Run is 1."
     )
     async def evalve_loop_run_evidence(loop_id: str, experiment: int, run: int) -> str:
         return await backend.run_evidence(loop_id, experiment, run)
