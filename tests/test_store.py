@@ -261,6 +261,13 @@ class StoreContract:
                                                        experiment_state=state))
                 self.assertEqual(self.store.get_loop(OWNER, loop_id)["experiments"][0]["state"], state)
 
+    def test_the_collect_of_the_second_incomplete_run_in_a_row_gives_the_experiment_the_state_incomplete(self):
+        loop_id = self.start()
+        self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, FAILED, COLLECTED, needs_change=True,
+                                               experiment_state="incomplete"))
+        self.assertEqual(self.store.get_loop(OWNER, loop_id)["experiments"][0]["state"], "incomplete")
+
     def test_a_collect_that_does_not_complete_the_experiment_leaves_it_running(self):
         loop_id = self.start()
         self.collect_control(loop_id)
