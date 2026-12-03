@@ -31,7 +31,7 @@ IDLE_LIMIT = timedelta(hours=24)
 END_STATES = {
     "stop_attempt_cap": ("completed", "max_experiments"),
     "stop_budget": ("completed", "budget_reached"),
-    "stop_idle": ("completed", "stopped_idle"),
+    "stop_idle": ("cancelled", "stopped_idle"),
     "stop_incomplete": ("failed", "error"),
     "stop_no_evaluator": ("failed", "error"),
     "cancelled": ("cancelled", "stopped_by_user"),
@@ -43,6 +43,7 @@ NO_EVALUATOR_APPLIES = (
     "No evaluator applies to any session of the cohort. In the Runs of the Control Experiment, "
     "each evaluator gave an N/A for each session."
 )
+TWO_EXPERIMENTS_INCOMPLETE = "Two Experiments in a row ended because two Runs in a row could not be scored."
 EVALUATOR_APPLIES_TO_NO_SESSION = (
     "It applies to no session of the cohort. In the Runs of the Control Experiment, it gave an N/A for each session."
 )
@@ -232,11 +233,16 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     """The next action of a Loop.
 
     The module reads no clock. `now` and `waiting_since` (when the last Run of the Experiment was
-    collected) are given by the caller. A Loop that needs a change for more than IDLE_LIMIT stops as
-    `stop_idle`. Without both times, the idle limit is not checked. Two incomplete Runs in a row stop
-    the Loop as `stop_incomplete` (sc-312), so a broken setup does not use up the budget; SC-616 replaces
-    that rule. A Loop in which no evaluator applies to any session stops as `stop_no_evaluator` before it
-    can pass, because a Run in which nothing counts has no failed session.
+    collected) are given by the caller. A Loop that waits for a target or a change for more than
+    IDLE_LIMIT (the wait limit) stops as `stop_idle`. Without both times, the wait limit is not checked. A Loop in which no
+    evaluator applies to any session stops as `stop_no_evaluator` before it can pass, because a Run in
+    which nothing counts has no failed session.
+
+    Two incomplete Runs in a row (SC-616, ADR 0010 point 24) stop the Loop as `stop_incomplete` in the
+    Control Experiment, so a broken setup does not use up the budget. In a later Experiment they end that
+    Experiment (`experiment_state` is `incomplete`): it counts for the limit on Experiments, and the Loop
+    asks for the next change. Two Experiments in a row that end in this way stop the Loop as
+    `stop_incomplete`. A failed start of a Loop task is not a Run, so this module does not see it.
 
     Each Experiment gets its n complete Runs (SC-611, ADR 0010 point 3): a failed session does not end it,
     and an incomplete Run gets a retry. Then its mean pass^k decides. For the Control Experiment (SC-612,
@@ -266,12 +272,16 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
         # A later Run of the Control Experiment can only take more results away, so nothing can come back.
         return decision("stop_no_evaluator", reason=NO_EVALUATOR_APPLIES)
     idle = now is not None and waiting_since is not None and now - waiting_since > IDLE_LIMIT
-    if experiment and experiment_complete(cfg, state, experiment["number"]):
+    current = experiment_state(cfg, state, experiment["number"]) if experiment else "running"
+    if current != "running":
         number = experiment["number"]
-        mean = experiment_scores(state, number, cfg["k"])["mean"]
         target = cfg.get("target")
-        if (number == 0 and mean == 1) or (target is not None and mean >= Fraction(target)):
-            return decision("stop_success", experiment=number)
+        if current == "complete":
+            mean = experiment_scores(state, number, cfg["k"])["mean"]
+            if (number == 0 and mean == 1) or (target is not None and mean >= Fraction(target)):
+                return decision("stop_success", experiment=number)
+        elif experiment_state(cfg, state, number - 1) == "incomplete":
+            return decision("stop_incomplete", reason=TWO_EXPERIMENTS_INCOMPLETE)
         if state.get("budget_stop"):
             return decision("stop_budget", reason=state["budget_stop"])
         if charged >= dollars(cfg["budget_usd"]):
@@ -285,7 +295,7 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
         if idle:
             return decision("stop_idle", reason="The Loop waited more than 24 hours for a change.")
         return decision("needs_change", experiment=number + 1)
-    if len(runs) >= 2 and all(run["result"]["outcome"] == "incomplete" for run in runs[-2:]):
+    if two_incomplete_in_a_row(runs):
         return decision("stop_incomplete", reason="Two Runs in a row could not be scored.")
     if state.get("budget_stop"):
         return decision("stop_budget", reason=state["budget_stop"])
@@ -298,6 +308,21 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
         return decision("start_control", experiment=0)
     retry = runs[-1]["result"]["outcome"] == "incomplete"
     return decision("retry" if retry else "replay", experiment=experiment["number"])
+
+
+def two_incomplete_in_a_row(runs: list[dict]) -> bool:
+    """True when the last two Runs of an Experiment are collected and incomplete."""
+    return len(runs) >= 2 and all((run["result"] or {}).get("outcome") == "incomplete" for run in runs[-2:])
+
+
+def experiment_state(cfg: dict, state: dict, number: int) -> str:
+    """`complete` once the Experiment has its n complete Runs, `incomplete` when two incomplete Runs in a
+    row ended it (only after the Control Experiment: there they end the Loop), else `running`."""
+    if experiment_complete(cfg, state, number):
+        return "complete"
+    if number > 0 and two_incomplete_in_a_row(state["experiments"][number]["runs"]):
+        return "incomplete"
+    return "running"
 
 
 def validate_candidate(cfg: dict, state: dict, override: dict, change: str, control_model: str | None) -> dict:

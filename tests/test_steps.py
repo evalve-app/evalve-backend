@@ -210,7 +210,7 @@ class DriveAndRefreshTest(StepsTest):
         self.assertEqual(self.status(loop_id, SESSION)["next"]["action"], "needs_change")
         self.store._loops[loop_id]["waiting_since"] -= timedelta(hours=25)
         detail = self.status(loop_id, SESSION)
-        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "stopped_idle"))
+        self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_idle"))
 
     def test_a_dashboard_session_cancels_a_loop_and_its_run(self):
         loop_id = self.started()
@@ -753,7 +753,7 @@ class FargateLaunchTest(StepsTest):
                     self.assertEqual(reply.status_code, 409, reply.text)
                     self.assertEqual(reply.json()["detail"], self.stored(loop_id)["reason"])
                 stub.assert_no_pending_responses()
-                self.assertEqual(self.end(loop_id), ("completed", "stopped_idle"))
+                self.assertEqual(self.end(loop_id), ("cancelled", "stopped_idle"))
                 self.assertFalse(self.store.accepts_loop_task(loop_id, secret))
                 self.assertEqual(self.store.latest_loop_task(loop_id)["state"], "stopped")
                 self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), launches)
@@ -928,12 +928,12 @@ class IdleLimitTest(StepsTest):
 
     def test_a_status_call_after_24_hours_stops_the_loop(self):
         detail = self.status(self.waiting(25))
-        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "stopped_idle"))
+        self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_idle"))
 
     def test_a_change_after_the_limit_is_refused_and_starts_no_run(self):
         loop_id = self.waiting(25)
         self.assertEqual(self.propose(loop_id).status_code, 409)
-        self.assertEqual(self.end(loop_id), ("completed", "stopped_idle"))
+        self.assertEqual(self.end(loop_id), ("cancelled", "stopped_idle"))
         self.assertEqual(len(self.kitaru.runs), 2)
         self.assertEqual(len(self.kitaru.experiments), 1)
 
@@ -1049,7 +1049,7 @@ class TargetWaitTest(StepsTest):
         loop_id = self.control("pass", "fail")
         self.older(loop_id, 25)
         detail = self.status(loop_id)
-        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "stopped_idle"))
+        self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_idle"))
         self.assertEqual(detail["reason"], "The Loop waited more than 24 hours for a target.")
 
     def test_a_target_after_the_wait_limit_is_refused_and_the_loop_ends(self):
@@ -1059,7 +1059,7 @@ class TargetWaitTest(StepsTest):
         self.assertEqual((reply.status_code, reply.json()), (409, {
             "detail": "The Loop waited more than 24 hours for a target.",
         }))
-        self.assertEqual(self.end(loop_id), ("completed", "stopped_idle"))
+        self.assertEqual(self.end(loop_id), ("cancelled", "stopped_idle"))
 
     def test_a_target_after_23_hours_leaves_one_hour_for_the_first_change(self):
         loop_id = self.control("pass", "fail")
@@ -1069,7 +1069,7 @@ class TargetWaitTest(StepsTest):
         self.assertEqual(self.stored(loop_id)["waiting_since"], waiting_since)
         self.older(loop_id, 1.5)
         detail = self.status(loop_id)
-        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "stopped_idle"))
+        self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_idle"))
         self.assertEqual(detail["reason"], "The Loop waited more than 24 hours for a change.")
 
     def test_a_control_experiment_that_reaches_the_target_from_the_start_is_already_passing(self):

@@ -14,7 +14,7 @@ NextAction = Literal["start_control", "resume_start", "collect", "replay", "retr
 ChangeType = Literal["system_prompt", "model"]
 SessionGroup = Literal["consistent_pass", "inconsistent", "consistent_fail"]
 RunOutcome = Literal["complete", "incomplete"]
-ExperimentState = Literal["running", "complete"]
+ExperimentState = Literal["running", "complete", "incomplete"]
 Nonempty = Annotated[str, Field(min_length=1)]
 Money = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 PositiveCount = Annotated[StrictInt, Field(ge=1)]
@@ -196,7 +196,11 @@ class ExperimentSummary(BaseModel):
     experiment_id: str | None
     override: dict[ChangeType, str]
     change: str
-    state: ExperimentState = Field(description="`complete` once the Experiment has its n complete Runs.")
+    state: ExperimentState = Field(description=(
+        "`complete` once the Experiment has its n complete Runs. `incomplete` when two incomplete Runs in a row "
+        "ended an Experiment after the Control Experiment: it counts for the limit on Experiments, and its change "
+        "cannot be tried again."
+    ))
     mean: Decimal | None = Field(description=(
         "The mean pass^k over the sessions that count, to four decimal places. Null until the Experiment has its "
         "n complete Runs."

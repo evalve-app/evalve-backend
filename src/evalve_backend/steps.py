@@ -506,12 +506,11 @@ class _Step:
         after = copy.deepcopy(state)
         after["experiments"][-1]["runs"][-1]["result"] = result
         next_action = loop_rules.decide(self.config, after)["action"]
-        complete = loop_rules.experiment_complete(self.config, after, experiment["number"])
         # The evaluators leave with the result, before the next Experiment is created in Kitaru.
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
                                result, self.now, needs_change=next_action in ("needs_target", "needs_change"),
                                removed_evaluators=loop_rules.removed_evaluators(after, next_action),
-                               experiment_complete=complete)
+                               experiment_state=loop_rules.experiment_state(self.config, after, experiment["number"]))
 
     async def interrupt_task_run(self, reason: str) -> bool:
         """Persist the cause before cancel/collect. False only when no Kitaru Run was submitted."""

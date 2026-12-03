@@ -127,7 +127,7 @@ class MemoryStore(Store):
         loop = self._running_loop(owner, loop_id)
         if loop is None or loop["waiting_since"] != waiting_since:
             return False
-        return self.transition(owner, loop_id, ("running",), "completed", "stopped_idle", reason)
+        return self.transition(owner, loop_id, ("running",), *loop_rules.END_STATES["stop_idle"], reason)
 
     def set_target(self, owner, loop_id, target):
         loop = self._running_loop(owner, loop_id)
@@ -202,7 +202,7 @@ class MemoryStore(Store):
         return True
 
     def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change, removed_evaluators=(),
-                    experiment_complete=False):
+                    experiment_state="running"):
         loop = self._running_loop(owner, loop_id)
         found = self._find_experiment(loop, experiment)
         saved = self._find_run(found, run)
@@ -214,8 +214,7 @@ class MemoryStore(Store):
         for worker in self._workers.get((loop_id, experiment, run), []):
             worker["worker_token"] = None
         loop.update(waiting_since=collected_at if needs_change else None, updated_at=datetime.now(timezone.utc))
-        if experiment_complete:
-            found["state"] = "complete"
+        found["state"] = experiment_state
         if refs := {item["evaluator"] for item in removed_evaluators}:
             config, checked = loop["config"], loop["preflight"]
             config["evaluators"] = [item for item in config.get("evaluators", []) if item["ref"] not in refs]

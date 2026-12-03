@@ -287,7 +287,7 @@ Do not make this call on a `running` Loop. A call from the Loop owner moves the 
 
 ## Row 7: the idle limit
 
-A Loop that waits for a change for more than 24 hours ends with `completed` and `stopped_idle`. Three automated tests show this. Do not change `waiting_since` in the database on AWS.
+A Loop that waits for a change for more than 24 hours ends with `cancelled` and `stopped_idle`. Three automated tests show this. Do not change `waiting_since` in the database on AWS.
 
 From a checkout of `evalve-backend` on `main`:
 

@@ -415,10 +415,11 @@
             "type": "array"
           },
           "state": {
-            "description": "`complete` once the Experiment has its n complete Runs.",
+            "description": "`complete` once the Experiment has its n complete Runs. `incomplete` when two incomplete Runs in a row ended an Experiment after the Control Experiment: it counts for the limit on Experiments, and its change cannot be tried again.",
             "enum": [
               "running",
-              "complete"
+              "complete",
+              "incomplete"
             ],
             "title": "State",
             "type": "string"
