@@ -13,7 +13,8 @@ NextAction = Literal["start_control", "resume_start", "collect", "replay", "retr
                      "stop_no_evaluator"]
 ChangeType = Literal["system_prompt", "model"]
 SessionGroup = Literal["consistent_pass", "inconsistent", "consistent_fail"]
-RunOutcome = Literal["red", "green", "incomplete"]
+RunOutcome = Literal["complete", "incomplete"]
+ExperimentState = Literal["running", "complete"]
 Nonempty = Annotated[str, Field(min_length=1)]
 Money = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 PositiveCount = Annotated[StrictInt, Field(ge=1)]
@@ -107,7 +108,10 @@ class RunResult(BaseModel):
     claimed_agent_tasks: Annotated[StrictInt, Field(ge=0)] | None = Field(
         default=None, description="Agent tasks ever claimed, including requeued tasks. Null when history is unknown or absent.",
     )
-    outcome: RunOutcome
+    outcome: RunOutcome = Field(description=(
+        "A Run has no colour. A `complete` Run reports `passed` of `passed` + `failed` sessions passed; a session "
+        "to which no evaluator applies is in neither count. An `incomplete` Run decides nothing and gets a retry."
+    ))
     passed: int
     failed: int
     unscored: int
@@ -171,12 +175,33 @@ class RemovedEvaluator(BaseModel):
     reason: str
 
 
+class ExperimentSession(BaseModel):
+    """One session of the cohort in one Experiment."""
+
+    session_id: str
+    counts: bool = Field(description="False when no evaluator applies to the session. The session is then not in "
+                                     "the mean, and it has no passes, pass^k or group.")
+    passes: int | None = Field(description="The complete Runs of the Experiment in which the session passed.")
+    runs: int = Field(description="The complete Runs of the Experiment so far.")
+    pass_k: Decimal | None = Field(description=(
+        "C(passes, k) / C(n, k), to four decimal places. Null until the Experiment has its n complete Runs."
+    ))
+    group: SessionGroup | None = Field(description="Null until the Experiment has its n complete Runs, and for a "
+                                                   "session that does not count.")
+
+
 class ExperimentSummary(BaseModel):
     number: int
     name: str
     experiment_id: str | None
     override: dict[ChangeType, str]
     change: str
+    state: ExperimentState = Field(description="`complete` once the Experiment has its n complete Runs.")
+    mean: Decimal | None = Field(description=(
+        "The mean pass^k over the sessions that count, to four decimal places. Null until the Experiment has its "
+        "n complete Runs."
+    ))
+    sessions: list[ExperimentSession] = Field(description="Each session of the cohort, in cohort order.")
     runs: list[RunSummary]
     removed_evaluators: list[RemovedEvaluator] = Field(default_factory=list, description=(
         "Only for the Control Experiment: each evaluator that applies to no session. The Loop removed it from "
@@ -211,7 +236,6 @@ class LoopNext(BaseModel):
     runs: int
     recorded_cost_usd: Decimal
     accounted_cost_usd: Decimal
-    green_streak: int
     experiment: int | None = None
     run_id: str | None = None
     reason: str | None = None

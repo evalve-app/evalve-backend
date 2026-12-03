@@ -123,8 +123,8 @@ class RegistrationTest(RunWorkersTest):
         self.assertEqual(self.kitaru.requests_to("GET", JOBS)[1:], [])
 
     def test_the_first_run_of_a_new_experiment_gets_its_own_workers(self):
-        loop_id = self.started()
-        self.finish("red")
+        loop_id = self.started(n=1, k=1, target="0.9")
+        self.finish("fail")
         self.status(loop_id)
         self.assertEqual(self.propose(loop_id).status_code, 201)
         self.assertEqual(len(self.rows(loop_id, 1, 1)), 2)
@@ -167,24 +167,24 @@ class DeadlineTest(RunWorkersTest):
 
     def test_a_run_that_finished_before_its_deadline_is_scored_after_it(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.two_hours_later(loop_id)
         self.status(loop_id, SESSION)
-        self.assertEqual(self.outcomes(loop_id), [["green"]])
+        self.assertEqual(self.outcomes(loop_id), [["complete"]])
         self.assertEqual(self.kitaru.requests_to("POST", CANCEL), [])
 
     def test_a_run_that_finishes_while_the_backend_cancels_it_is_scored(self):
         loop_id = self.started()
         self.two_hours_later(loop_id)
-        self.kitaru.observe("POST", CANCEL, lambda: self.finish("green"))
+        self.kitaru.observe("POST", CANCEL, lambda: self.finish("pass"))
         self.status(loop_id, SESSION)
-        self.assertEqual(self.outcomes(loop_id), [["green"]])
+        self.assertEqual(self.outcomes(loop_id), [["complete"]])
 
 
 class CollectTest(RunWorkersTest):
     def test_a_refresh_stores_the_result_then_erases_the_tokens_then_deletes_the_workers(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         seen = []
 
         def at_the_delete():
@@ -194,7 +194,7 @@ class CollectTest(RunWorkersTest):
         self.kitaru.observe("DELETE", ONE_WORKER, at_the_delete)
         self.assertEqual(len(self.kitaru.workers), 2)
         self.status(loop_id, SESSION)
-        self.assertEqual(seen, [("green", [False, False])] * 2)
+        self.assertEqual(seen, [("complete", [False, False])] * 2)
         self.assertEqual(self.kitaru.workers, {})
         self.assertTrue(all(row["worker_deleted_at"] is not None for row in self.rows(loop_id)))
         # The delete is the last Kitaru call about the Run: Kitaru then forgets which worker ran a task.
@@ -205,10 +205,10 @@ class CollectTest(RunWorkersTest):
 
     def test_a_delete_that_fails_does_not_fail_the_collect_and_the_next_call_deletes_the_worker(self):
         loop_id = self.started(n=3)
-        self.finish("green")
+        self.finish("pass")
         self.kitaru.fail("DELETE", ONE_WORKER, 503)
         detail = self.status(loop_id, SESSION)
-        self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["outcome"], "green")
+        self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["outcome"], "complete")
         self.assertEqual(len(self.kitaru.workers), 2)
         self.assertEqual([row["worker_deleted_at"] for row in self.rows(loop_id)], [None, None])
         self.assertEqual([row["has_token"] for row in self.rows(loop_id)], [False, False])
@@ -221,7 +221,7 @@ class CollectTest(RunWorkersTest):
 
     def test_a_call_after_the_loop_ended_deletes_a_worker_that_is_left(self):
         loop_id = self.started(n=1, k=1)
-        self.finish("green")
+        self.finish("pass")
         # Worker cleanup has one attempt on the ending call, after task shutdown.
         self.kitaru.fail("DELETE", ONE_WORKER, 503)
         self.assertEqual(self.status(loop_id, SESSION)["status"], "completed")
@@ -231,8 +231,8 @@ class CollectTest(RunWorkersTest):
         self.assertTrue(all(row["worker_deleted_at"] is not None for row in self.rows(loop_id)))
 
     def test_a_call_to_a_loop_that_waits_for_a_change_deletes_a_worker_that_is_left(self):
-        loop_id = self.started()
-        self.finish("red")
+        loop_id = self.started(n=1, k=1, target="0.9")
+        self.finish("fail")
         self.kitaru.fail("DELETE", ONE_WORKER, 503)
         self.assertEqual(self.status(loop_id)["next"]["action"], "needs_change")
         self.assertEqual(len(self.kitaru.workers), 2)
@@ -262,7 +262,7 @@ class CollectTest(RunWorkersTest):
 
     def test_a_worker_that_kitaru_refuses_to_delete_does_not_stop_the_others(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.kitaru.fail("DELETE", ONE_WORKER, 400)
         self.status(loop_id, SESSION)
         self.assertEqual(len(self.kitaru.workers), 1)
@@ -270,7 +270,7 @@ class CollectTest(RunWorkersTest):
 
     def test_a_worker_that_is_gone_from_kitaru_counts_as_deleted(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.kitaru.workers.clear()
         self.status(loop_id, SESSION)
         self.assertEqual(len(self.kitaru.requests_to("DELETE", ONE_WORKER)), 2)
@@ -294,7 +294,7 @@ class WorkerTokenTest(RunWorkersTest):
             loop_id = self.store.list_loops(None)[0]["loop_id"]
             self.status(loop_id)
             self.poll(loop_id)
-            self.finish("red")
+            self.finish("fail")
             self.kitaru.fail("DELETE", ONE_WORKER, 503)
             self.status(loop_id)
             self.status(loop_id)
@@ -316,9 +316,9 @@ class ExecutorSettingKitaruTest(StepsTest):
         self.store.add_loop_task(ACCOUNT, loop_id, SECRET_HASH)
         poll = self.store.record_poll(loop_id, SECRET_HASH, 1, datetime.now(timezone.utc))
         self.assertEqual((poll.run_deadline, poll.assignments), (None, ()))
-        self.finish("green")
+        self.finish("pass")
         self.status(loop_id)
-        self.assertEqual(self.outcomes(loop_id), [["green", None]])
+        self.assertEqual(self.outcomes(loop_id), [["complete", None]])
         self.api.post(f"{LOOPS}/{loop_id}/cancel", headers=OWNER)
         # The collect does no `worker_id` check: no job list and no task list.
         for method, path in (("GET", JOBS), ("GET", "/api/v1/tasks"), ("POST", WORKERS), ("DELETE", ONE_WORKER)):

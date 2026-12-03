@@ -271,6 +271,76 @@
         "title": "ExperimentAccepted",
         "type": "object"
       },
+      "ExperimentSession": {
+        "description": "One session of the cohort in one Experiment.",
+        "properties": {
+          "counts": {
+            "description": "False when no evaluator applies to the session. The session is then not in the mean, and it has no passes, pass^k or group.",
+            "title": "Counts",
+            "type": "boolean"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "consistent_pass",
+                  "inconsistent",
+                  "consistent_fail"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null until the Experiment has its n complete Runs, and for a session that does not count.",
+            "title": "Group"
+          },
+          "pass_k": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "C(passes, k) / C(n, k), to four decimal places. Null until the Experiment has its n complete Runs.",
+            "title": "Pass K"
+          },
+          "passes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The complete Runs of the Experiment in which the session passed.",
+            "title": "Passes"
+          },
+          "runs": {
+            "description": "The complete Runs of the Experiment so far.",
+            "title": "Runs",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "counts",
+          "passes",
+          "runs",
+          "pass_k",
+          "group"
+        ],
+        "title": "ExperimentSession",
+        "type": "object"
+      },
       "ExperimentSummary": {
         "properties": {
           "change": {
@@ -287,6 +357,18 @@
               }
             ],
             "title": "Experiment Id"
+          },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The mean pass^k over the sessions that count, to four decimal places. Null until the Experiment has its n complete Runs.",
+            "title": "Mean"
           },
           "name": {
             "title": "Name",
@@ -323,6 +405,23 @@
             },
             "title": "Runs",
             "type": "array"
+          },
+          "sessions": {
+            "description": "Each session of the cohort, in cohort order.",
+            "items": {
+              "$ref": "#/components/schemas/ExperimentSession"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "state": {
+            "description": "`complete` once the Experiment has its n complete Runs.",
+            "enum": [
+              "running",
+              "complete"
+            ],
+            "title": "State",
+            "type": "string"
           }
         },
         "required": [
@@ -331,6 +430,9 @@
           "experiment_id",
           "override",
           "change",
+          "state",
+          "mean",
+          "sessions",
           "runs"
         ],
         "title": "ExperimentSummary",
@@ -703,10 +805,6 @@
             ],
             "title": "Experiment"
           },
-          "green_streak": {
-            "title": "Green Streak",
-            "type": "integer"
-          },
           "reason": {
             "anyOf": [
               {
@@ -742,8 +840,7 @@
           "action",
           "runs",
           "recorded_cost_usd",
-          "accounted_cost_usd",
-          "green_streak"
+          "accounted_cost_usd"
         ],
         "title": "LoopNext",
         "type": "object"
@@ -1499,9 +1596,9 @@
             "type": "array"
           },
           "outcome": {
+            "description": "A Run has no colour. A `complete` Run reports `passed` of `passed` + `failed` sessions passed; a session to which no evaluator applies is in neither count. An `incomplete` Run decides nothing and gets a retry.",
             "enum": [
-              "red",
-              "green",
+              "complete",
               "incomplete"
             ],
             "title": "Outcome",

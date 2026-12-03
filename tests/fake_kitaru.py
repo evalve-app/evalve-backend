@@ -155,11 +155,11 @@ class FakeKitaru:
                                "attempt": 0 if status in ("pending", "queued") else 1}
         return self.tasks[task_id]
 
-    def finish(self, run_id: str, outcome: str = "green", cost: str | None = "0.04", *,
+    def finish(self, run_id: str, outcome: str = "pass", cost: str | None = "0.04", *,
                results: dict[tuple[int, str], list[bool | None]] | None = None) -> None:
         """Complete a run: one replay, result session and verdict per cohort member and evaluator.
 
-        `outcome` is green (every verdict passes), red (the first member fails) or incomplete (the
+        `outcome` is pass (every verdict passes), fail (the first member fails) or incomplete (the
         run fails before the second member has a result session).
 
         `results` replaces what one evaluator writes for one member: `(0, "tone"): [True, None]` is two
@@ -192,7 +192,7 @@ class FakeKitaru:
                 "experiment_run_id": run_id, "cohort_version_ids": [],
             }
             for spec in experiment["evaluators"]:
-                written = (results or {}).get((index, spec["evaluator"]), [not (outcome == "red" and index == 0)])
+                written = (results or {}).get((index, spec["evaluator"]), [not (outcome == "fail" and index == 0)])
                 for number, passed in enumerate(written, 1):
                     evaluation_id = self._new_id("evaluation")
                     self.evaluations[evaluation_id] = {

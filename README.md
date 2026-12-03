@@ -67,12 +67,36 @@ Start retries keep the same `Idempotency-Key` and settings. A retry with omitted
 value and original projection without another preflight. Adding an explicit `n` to that retry changes
 the input and gets `409`, even if it matches the value that preflight chose.
 
-This is SC-609 of the Loop-rules epic, released together with its follow-up stories. Mean pass^k
-scoring (SC-611), Confirmation (SC-613), and the revised incomplete-Run rules (SC-616) are not
-implemented here. SC-612 adds [the wait for a target](#the-wait-for-a-target). Until those changes land, the execution code retains its
-existing green-Run pass rule using `n`. The new settings and outcome need a fresh database; this
-change does not convert saved Loops from the previous rules. Migration 6 starts the epic's one
+This is SC-609 of the Loop-rules epic, released together with its follow-up stories. SC-611 gives
+[each Experiment its `n` Runs](#each-experiment-gets-n-runs-and-a-mean-passk) and SC-612 adds
+[the wait for a target](#the-wait-for-a-target). Confirmation (SC-613) and the revised incomplete-Run
+rules (SC-616) are not implemented yet. The new settings and outcome need a fresh database; this
+change does not convert saved Loops from the previous rules. Migration 6 is the epic's one
 unreleased schema migration; later stories extend it before the shared release.
+
+### Each Experiment gets n Runs and a mean pass^k
+
+Each Experiment, the Control Experiment included, gets `n` complete Runs (ADR 0010 points 1, 3 and 8).
+A session that fails does not end an Experiment, and an Experiment does not end early because the
+target is out of reach. An incomplete Run gets a retry and is not one of the `n` Runs.
+
+- **A Run has no colour.** Its `outcome` is `complete` or `incomplete`. A complete Run reports `passed`
+  of `passed` + `failed` sessions passed; a session to which no evaluator applies is in neither count.
+  The status has no `green_streak`.
+- **A session passes in a Run** when each evaluator that applies to it gives a pass. With `c` passes in
+  `n` Runs, its pass^k is C(c, k) / C(n, k). The mean pass^k of an Experiment is the mean over the
+  sessions that count.
+- **What the Loop does after the `n` Runs.** The Control Experiment follows [the wait for a
+  target](#the-wait-for-a-target). A later Experiment whose mean reaches the target ends the Loop as
+  `passed`; Confirmation (SC-613) comes before that pass in a later story. Below the target, the Loop
+  stops at the limit on Experiments, or asks for the next change. Until SC-615, the `failed_cases` of
+  `needs` come from the latest complete Run of the Experiment in which a session failed.
+- **Each Experiment in the status** has `state` (`running`, or `complete` once it has its `n` complete
+  Runs), `mean` to four decimal places, and `sessions` in cohort order. Each session has `counts`
+  (false when no evaluator applies to it), `passes` and `runs` so far, and `pass_k` and `group`
+  (`consistent_pass`, `inconsistent` or `consistent_fail`). `mean`, `pass_k` and `group` are null until
+  the Experiment has its `n` complete Runs. The collect of the `n`-th complete Run stores the state in
+  the same write as the result.
 
 ### The wait for a target
 
@@ -94,9 +118,6 @@ session of the Loop owner can call it, because it starts no Run. Another account
   the limit the Loop ends as `stopped_idle`, and a call to set the target gets `409` with the reason.
 - The Loop ends as `already_passing` with no wait when the mean of the Control Experiment is 1.00, or when
   a target from the start is not higher than that mean.
-
-Until SC-611 gives each Experiment its `n` Runs, the green-Run rules usually end the Control Experiment
-first: its first red Run asks for a change. A Loop then reaches the wait for a target only after SC-611.
 
 ## Evalve MCP
 
@@ -221,7 +242,7 @@ Authorization: EvalveLoopTask <secret>
 - **One Run can use three Loop tasks.** The initial task and two replacements count, including replacements that fail to start. After the third becomes unavailable, the backend cancels the Run and records it as `incomplete`. Each Run pins its initial task attempt in the database, including a reused task. If a lost or failed submission settles without creating a Kitaru Run after this allowance is exhausted, the Loop ends as `failed` / `error` with the task-limit reason.
 - **Incomplete Runs have claim-based budget accounting.** Zero is charged to the Loop budget only when every agent task is proven unclaimed using Kitaru’s `attempt` field. Requeued tasks still count as claimed. Claimed or unknown history is charged at least the estimate; recorded provider cost remains visible. An incomplete Run is outside the complete-Run projection and still counts toward the two-incomplete limit. This accounting does not waive AWS or provider charges.
 - **Status includes `loop_task`** with the saved state, consecutive failed starts, limit, and retry message; it is null with the `kitaru` executor. A driving call inspects a task in ECS at most once when its poll is stale. Temporary ECS status failures defer replacement without changing counters or extending the Run deadline. Dashboard reads do not launch, inspect, or replace tasks.
-- **The collect checks which worker ran each task (the `worker_id` check).** With the executor setting `fargate`, a Run that the score made green or red is checked before its result is stored. The backend reads the jobs of the Run and the tasks of each job from Kitaru. A task with the kind `agent` or `evaluator` and the status `completed` must have the worker that the backend registered for its job. If one task does not, the Run is `incomplete`, and its result has `foreign_tasks` (the number of such tasks) and a `run_error` that tells the Loop owner which workers to stop. If Kitaru cannot answer, the call answers 503 and stores no result, and the next call collects the Run. If Kitaru refuses the task list, the Loop ends as `failed`. A task shows only the worker of its last attempt.
+- **The collect checks which worker ran each task (the `worker_id` check).** With the executor setting `fargate`, each complete Run is checked before its result is stored, whether a session failed in it or not. The backend reads the jobs of the Run and the tasks of each job from Kitaru. A task with the kind `agent` or `evaluator` and the status `completed` must have the worker that the backend registered for its job. If one task does not, the Run is `incomplete`, and its result has `foreign_tasks` (the number of such tasks) and a `run_error` that tells the Loop owner which workers to stop. If Kitaru cannot answer, the call answers 503 and stores no result, and the next call collects the Run. If Kitaru refuses the task list, the Loop ends as `failed`. A task shows only the worker of its last attempt.
 - **The call that collects a Run erases its worker tokens and then deletes its workers in Kitaru.** When Kitaru cannot delete a worker, each later call from the Loop owner tries again. The call that ends a Loop cancels a Run that is still open and deletes each worker that is left. The backend never logs a worker token.
 - **A live task's poll with `"last": true` ends its secret.** A task awaiting failure cleanup retains authentication until cancellation or replacement settles.
 - **A contract version that the backend does not support gets `409`,** and the Loop task becomes a failed start. The backend supports the versions from `MIN_CONTRACT_VERSION` to `MAX_CONTRACT_VERSION` (1 and 1).

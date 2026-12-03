@@ -191,7 +191,7 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
         self.ready(loop_id)
         with patch.object(self.ecs, "describe_tasks", wraps=self.ecs.describe_tasks) as describe:
             self.assertEqual(self.status(loop_id)["loop_task"]["state"], "alive")
-            self.finish("green")
+            self.finish("pass")
             detail = self.status(loop_id)
             self.assertEqual(len(detail["experiments"][0]["runs"]), 2)
             describe.assert_not_called()
