@@ -65,6 +65,16 @@ class KitaruApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([job["id"] for job in await api.list_run_jobs("run-1")], ["job-1", "job-2"])
         self.assertEqual({r.url.path for r in self.requests}, {"/api/v1/experiment-runs/run-1/jobs"})
 
+    async def test_the_live_workers_are_listed_page_by_page_with_no_filter(self):
+        pages = {None: {"items": [{"id": "w1"}], "next_cursor": "next"}, "next": {"items": [{"id": "w2"}], "next_cursor": None}}
+        api = self.use(lambda request: httpx.Response(200, json=pages[request.url.params.get("cursor")]))
+        self.assertEqual([worker["id"] for worker in await api.list_workers()], ["w1", "w2"])
+        self.assertEqual({(r.method, r.url.path) for r in self.requests}, {("GET", "/api/v1/workers")})
+        for request in self.requests:
+            # Kitaru leaves out a worker past its liveness window unless `include_stale` is sent.
+            self.assertNotIn("include_stale", request.url.params)
+            self.assertNotIn("filter", request.url.params)
+
     async def test_a_worker_delete_with_no_body_succeeds_and_a_missing_worker_is_not_found(self):
         api = self.use(lambda request: httpx.Response(204))
         self.assertIsNone(await api.delete_worker("worker-1"))

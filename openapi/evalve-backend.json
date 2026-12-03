@@ -543,6 +543,14 @@
               }
             ],
             "description": "Present when a repeated proposal supplies a different summary or estimate."
+          },
+          "warnings": {
+            "description": "Warnings to show the person: each names a live worker outside this Loop that can take its tasks (sc-578). The Loop continues. Empty when there is none, when the Loop has ended, when the executor is not `fargate`, or when the worker list could not be read.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -1124,6 +1132,14 @@
             "format": "date-time",
             "title": "Updated At",
             "type": "string"
+          },
+          "warnings": {
+            "description": "Warnings to show the person: each names a live worker outside this Loop that can take its tasks (sc-578). The Loop continues. Empty when there is none, when the Loop has ended, when the executor is not `fargate`, or when the worker list could not be read.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           },
           "winner": {
             "anyOf": [
@@ -1819,6 +1835,14 @@
             "format": "date-time",
             "title": "Updated At",
             "type": "string"
+          },
+          "warnings": {
+            "description": "Warnings to show the person: each names a live worker outside this Loop that can take its tasks (sc-578). The Loop continues. Empty when there is none, when the Loop has ended, when the executor is not `fargate`, or when the worker list could not be read.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           },
           "winner": {
             "anyOf": [

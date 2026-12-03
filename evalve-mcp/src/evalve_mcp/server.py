@@ -28,6 +28,13 @@ POLL = (
     "there is nothing to propose."
 )
 
+# sc-578: the replies of start, status and propose carry `warnings`.
+WARNINGS = (
+    " The reply has `warnings`: each names a live worker outside this Loop that can take its tasks, with "
+    "its claims and its platform. Show each warning to the person as it is, with what it says to do. "
+    "The Loop continues: do not cancel it because of a warning. An empty list means no such worker was seen."
+)
+
 class Evaluator(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -107,7 +114,7 @@ def build_server(backend: Backend) -> FastMCP:
         "and starts the Control Experiment. Call this tool one time for each Loop. Before starting, "
         "call evalve_loop_baseline_preview once and use its suggested selectors for the intended pair. "
         "If no pair is available, the selectors can be omitted. The backend verifies them against the Control Replays. "
-        + POLL
+        + POLL + WARNINGS
     )
     async def evalve_loop_start(
         name: Annotated[str, Field(description="The Loop name. It must be unique for the agent.")],
@@ -149,6 +156,7 @@ def build_server(backend: Backend) -> FastMCP:
         "`no_experiment_did_better` is true. Each Experiment lists its `worse_sessions` and the cost of each "
         "session next to its cost in the Control Experiment, and each Run gives the result of each session. "
         "For the Loop owner using a Bearer credential, this call can record a finished Run and start the next Run. " + POLL
+        + WARNINGS
     )
     async def evalve_loop_status(loop_id: str) -> str:
         return await backend.loop_status(loop_id)
@@ -163,7 +171,7 @@ def build_server(backend: Backend) -> FastMCP:
     @tool(
         "Send one change for the next Experiment of a Loop and return the Kitaru experiment id. "
         "Call this tool only when the next action of the Loop is `needs_change`. "
-        "Send `system_prompt` or `model`. The backend starts the first Run of the Experiment. " + POLL
+        "Send `system_prompt` or `model`. The backend starts the first Run of the Experiment. " + POLL + WARNINGS
     )
     async def evalve_loop_propose_experiment(
         loop_id: str,

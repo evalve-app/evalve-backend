@@ -206,6 +206,15 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
                 ):
                     self.assertIn(words, tools[name].description)
 
+        # sc-578: the three replies with `warnings` tell the coding agent to show each warning to the person.
+        for name in ("evalve_loop_start", "evalve_loop_status", "evalve_loop_propose_experiment"):
+            with self.subTest(tool=name):
+                for words in ("`warnings`", "Show each warning to the person", "The Loop continues"):
+                    self.assertIn(words, tools[name].description)
+        for name in ("evalve_loop_list", "evalve_loop_cancel", "evalve_loop_run_evidence", "evalve_loop_baseline_preview"):
+            with self.subTest(tool=name):
+                self.assertNotIn("`warnings`", tools[name].description)
+
         status = tools["evalve_loop_status"].description
         for words in (
             "Kitaru experiment id", "idle_deadline", "winner", "record a finished Run",

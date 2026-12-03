@@ -132,6 +132,16 @@ class FakeKitaru:
         created = self.tick().isoformat()
         return {"created": created, "updated": created}
 
+    def add_worker(self, name: str, claims: list[dict], *, job_id: str | None = None, platform: str = "bare",
+                   owner_id: str = "account-2", live: bool = True) -> dict:
+        """A worker that someone started outside the backend, for example on a laptop (sc-578)."""
+        worker_id = self._new_id("worker")
+        self.workers[worker_id] = {
+            "id": worker_id, "name": name, "owner_id": owner_id, "live": live, "runtime": {"platform": platform},
+            "scope": {"claims": claims, "selectors": None, "job_id": job_id},
+        }
+        return self.workers[worker_id]
+
     def requests_to(self, method: str, path_pattern: str) -> list[httpx.Request]:
         return [r for r in self.requests if r.method == method and re.fullmatch(path_pattern, r.url.path)]
 
@@ -296,6 +306,8 @@ class FakeKitaru:
             ("POST", r"/api/v1/experiment-runs/([^/]+)/cancel", self._cancel_run),
             ("GET", r"/api/v1/experiment-runs/([^/]+)/jobs", self._run_jobs),
             ("POST", r"/api/v1/workers", self._register_worker),
+            # Kitaru lists only live workers by default, and it does not filter by account.
+            ("GET", r"/api/v1/workers", lambda r: self._page(r, [w for w in self.workers.values() if w["live"]])),
             ("DELETE", r"/api/v1/workers/([^/]+)", self._delete_worker),
             ("GET", r"/api/v1/tasks", lambda r: self._page(r, self.tasks.values())),
             ("GET", r"/api/v1/replays", lambda r: self._page(r, self.replays.values())),
@@ -351,7 +363,8 @@ class FakeKitaru:
         if not valid:
             return httpx.Response(422, json={"detail": "Invalid worker."})
         worker_id = self._new_id("worker")
-        self.workers[worker_id] = {"id": worker_id, "name": body["name"], "scope": scope, "runtime": body["runtime"]}
+        self.workers[worker_id] = {"id": worker_id, "name": body["name"], "scope": scope, "runtime": body["runtime"],
+                                   "owner_id": "account-1", "live": True}
         self.worker_tokens[worker_id] = f"worker-token-value-{worker_id}"
         expires = self.tick() + WORKER_TOKEN_LIFETIME
         return httpx.Response(200, json={

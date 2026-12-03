@@ -7,6 +7,7 @@ Loop owner refreshes it: it records a finished Run and applies an end state, and
 import base64
 from collections.abc import Awaitable, Callable
 import json
+import logging
 import re
 from asyncio import to_thread
 from dataclasses import dataclass, field
@@ -27,6 +28,8 @@ from evalve_backend.loop_steps import LoopSteps, PreflightRejected, StepUnavaila
 from evalve_backend.preflight import inspect_baseline
 from evalve_backend.store import LoopStart, RunPlan, Store
 from evalve_backend.task_failures import task_summary
+
+logger = logging.getLogger(__name__)
 
 
 class LoopRoute(APIRoute):
@@ -295,6 +298,24 @@ async def _change_evidence(store: Store, loop: dict) -> dict:
     }
 
 
+async def _worker_warnings(request: Request, caller: Caller, loop: dict) -> list[str]:
+    """sc-578: the live workers outside the Loop that can take its tasks, read with the caller's credential.
+
+    Advisory only: the Loop continues, and Kitaru can still give a task to such a worker. Only the executor
+    `fargate` warns: there each worker of a Loop has a job scope. With the executor `kitaru`, the workers
+    that run a Loop have no job scope, so a warning would name them. A Loop that has ended has no task to
+    take. If Kitaru cannot give the worker list, the reply has no warning.
+    """
+    if request.app.state.executor != "fargate" or loop["status"] != "running":
+        return []
+    try:
+        workers = await KitaruApi(request.app.state.kitaru, caller.credential).list_workers()
+        return loop_rules.worker_warnings(workers, loop["preflight"]["agent_version_id"])
+    except (KitaruTransient, KitaruRejected, KeyError, TypeError, AttributeError) as error:
+        logger.warning("The worker list could not be read for a Loop reply (%s).", type(error).__name__)
+        return []
+
+
 async def _detail(store: Store, loop: dict, request: Request) -> dict:
     decision = _choose(loop) if loop["status"] == "running" else None
     needs = None
@@ -415,6 +436,7 @@ async def start_loop(
         raise HTTPException(422, loop["reason"] or "The Loop ended before the Control Run started.")
     return {
         **await _detail(store, loop, request),
+        "warnings": await _worker_warnings(request, caller, loop),
         "worst_case": loop_rules.worst_case(loop["config"], loop_rules.dollars(loop["preflight"]["control_estimate_usd"])),
     }
 
@@ -484,7 +506,7 @@ async def loop_status(loop_id: str, request: Request, caller: SignedIn, store: L
     if owned and steps is not None and not moved:
         # A drive or a refresh also does this. It changes nothing that the status shows.
         await _step(steps.delete_workers(caller.id, loop_id, caller.credential))
-    return await _detail(store, loop, request)
+    return {**await _detail(store, loop, request), "warnings": await _worker_warnings(request, caller, loop)}
 
 
 @router.get(
@@ -526,7 +548,7 @@ def _existing_experiment(loop: dict, number: int, override: dict) -> dict | None
     responses=errors(403, 404, 409),
 )
 async def propose_experiment(
-    loop_id: str, body: models.ProposeExperiment, caller: SignedIn, store: LoopStore, steps: Steps,
+    loop_id: str, body: models.ProposeExperiment, request: Request, caller: SignedIn, store: LoopStore, steps: Steps,
 ):
     """Accept one proposed change and start the Experiment's first Run.
 
@@ -594,7 +616,10 @@ async def propose_experiment(
                 "To try a different prompt/model pair, propose a new Experiment."
             ),
         }
-    return {"experiment_id": experiment_id, "base_experiment": accepted.get("base_experiment"), "notice": notice}
+    return {
+        "experiment_id": experiment_id, "base_experiment": accepted.get("base_experiment"), "notice": notice,
+        "warnings": await _worker_warnings(request, caller, loop),
+    }
 
 
 @router.post("/{loop_id}/cancel", response_model=models.LoopDetail, responses=errors(404))
