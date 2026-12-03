@@ -371,7 +371,7 @@
                 "enum": [
                   "passed",
                   "already_passing",
-                  "max_runs",
+                  "max_experiments",
                   "budget_reached",
                   "stopped_idle",
                   "stopped_by_user",
@@ -556,7 +556,7 @@
                 "enum": [
                   "passed",
                   "already_passing",
-                  "max_runs",
+                  "max_experiments",
                   "budget_reached",
                   "stopped_idle",
                   "stopped_by_user",
@@ -731,7 +731,7 @@
                 "enum": [
                   "passed",
                   "already_passing",
-                  "max_runs",
+                  "max_experiments",
                   "budget_reached",
                   "stopped_idle",
                   "stopped_by_user",
@@ -812,6 +812,162 @@
           "winner"
         ],
         "title": "LoopReport",
+        "type": "object"
+      },
+      "LoopStarted": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "experiments": {
+            "items": {
+              "$ref": "#/components/schemas/ExperimentSummary"
+            },
+            "title": "Experiments",
+            "type": "array"
+          },
+          "loop_id": {
+            "title": "Loop Id",
+            "type": "string"
+          },
+          "loop_task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoopTaskStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "needs": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NeedsChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoopNext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "passed",
+                  "already_passing",
+                  "max_experiments",
+                  "budget_reached",
+                  "stopped_idle",
+                  "stopped_by_user",
+                  "error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "owner_account_id": {
+            "title": "Owner Account Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "runs": {
+            "$ref": "#/components/schemas/RunCount"
+          },
+          "setup": {
+            "$ref": "#/components/schemas/StartLoop-Output"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "spend": {
+            "$ref": "#/components/schemas/Spend"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "winner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WinningChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "worst_case": {
+            "$ref": "#/components/schemas/WorstCase"
+          }
+        },
+        "required": [
+          "loop_id",
+          "name",
+          "slug",
+          "agent_id",
+          "owner_account_id",
+          "status",
+          "outcome",
+          "reason",
+          "created_at",
+          "updated_at",
+          "setup",
+          "next",
+          "needs",
+          "spend",
+          "runs",
+          "experiments",
+          "winner",
+          "worst_case"
+        ],
+        "title": "LoopStarted",
         "type": "object"
       },
       "LoopTaskStatus": {
@@ -1074,6 +1230,7 @@
       "RunCount": {
         "properties": {
           "max": {
+            "description": "Maximum complete Runs from the settings. Incomplete retries can make used exceed this projection.",
             "title": "Max",
             "type": "integer"
           },
@@ -1493,18 +1650,53 @@
             ],
             "title": "Hypothesis"
           },
-          "max_runs": {
-            "title": "Max Runs",
+          "k": {
+            "default": 3,
+            "description": "The k of mean pass^k, fixed after start. Must not exceed n.",
+            "minimum": 1.0,
+            "title": "K",
             "type": "integer"
+          },
+          "max_experiments": {
+            "description": "The limit on changed Experiments. The Control Experiment does not count.",
+            "minimum": 1.0,
+            "title": "Max Experiments",
+            "type": "integer"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Runs per set of an Experiment, fixed after start. If omitted, preflight chooses 10 for fewer than 10 cohort sessions, 5 for 10 to 50, and 3 for more than 50. Confirmation is a second set of n Runs.",
+            "title": "N"
           },
           "name": {
             "minLength": 1,
             "title": "Name",
             "type": "string"
           },
-          "required_consecutive_greens": {
-            "title": "Required Consecutive Greens",
-            "type": "integer"
+          "target": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The optional Target for mean pass^k.",
+            "title": "Target"
           },
           "tool_policy": {
             "$ref": "#/components/schemas/ToolPolicy"
@@ -1517,8 +1709,7 @@
           "tool_policy",
           "allowed_changes",
           "allowed_models",
-          "required_consecutive_greens",
-          "max_runs",
+          "max_experiments",
           "budget_usd"
         ],
         "title": "StartLoop",
@@ -1624,18 +1815,48 @@
             ],
             "title": "Hypothesis"
           },
-          "max_runs": {
-            "title": "Max Runs",
+          "k": {
+            "default": 3,
+            "description": "The k of mean pass^k, fixed after start. Must not exceed n.",
+            "minimum": 1.0,
+            "title": "K",
             "type": "integer"
+          },
+          "max_experiments": {
+            "description": "The limit on changed Experiments. The Control Experiment does not count.",
+            "minimum": 1.0,
+            "title": "Max Experiments",
+            "type": "integer"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Runs per set of an Experiment, fixed after start. If omitted, preflight chooses 10 for fewer than 10 cohort sessions, 5 for 10 to 50, and 3 for more than 50. Confirmation is a second set of n Runs.",
+            "title": "N"
           },
           "name": {
             "minLength": 1,
             "title": "Name",
             "type": "string"
           },
-          "required_consecutive_greens": {
-            "title": "Required Consecutive Greens",
-            "type": "integer"
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The optional Target for mean pass^k.",
+            "title": "Target"
           },
           "tool_policy": {
             "$ref": "#/components/schemas/ToolPolicy"
@@ -1648,8 +1869,7 @@
           "tool_policy",
           "allowed_changes",
           "allowed_models",
-          "required_consecutive_greens",
-          "max_runs",
+          "max_experiments",
           "budget_usd"
         ],
         "title": "StartLoop",
@@ -1767,6 +1987,26 @@
           "change"
         ],
         "title": "WinningChange",
+        "type": "object"
+      },
+      "WorstCase": {
+        "properties": {
+          "estimated_cost_usd": {
+            "description": "Planning estimate: runs times the initial Control Run estimate, independent of the budget. Excludes incomplete retries, AWS infrastructure and LLM judge costs. Later prompts and models can cost more.",
+            "title": "Estimated Cost Usd",
+            "type": "string"
+          },
+          "runs": {
+            "description": "Maximum complete Runs: n * (1 + 2 * max_experiments). Incomplete retries do not count.",
+            "title": "Runs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runs",
+          "estimated_cost_usd"
+        ],
+        "title": "WorstCase",
         "type": "object"
       }
     },
@@ -2061,7 +2301,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LoopDetail"
+                  "$ref": "#/components/schemas/LoopStarted"
                 }
               }
             },
@@ -2071,7 +2311,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/LoopDetail"
+                  "$ref": "#/components/schemas/LoopStarted"
                 }
               }
             },

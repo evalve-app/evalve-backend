@@ -15,7 +15,7 @@ LOOP = {"loop_id": "loop-1", "status": "running", "next": {"action": "collect"}}
 START = {
     "name": "Refund policy", "cohort_version_id": "cohort-1", "evaluators": [{"ref": "policy"}],
     "tool_policy": {"default": {"type": "recorded"}}, "allowed_changes": ["system_prompt"],
-    "allowed_models": [], "required_consecutive_greens": 2, "max_runs": 6, "budget_usd": "5",
+    "allowed_models": [], "n": 2, "k": 2, "max_experiments": 6, "budget_usd": "5",
 }
 
 

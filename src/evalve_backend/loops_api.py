@@ -132,6 +132,8 @@ def _setup(body: models.StartLoop) -> dict:
     cfg["budget_usd"] = _decimal_string(body.budget_usd)
     if body.control_estimate_usd is not None:
         cfg["control_estimate_usd"] = _decimal_string(body.control_estimate_usd)
+    if body.target is not None:
+        cfg["target"] = _decimal_string(body.target)
     try:
         cfg = loop_rules.validate_config(cfg)
     except loop_rules.ConfigError as error:
@@ -209,7 +211,8 @@ def _totals(loop: dict) -> dict:
     recorded, accounted = loop_rules.accounted_spend(loop)
     return {
         "spend": {"recorded_usd": recorded, "accounted_usd": accounted, "budget_usd": loop["config"]["budget_usd"]},
-        "runs": {"used": sum(len(e["runs"]) for e in loop["experiments"]), "max": loop["config"]["max_runs"]},
+        "runs": {"used": sum(len(e["runs"]) for e in loop["experiments"]),
+                 "max": loop_rules.complete_run_limit(loop["config"])},
         "winner": _winner(loop),
     }
 
@@ -284,8 +287,8 @@ async def _submit_first(
 
 
 @router.post(
-    "", status_code=201, response_model=models.LoopDetail,
-    responses={200: {"model": models.LoopDetail, "description": "Start request replayed"}, **errors(403, 409)},
+    "", status_code=201, response_model=models.LoopStarted,
+    responses={200: {"model": models.LoopStarted, "description": "Start request replayed"}, **errors(403, 409)},
 )
 async def start_loop(
     body: models.StartLoop, response: Response, request: Request, caller: SignedIn, store: LoopStore, steps: Steps,
@@ -306,6 +309,11 @@ async def start_loop(
             prepared = await _step(_execution(steps).preflight(config, caller.account, caller.credential))
         except PreflightRejected as error:
             raise HTTPException(422, str(error)) from None
+        config["n"] = prepared.preflight["n"]
+        affordability = loop_rules.plan_submission(config, {}, {"accounted_cost_usd": "0"},
+                                                   prepared.first_run.estimated_cost_usd)
+        if "budget_stop" in affordability:
+            raise HTTPException(422, affordability["budget_stop"])
         slug = re.sub(r"[^a-z0-9]+", "-", config["name"].lower()).strip("-")
         start = LoopStart(caller.id, config["name"], slug, prepared.agent_id, config, prepared.preflight,
                           idempotency_key, request_hash)
@@ -321,7 +329,10 @@ async def start_loop(
         response.status_code = 200
     elif loop["experiments"][0]["runs"][0]["run_id"] is None:
         raise HTTPException(422, loop["reason"] or "The Loop ended before the Control Run started.")
-    return await _detail(store, loop, request)
+    return {
+        **await _detail(store, loop, request),
+        "worst_case": loop_rules.worst_case(loop["config"], loop_rules.dollars(loop["preflight"]["control_estimate_usd"])),
+    }
 
 
 @router.get("", response_model=models.LoopList)

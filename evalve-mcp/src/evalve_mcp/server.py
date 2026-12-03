@@ -9,7 +9,7 @@ from importlib.metadata import version as package_version
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
 from evalve_mcp.backend import Backend, checked_server_url
 from evalve_mcp.setup import SetupError, write_entry
@@ -105,9 +105,11 @@ def build_server(backend: Backend) -> FastMCP:
         tool_policy: ToolPolicy,
         allowed_changes: Annotated[list[ChangeType], Field(description="The types of change that an Experiment can make.")],
         allowed_models: Annotated[list[str], Field(description="The model IDs that a `model` change can use.")],
-        required_consecutive_greens: Annotated[int, Field(description="The number of green runs in sequence that a change must get to pass.")],
-        max_runs: Annotated[int, Field(description="The maximum number of runs for the full Loop.")],
+        max_experiments: Annotated[StrictInt, Field(ge=1, description="The limit on changed Experiments, excluding the Control Experiment.")],
         budget_usd: Money,
+        n: Annotated[StrictInt | None, Field(ge=1, description="Runs per set of an Experiment. Omit for the cohort-size default.")] = None,
+        k: Annotated[StrictInt, Field(ge=1, description="The k of mean pass^k. Must not exceed n.")] = 3,
+        target: Annotated[StrictFloat | str | None, Field(description="Optional Target for mean pass^k, between 0 and 1 inclusive.")] = None,
         agent_version: str | None = None,
         control_model: str | None = None,
         control_prompt: str | None = None,
@@ -118,7 +120,7 @@ def build_server(backend: Backend) -> FastMCP:
         return await backend.start_loop(_body(
             name=name, cohort_version_id=cohort_version_id, evaluators=evaluators, tool_policy=tool_policy,
             allowed_changes=allowed_changes, allowed_models=allowed_models,
-            required_consecutive_greens=required_consecutive_greens, max_runs=max_runs, budget_usd=budget_usd,
+            max_experiments=max_experiments, budget_usd=budget_usd, n=n, k=k, target=target,
             agent_version=agent_version, control_model=control_model, control_prompt=control_prompt,
             control_estimate_usd=control_estimate_usd, hypothesis=hypothesis, allow_live_tools=allow_live_tools,
         ))

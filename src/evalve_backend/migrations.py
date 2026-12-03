@@ -144,6 +144,20 @@ MIGRATIONS = (
             ) ORDER BY t.attempt DESC LIMIT 1
         ) WHERE r.run_id IS NOT NULL AND r.result IS NULL;
     """),
+    # The epic is released together. Later Experiment-state changes extend this unreleased version.
+    (6, """
+        ALTER TABLE loops DROP CONSTRAINT loops_check;
+        ALTER TABLE loops ADD CONSTRAINT loops_check CHECK (
+            (status = 'running' AND outcome IS NULL)
+            OR (outcome IS NOT NULL AND (
+                (status = 'completed' AND outcome IN (
+                    'passed', 'already_passing', 'max_experiments', 'budget_reached', 'stopped_idle'
+                ))
+                OR (status = 'cancelled' AND outcome = 'stopped_by_user')
+                OR (status = 'failed' AND outcome = 'error')
+            ))
+        );
+    """),
 )
 
 

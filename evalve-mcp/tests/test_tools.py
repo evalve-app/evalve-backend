@@ -52,6 +52,52 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(first)
         self.assertEqual(first, second)
 
+    async def test_start_omits_n_and_target_so_the_backend_can_choose_n(self):
+        body = {key: value for key, value in START.items() if key not in ("n", "k")}
+        fake = FakeBackend(answer(201))
+        async with session(fake) as client:
+            result = await client.call_tool("evalve_loop_start", body)
+        self.assertFalse(result.isError)
+        self.assertEqual(fake.bodies(), [body | {"k": 3, "allow_live_tools": False}])
+
+    async def test_start_forwards_an_exact_target_and_returns_the_projection_without_change(self):
+        projection = LOOP | {"worst_case": {"runs": 65, "estimated_cost_usd": "6.50"}}
+        fake = FakeBackend(answer(201, projection))
+        async with session(fake) as client:
+            result = await client.call_tool("evalve_loop_start", START | {"target": "0.750000000000000001"})
+        self.assertFalse(result.isError)
+        self.assertEqual(fake.bodies()[0]["target"], "0.750000000000000001")
+        self.assertEqual(json.loads(text(result)), projection)
+
+    async def test_start_refuses_nonpositive_counts_and_booleans_without_calling_the_backend(self):
+        fake = FakeBackend()
+        async with session(fake) as client:
+            for field in ("n", "k", "max_experiments"):
+                for value in (0, True):
+                    with self.subTest(field=field, value=value):
+                        result = await client.call_tool("evalve_loop_start", START | {field: value})
+                        self.assertTrue(result.isError)
+        self.assertEqual(fake.requests, [])
+
+    async def test_start_refuses_boolean_targets_without_calling_the_backend(self):
+        fake = FakeBackend()
+        async with session(fake) as client:
+            for target in (False, True):
+                with self.subTest(target=target):
+                    result = await client.call_tool("evalve_loop_start", START | {"target": target})
+                    self.assertTrue(result.isError)
+                    self.assertIn("target", text(result))
+        self.assertEqual(fake.requests, [])
+
+    async def test_start_accepts_numeric_target_boundaries_and_fractional_targets(self):
+        fake = FakeBackend()
+        async with session(fake) as client:
+            for target in (0, 1, 0.5):
+                with self.subTest(target=target):
+                    result = await client.call_tool("evalve_loop_start", START | {"target": target})
+                    self.assertFalse(result.isError)
+        self.assertEqual([body["target"] for body in fake.bodies()], [0, 1, 0.5])
+
     async def test_a_second_start_call_sends_a_new_idempotency_key(self):
         fake = FakeBackend(answer(201), answer(201))
         async with session(fake) as client:

@@ -204,7 +204,7 @@ class CollectTest(RunWorkersTest):
         self.assertLess(last_evidence, first_delete)
 
     def test_a_delete_that_fails_does_not_fail_the_collect_and_the_next_call_deletes_the_worker(self):
-        loop_id = self.started(required_consecutive_greens=3)
+        loop_id = self.started(n=3)
         self.finish("green")
         self.kitaru.fail("DELETE", ONE_WORKER, 503)
         detail = self.status(loop_id, SESSION)
@@ -220,7 +220,7 @@ class CollectTest(RunWorkersTest):
         self.assertEqual(len(self.kitaru.requests_to("DELETE", ONE_WORKER)), 3)
 
     def test_a_call_after_the_loop_ended_deletes_a_worker_that_is_left(self):
-        loop_id = self.started(required_consecutive_greens=1)
+        loop_id = self.started(n=1, k=1)
         self.finish("green")
         # Worker cleanup has one attempt on the ending call, after task shutdown.
         self.kitaru.fail("DELETE", ONE_WORKER, 503)
@@ -312,7 +312,7 @@ class WorkerTokenTest(RunWorkersTest):
 
 class ExecutorSettingKitaruTest(StepsTest):
     def test_with_the_kitaru_executor_no_worker_is_registered_and_no_run_has_a_deadline(self):
-        loop_id = self.started(required_consecutive_greens=3)
+        loop_id = self.started(n=3)
         self.store.add_loop_task(ACCOUNT, loop_id, SECRET_HASH)
         poll = self.store.record_poll(loop_id, SECRET_HASH, 1, datetime.now(timezone.utc))
         self.assertEqual((poll.run_deadline, poll.assignments), (None, ()))

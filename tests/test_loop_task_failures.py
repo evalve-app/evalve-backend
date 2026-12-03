@@ -160,16 +160,17 @@ class LoopTaskFailuresTest(test_steps.StepsTest):
 
     def test_temporary_describe_failure_changes_no_counter_and_does_not_extend_the_run_deadline(self):
         self.queue_launch()
-        loop_id = self.started(max_runs=1, required_consecutive_greens=1)
+        loop_id = self.started(max_experiments=1, n=1, k=1)
         before = self.store.list_loop_tasks(loop_id)
         self.stub.add_client_error("describe_tasks", "ServerException", http_status_code=503)
         self.assertEqual(self.status(loop_id)["status"], "running")
         self.assertEqual(self.store.list_loop_tasks(loop_id), before)
-        self.store._loops[loop_id]["experiments"][0]["runs"][0]["deadline_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
-        self.stub.add_response("stop_task", {})
-        detail = self.status(loop_id)
-        self.assertEqual(detail["outcome"], "max_runs")
+        expired = datetime.now(timezone.utc) - timedelta(seconds=1)
+        self.store._loops[loop_id]["experiments"][0]["runs"][0]["deadline_at"] = expired
+        detail = self.status(loop_id, test_steps.SESSION)
+        self.assertEqual((detail["status"], detail["next"]["action"]), ("running", "retry"))
         self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["outcome"], "incomplete")
+        self.assertEqual(self.stored(loop_id)["experiments"][0]["runs"][0]["deadline_at"], expired)
         self.stub.assert_no_pending_responses()
 
     def test_describe_permission_refusal_is_terminal(self):
@@ -619,17 +620,16 @@ print(f"drained after {len(signals)} signal", flush=True)
         self.assertEqual(self.launch.call_count, 1)
         self.stub.assert_no_pending_responses()
 
-    def test_an_unclaimed_incomplete_run_uses_zero_budget_but_reaches_the_run_cap(self):
+    def test_an_unclaimed_incomplete_run_uses_zero_budget_and_leaves_the_control_ready_to_retry(self):
         self.queue_launch()
-        loop_id = self.started(max_runs=1, required_consecutive_greens=1)
+        loop_id = self.started(max_experiments=1, n=1, k=1)
         self.ready(loop_id)
         self.finish("incomplete", cost="0.25")
         for task in self.kitaru.tasks.values():
             if task["kind"] == "agent":
                 task["attempt"] = 0
-        self.stub.add_response("stop_task", {})
         detail = self.status(loop_id, test_steps.SESSION)
-        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "max_runs"))
+        self.assertEqual((detail["status"], detail["outcome"], detail["next"]["action"]), ("running", None, "retry"))
         self.assertEqual(detail["spend"]["accounted_usd"], "0")
         self.assertEqual(detail["spend"]["recorded_usd"], "0.25")
         self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["claimed_agent_tasks"], 0)

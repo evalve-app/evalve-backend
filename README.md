@@ -19,6 +19,50 @@ The [Loop API contract](openapi/evalve-backend.json) covers start, list, status,
 
 A Loop moves forward only when its owner calls: a start, a status call, a change, or a cancel. Each call takes the Loop's lock, does at most one step in Kitaru with the caller's own key, and returns. The backend has no Kitaru key and no background task, and it never stores or logs the caller's key. When Kitaru can't answer, the call returns `503` and the next call tries again. When another call holds the Loop's lock, a status call returns the stored state.
 
+## Loop start settings
+
+`POST /evalve/v1/loops` accepts `n`, `k`, `target`, `max_experiments`, and the existing `budget_usd`.
+The settings `required_consecutive_greens` and `max_runs` are no longer accepted.
+
+- `n` is the number of Runs in a set of an Experiment. It is optional: preflight chooses 10 for a cohort
+  with fewer than 10 sessions, 5 for 10 to 50 sessions inclusive, and 3 for more than 50 sessions.
+  The backend saves the chosen value in `setup.n`. Confirmation is a second set of `n` Runs.
+- `k` defaults to 3. Both `n` and `k` must be positive integers, and `k` must not exceed the supplied or
+  chosen `n`. Both values are fixed after start.
+- `target` is an optional Target for mean pass^k, between 0 and 1 inclusive. A decimal string preserves
+  the value exactly.
+- `max_experiments` is a required positive integer with no default. The Control Experiment does not
+  count for this limit. Its replacement outcome is `max_experiments`.
+- The positive budget remains a check before each Run. A start whose first Control Run estimate exceeds
+  the budget gets `422` before any Loop is saved, Experiment is created in Kitaru, or Run starts.
+  A budget that covers the first Run need not cover the entire Control Experiment or the projection.
+
+Both a successful start (`201`) and an identical retry (`200`) return `worst_case`, in addition to the
+Loop detail. For `n = 5`, `max_experiments = 6`, and an initial Run estimate of $0.10:
+
+```json
+{"worst_case": {"runs": 65, "estimated_cost_usd": "6.50"}}
+```
+
+`runs` is `n * (1 + 2 * max_experiments)`: the Control Experiment, plus an initial set and possible
+Confirmation for each changed Experiment. It counts complete Runs only. `estimated_cost_usd` multiplies
+that count by the initial Control Run estimate, which is the larger of the applicable recorded cost
+and the supplied estimate. It is a planning estimate, separate from the budget; later prompts and
+models can cost more. It excludes incomplete retries, AWS infrastructure, and LLM judge costs. There
+is no time estimate. `runs.max` in Loop details and reports gives the same complete-Run projection,
+so incomplete retries can make `runs.used` exceed it.
+
+Start retries keep the same `Idempotency-Key` and settings. A retry with omitted `n` returns the saved
+value and original projection without another preflight. Adding an explicit `n` to that retry changes
+the input and gets `409`, even if it matches the value that preflight chose.
+
+This is SC-609 of the Loop-rules epic, released together with its follow-up stories. Mean pass^k
+scoring (SC-611), waiting for a Target (SC-612), Confirmation (SC-613), and the revised incomplete-Run
+rules (SC-616) are not implemented here. Until those changes land, the execution code retains its
+existing green-Run pass rule using `n`. The new settings and outcome need a fresh database; this
+change does not convert saved Loops from the previous rules. Migration 6 starts the epic's one
+unreleased schema migration; later stories extend it before the shared release.
+
 ## Evalve MCP
 
 `evalve-mcp` is a second package in this repository, in [`evalve-mcp/`](evalve-mcp). It is a local MCP server through which a Teammate's coding agent runs Loops. The coding agent starts it as a subprocess on the Teammate's machine. It calls this backend over HTTPS with the Teammate's own Kitaru key. It has no Loop rules, it does not import the backend code, and it never runs on AWS.
@@ -140,7 +184,7 @@ Authorization: EvalveLoopTask <secret>
 - **A Run has a deadline:** the expiry of its first worker token. Kitaru sets the lifetime (`KITARU_SERVER_WORKER_TOKEN_LIFETIME_SECONDS`, 3600 s by default). After the deadline, the next call from the Loop owner cancels a Run that is still open and records it as incomplete. A Run that finished before the deadline gets its score.
 - **Loop tasks have separate failure limits.** Three failed starts in a row end the Loop as `failed` / `error`; an accepted Supervisor poll resets this sequence. Non-throttling AWS 4xx refusals, unsupported Supervisor contracts, and the dedicated missing-Supervisor launch signal end it immediately. Generic exit code 2 is retryable. The backend launch check reserves its missing-file signal by remapping a Supervisor exit with the same code to an ordinary failure. It forwards shutdown signals once and waits for the Supervisor to finish draining its workers.
 - **One Run can use three Loop tasks.** The initial task and two replacements count, including replacements that fail to start. After the third becomes unavailable, the backend cancels the Run and records it as `incomplete`. Each Run pins its initial task attempt in the database, including a reused task. If a lost or failed submission settles without creating a Kitaru Run after this allowance is exhausted, the Loop ends as `failed` / `error` with the task-limit reason.
-- **Incomplete Runs have claim-based budget accounting.** Zero is charged to the Loop budget only when every agent task is proven unclaimed using Kitaru’s `attempt` field. Requeued tasks still count as claimed. Claimed or unknown history is charged at least the estimate; recorded provider cost remains visible. The Run still counts toward the Run cap and the two-incomplete limit. This accounting does not waive AWS or provider charges.
+- **Incomplete Runs have claim-based budget accounting.** Zero is charged to the Loop budget only when every agent task is proven unclaimed using Kitaru’s `attempt` field. Requeued tasks still count as claimed. Claimed or unknown history is charged at least the estimate; recorded provider cost remains visible. An incomplete Run is outside the complete-Run projection and still counts toward the two-incomplete limit. This accounting does not waive AWS or provider charges.
 - **Status includes `loop_task`** with the saved state, consecutive failed starts, limit, and retry message; it is null with the `kitaru` executor. A driving call inspects a task in ECS at most once when its poll is stale. Temporary ECS status failures defer replacement without changing counters or extending the Run deadline. Dashboard reads do not launch, inspect, or replace tasks.
 - **The collect checks which worker ran each task (the `worker_id` check).** With the executor setting `fargate`, a Run that the score made green or red is checked before its result is stored. The backend reads the jobs of the Run and the tasks of each job from Kitaru. A task with the kind `agent` or `evaluator` and the status `completed` must have the worker that the backend registered for its job. If one task does not, the Run is `incomplete`, and its result has `foreign_tasks` (the number of such tasks) and a `run_error` that tells the Loop owner which workers to stop. If Kitaru cannot answer, the call answers 503 and stores no result, and the next call collects the Run. If Kitaru refuses the task list, the Loop ends as `failed`. A task shows only the worker of its last attempt.
 - **The call that collects a Run erases its worker tokens and then deletes its workers in Kitaru.** When Kitaru cannot delete a worker, each later call from the Loop owner tries again. The call that ends a Loop cancels a Run that is still open and deletes each worker that is left. The backend never logs a worker token.
@@ -254,6 +298,11 @@ curl -H "Authorization: Bearer $KITARU_API_KEY" http://127.0.0.1:8100/evalve/v1/
 ## Shutdown and restore
 
 `evalve down` stops the server and takes a final snapshot of the PostgreSQL instance before destroying the infrastructure. The snapshot includes the separate `evalve` database alongside Kitaru's database. Restoring from that snapshot recovers the Loop state committed when the snapshot was taken. When the backend starts, it applies only schema versions missing from the restored database.
+
+That restore requires compatible Loop rules. The shared Loop-rules release requires a fresh database;
+do not restore a snapshot containing Loops from before that release into it. The historical
+[end state check](docs/runbooks/loop-ends-check.md) and [live check](docs/runbooks/loop-steps-live-check.md)
+apply only to releases with the earlier green-Run rules, as their version-scope notes explain.
 
 ## Tests
 

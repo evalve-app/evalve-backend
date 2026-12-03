@@ -25,7 +25,7 @@ def config(**changes) -> dict:
         "name": "Support loop", "cohort_version_id": COHORT_VERSION_ID,
         "evaluators": [{"ref": "policy@1", "params": {"strict": True}}],
         "tool_policy": {"default": {"type": "replay"}}, "allowed_changes": ["system_prompt"],
-        "required_consecutive_greens": 2, "max_runs": 6, "budget_usd": "2.00",
+        "n": 2, "k": 2, "max_experiments": 6, "budget_usd": "2.00",
     }
     return loop_rules.validate_config(form | changes)
 

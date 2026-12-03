@@ -22,7 +22,7 @@ POLL = {"contract_version": 1, "last": False}
 PLAN = RunPlan(Decimal("0.20"), "cohort-v1", "agent-v1", datetime(2026, 11, 25, 9, tzinfo=timezone.utc))
 START = LoopStart(
     OWNER, "Triage", "triage", "agent-1",
-    {"required_consecutive_greens": 2, "max_runs": 10, "budget_usd": "1.00"},
+    {"n": 2, "k": 2, "max_experiments": 10, "budget_usd": "1.00"},
     {"agent_version_id": PLAN.agent_version_id, "control_estimate_usd": "0.20"},
     "start-1", "request-hash",
 )

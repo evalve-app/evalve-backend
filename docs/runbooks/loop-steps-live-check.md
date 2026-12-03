@@ -1,5 +1,12 @@
 # Live check: one Loop on the AWS Kitaru server
 
+> **Version scope: releases before SC-609 and the Loop-rules epic.** This is a historical runbook for
+> the green-Run API and its dashboard description format. The start example uses the removed
+> `required_consecutive_greens` and `max_runs` settings. Use a matching released backend, Evalve MCP,
+> and dashboard from before the epic; do not run these steps against checkouts containing SC-609 or the
+> Loop-rules release. See [Loop start settings](../../README.md#loop-start-settings) for the current
+> contract. Its live check must use the completed scoring and dashboard behavior of the shared release.
+
 This checks the last two acceptance criteria of sc-268, which need a real Kitaru server:
 
 1. With the backend run locally against the AWS Kitaru server, a one-green Loop ends in `completed`, and the dashboard still shows it.

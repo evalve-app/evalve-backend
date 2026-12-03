@@ -156,6 +156,11 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     members = await _read(api.list_cohort_sessions(cfg["cohort_version_id"]), "The cohort version was not found.")
     if not members or len({m["id"] for m in members}) != cohort_version["session_count"]:
         raise PreflightRejected("Could not read the complete nonempty cohort membership.")
+    n = cfg.get("n") if cfg.get("n") is not None else loop_rules.default_n(len(members))
+    try:
+        loop_rules.validate_run_counts(n, cfg["k"])
+    except loop_rules.ConfigError as error:
+        raise PreflightRejected(str(error)) from None
 
     version = await _agent_version(api, cfg, agent_id, members)
     spec = version["run_spec"]
@@ -175,7 +180,7 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     checked = {
         "server_url": kitaru_url, "agent_id": agent_id, "agent_version": ref,
         "agent_version_id": version["id"], "run_spec_hash": run_spec_hash(version),
-        "cohort_version_id": cfg["cohort_version_id"], "cohort_size": len(members),
+        "cohort_version_id": cfg["cohort_version_id"], "cohort_size": len(members), "n": n,
         "members": {m["id"]: m.get("name") or m["id"] for m in members},
         "evaluators": [f"{e['evaluator']}@{e['version']}" for e in evaluators], "evaluator_specs": evaluators,
         "control_estimate_usd": str(estimate),
