@@ -1268,7 +1268,7 @@ class LoopResultTest(StepsTest):
                          ("max_experiments", None, False))
         best = {"experiment": 1, "experiment_id": detail["experiments"][1]["experiment_id"],
                 "override": {"system_prompt": CHANGE["system_prompt"], "model": CONTROL_MODEL}, "change": CHANGE["change"],
-                "mean": "0.6667", "runs": 3, "control_mean": "0.5000", "control_runs": 3}
+                "mean": "0.6666666666666666666666666667", "runs": 3, "control_mean": "0.5000", "control_runs": 3}
         self.assertEqual(detail["best_experiment"], best)
         self.assertEqual(self.report(loop_id)["best_experiment"], best)
 
@@ -1367,8 +1367,8 @@ class IdleLimitTest(StepsTest):
         self.assertEqual(len(self.kitaru.runs), 3)
 
 
-class TargetWaitTest(StepsTest):
-    """A Loop with no target waits after the Control Experiment until the Loop owner sets one (sc-612)."""
+class TargetAtStartTest(StepsTest):
+    """A fixed start-time target leaves only the wait for the first change (sc-646)."""
 
     def control(self, *outcomes, **settings) -> str:
         """Start a Loop and play its Control Experiment, one Run for each outcome (n is 2)."""
@@ -1378,34 +1378,21 @@ class TargetWaitTest(StepsTest):
             self.status(loop_id)
         return loop_id
 
-    def set_target(self, loop_id, target, headers=OWNER):
-        return self.api.post(f"{LOOPS}/{loop_id}/target", headers=headers, json={"target": target})
-
     def older(self, loop_id, hours) -> None:
         self.store._loops[loop_id]["waiting_since"] -= timedelta(hours=hours)
 
-    def test_a_loop_with_no_target_waits_for_one_after_the_control_experiment_and_starts_no_experiment(self):
+    def test_a_loop_below_the_default_target_asks_for_its_first_change_immediately(self):
         loop_id = self.control("pass", "fail")
         detail = self.status(loop_id)
-        self.assertEqual(detail["next"]["action"], "needs_target")
-        self.assertEqual(detail["setup"]["control_prompt"], START["control_prompt"])
-        self.assertIsNotNone(detail["setup"]["control_model"])
-        self.assertIsNone(detail["needs"])
-        self.assertEqual(len(self.kitaru.runs), 2)
-        reply = self.propose(loop_id)
-        self.assertEqual((reply.status_code, reply.json()), (409, {"detail": "The Loop is not waiting for this Experiment."}))
+        self.assertEqual(detail["next"]["action"], "needs_change")
+        self.assertEqual(Decimal(detail["setup"]["target"]), Decimal("1.0"))
+        self.assertIsNotNone(detail["needs"]["idle_deadline"])
+        self.assertEqual(detail["experiments"][0]["mean"], "0.5000")
+        self.assertEqual([session["group"] for session in detail["experiments"][0]["sessions"]],
+                         ["inconsistent", "consistent_pass"])
         self.assertEqual((len(self.kitaru.runs), len(self.kitaru.experiments)), (2, 1))
-
-    def test_the_status_shows_the_mean_and_the_group_of_each_session_while_the_loop_waits(self):
-        loop_id = self.control("pass", "fail")
-        waiting = self.status(loop_id)["needs_target"]
-        # The first session passed one of two Runs (pass^2 = 0), the second passed both (pass^2 = 1).
-        self.assertEqual(waiting["control_mean"], "0.5000")
-        self.assertEqual(waiting["sessions"], [
-            {"session_id": "recorded-1", "group": "inconsistent"},
-            {"session_id": "recorded-2", "group": "consistent_pass"},
-        ])
-        self.assertIsNotNone(waiting["idle_deadline"])
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        self.assertEqual(len(self.kitaru.runs), 3)
 
     def test_each_experiment_shows_its_state_its_mean_and_each_session(self):
         loop_id = self.control("pass")
@@ -1426,79 +1413,21 @@ class TargetWaitTest(StepsTest):
         self.assertEqual([run["result"]["outcome"] for run in complete["runs"]], ["complete", "complete"])
         self.assertEqual([run["result"]["passed"] for run in complete["runs"]], [2, 1])
 
-    def test_the_target_is_set_and_the_loop_waits_for_its_first_change(self):
+    def test_the_first_change_deadline_starts_at_the_final_control_collect_and_does_not_restart(self):
         loop_id = self.control("pass", "fail")
-        reply = self.set_target(loop_id, 0.9)
-        self.assertEqual(reply.status_code, 200, reply.text)
-        self.assertEqual((reply.json()["next"]["action"], reply.json()["setup"]["target"]), ("needs_change", "0.9"))
-        self.assertIsNone(reply.json()["needs_target"])
-        # Setting the target starts no Run.
-        self.assertEqual(len(self.kitaru.runs), 2)
-        self.assertEqual(self.propose(loop_id).status_code, 201)
-        self.assertEqual(len(self.kitaru.runs), 3)
-
-    def test_a_target_that_is_not_higher_than_the_mean_of_the_control_experiment_is_refused(self):
-        loop_id = self.control("pass", "fail")
-        for target in (0.5, 0.25):
-            with self.subTest(target=target):
-                reply = self.set_target(loop_id, target)
-                self.assertEqual((reply.status_code, reply.json()), (422, {
-                    "detail": "The target must be higher than the mean of the Control Experiment, 0.5000.",
-                }))
-        self.assertEqual(self.status(loop_id)["next"]["action"], "needs_target")
-
-    def test_a_second_target_is_refused(self):
-        loop_id = self.control("pass", "fail")
-        self.assertEqual(self.set_target(loop_id, 0.9).status_code, 200)
-        reply = self.set_target(loop_id, 0.95)
-        self.assertEqual((reply.status_code, reply.json()), (409, {
-            "detail": "The Loop is not waiting for a target. A target is fixed when it is set.",
-        }))
-        self.assertEqual(self.stored(loop_id)["config"]["target"], "0.9")
-
-    def test_a_target_from_the_start_cannot_be_changed(self):
-        loop_id = self.control("pass", "fail", target="0.75")
-        self.assertEqual(self.status(loop_id)["next"]["action"], "needs_change")
-        self.assertEqual(self.set_target(loop_id, 0.9).status_code, 409)
-
-    def test_a_dashboard_session_of_the_loop_owner_sets_the_target(self):
-        loop_id = self.control("pass", "fail")
-        reply = self.set_target(loop_id, 0.9, SESSION)
-        self.assertEqual(reply.status_code, 200, reply.text)
-        self.assertEqual(reply.json()["next"]["action"], "needs_change")
-
-    def test_a_caller_that_is_not_the_loop_owner_is_refused(self):
-        loop_id = self.control("pass", "fail")
-        reply = self.set_target(loop_id, 0.9, TEAMMATE)
-        self.assertEqual((reply.status_code, reply.json()), (404, {"detail": "Loop not found."}))
-        self.assertNotIn("target", self.stored(loop_id)["config"])
-
-    def test_a_loop_that_waits_for_the_target_for_the_wait_limit_ends_as_stopped_idle(self):
-        loop_id = self.control("pass", "fail")
-        self.older(loop_id, 25)
-        detail = self.status(loop_id)
-        self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_idle"))
-        self.assertEqual(detail["reason"], "The Loop waited more than 24 hours for a target.")
-
-    def test_a_target_after_the_wait_limit_is_refused_and_the_loop_ends(self):
-        loop_id = self.control("pass", "fail")
-        self.older(loop_id, 25)
-        reply = self.set_target(loop_id, 0.9)
-        self.assertEqual((reply.status_code, reply.json()), (409, {
-            "detail": "The Loop waited more than 24 hours for a target.",
-        }))
-        self.assertEqual(self.end(loop_id), ("cancelled", "stopped_idle"))
-
-    def test_a_target_after_23_hours_leaves_one_hour_for_the_first_change(self):
-        loop_id = self.control("pass", "fail")
+        loop = self.stored(loop_id)
+        self.assertEqual(loop["waiting_since"], loop["experiments"][0]["runs"][-1]["collected_at"])
         self.older(loop_id, 23)
         waiting_since = self.stored(loop_id)["waiting_since"]
-        self.assertEqual(self.set_target(loop_id, 0.9).status_code, 200)
-        self.assertEqual(self.stored(loop_id)["waiting_since"], waiting_since)
+        for headers in (OWNER, SESSION):
+            detail = self.status(loop_id, headers)
+            self.assertEqual(detail["next"]["action"], "needs_change")
+            self.assertEqual(self.stored(loop_id)["waiting_since"], waiting_since)
         self.older(loop_id, 1.5)
         detail = self.status(loop_id)
         self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_idle"))
         self.assertEqual(detail["reason"], "The Loop waited more than 24 hours for a change.")
+        self.assertEqual(detail["experiments"][0]["mean"], "0.5000")
 
     def test_a_control_experiment_that_reaches_the_target_from_the_start_is_already_passing(self):
         loop_id = self.control("pass", "fail", target="0.5")

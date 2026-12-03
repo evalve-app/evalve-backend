@@ -2,7 +2,6 @@
 
 A Bearer credential of the Loop owner drives the Loop (starts a Run). A dashboard session of the
 Loop owner refreshes it: it records a finished Run and applies an end state, and it starts no Run.
-The two can set the target of a Loop that waits for one, because that starts no Run.
 """
 
 import base64
@@ -83,7 +82,6 @@ class Caller:
 
 
 ONLY_BEARER_DRIVES = "Only a Bearer credential can start a Run. Use the Evalve MCP."
-NOT_WAITING_FOR_TARGET = "The Loop is not waiting for a target. A target is fixed when it is set."
 
 
 def can_drive(caller: Caller, loop: dict | None) -> bool:
@@ -136,8 +134,7 @@ def _setup(body: models.StartLoop) -> dict:
     cfg["budget_usd"] = _decimal_string(body.budget_usd)
     if body.control_estimate_usd is not None:
         cfg["control_estimate_usd"] = _decimal_string(body.control_estimate_usd)
-    if body.target is not None:
-        cfg["target"] = _decimal_string(body.target)
+    cfg["target"] = _decimal_string(body.target if body.target is not None else Decimal("1.0"))
     try:
         cfg = loop_rules.validate_config(cfg)
     except loop_rules.ConfigError as error:
@@ -289,7 +286,7 @@ async def _change_evidence(store: Store, loop: dict) -> dict:
     state = _baseline_state(loop)
     return {
         "base_experiment": base, **loop_rules.experiment_prompt_model(state, base, state["control_model"]),
-        "mean": loop_rules.mean_text(scores["mean"]) if scores["mean"] is not None else None,
+        "mean": loop_rules.actual_mean_text(scores["mean"]) if scores["mean"] is not None else None,
         "sessions": [{"session_id": session, **score} for session, score in scores["sessions"].items()],
         "failed_cases": [_sample_preview(evidence[failed_by_session[session][0]][session])
                          | {"failed_runs": len(failed_by_session[session]), "scored_runs": len(first)}
@@ -309,15 +306,6 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
             "overrides_tried": [_override_preview(e) for e in loop["experiments"] if e["number"] > 0],
             **await _change_evidence(store, loop), "idle_deadline": since + loop_rules.IDLE_LIMIT if since else None,
         }
-    target_wait = None
-    if decision and decision["action"] == "needs_target":
-        scores = loop_rules.experiment_scores(loop, 0, loop["config"]["k"])
-        since = loop["waiting_since"]
-        target_wait = {
-            "control_mean": loop_rules.mean_text(scores["mean"]),
-            "sessions": [{"session_id": session, **score} for session, score in scores["sessions"].items()],
-            "idle_deadline": since + loop_rules.IDLE_LIMIT if since else None,
-        }
     settings = request.app.state.settings
     summary = None
     if settings.executor == "fargate" and settings.fargate is not None:
@@ -336,7 +324,7 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
         setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
     best = loop_rules.named_best_experiment(loop["config"], loop, loop["outcome"])
     return {**loop, **_totals(loop), **best, "experiments": experiments, "setup": setup, "next": decision,
-            "needs": needs, "needs_target": target_wait, "loop_task": summary}
+            "needs": needs, "loop_task": summary}
 
 
 def _list_item(loop: dict) -> dict:
@@ -488,7 +476,7 @@ async def loop_status(loop_id: str, request: Request, caller: SignedIn, store: L
             await _step(steps.expire_waiting(caller.id, loop_id, caller.credential))
             loop = await _load(store, loop_id)
             moved = True
-        elif steps is not None and decision["action"] not in ("needs_target", "needs_change"):
+        elif steps is not None and decision["action"] != "needs_change":
             move = steps.advance if can_drive(caller, loop) else steps.refresh
             await _step(move(caller.id, loop_id, caller.credential))
             loop = await _load(store, loop_id)
@@ -607,46 +595,6 @@ async def propose_experiment(
             ),
         }
     return {"experiment_id": experiment_id, "base_experiment": accepted.get("base_experiment"), "notice": notice}
-
-
-@router.post("/{loop_id}/target", response_model=models.LoopDetail, responses=errors(404, 409))
-async def set_target(loop_id: str, body: models.SetTarget, request: Request, caller: SignedIn, store: LoopStore,
-                     steps: Steps):
-    """Set the target of a Loop that waits for one after the Control Experiment.
-
-    A Bearer credential and a dashboard session of the Loop owner can call it, because it starts no Run.
-    The target must be higher than the mean of the Control Experiment, and it is fixed when it is set: a
-    second call gets 409. The wait limit does not start again, so the Loop then waits for its first
-    change until the same deadline.
-    """
-    await _load(store, loop_id, owner=caller.id)
-    # Serialize the write with expiry and with a second call, as a proposal does. The wait limit is
-    # checked under the lock, so a deadline that passes before the write ends the Loop and is never missed.
-    lock = await to_thread(store.lock_loop, loop_id)
-    if lock is None:
-        raise HTTPException(503, "The Loop is busy. Try again.")
-    expired = False
-    try:
-        loop = await _load(store, loop_id, owner=caller.id)
-        action = _choose(loop, now=datetime.now(timezone.utc))["action"] if loop["status"] == "running" else None
-        if action == "stop_idle":
-            expired = True
-        elif action != "needs_target":
-            raise HTTPException(409, NOT_WAITING_FOR_TARGET)
-        else:
-            try:
-                loop_rules.check_target(loop["config"], loop, body.target)
-            except loop_rules.TargetError as error:
-                raise HTTPException(422, str(error)) from None
-            if not await to_thread(store.set_target, caller.id, loop_id, _decimal_string(body.target)):
-                raise HTTPException(409, NOT_WAITING_FOR_TARGET)
-    finally:
-        await to_thread(lock.release)
-    if expired:
-        # Expiry takes the same lock, so it runs after the release.
-        reason = await _step(_execution(steps).expire_waiting(caller.id, loop_id, caller.credential))
-        raise HTTPException(409, reason or NOT_WAITING_FOR_TARGET)
-    return await _detail(store, await _load(store, loop_id, owner=caller.id), request)
 
 
 @router.post("/{loop_id}/cancel", response_model=models.LoopDetail, responses=errors(404))

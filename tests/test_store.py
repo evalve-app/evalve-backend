@@ -27,7 +27,7 @@ PLAN = RunPlan(Decimal("0.03125"), "cohort-v1", "agent-v1", STARTED)
 START = LoopStart(
     OWNER, "Triage", "triage", "agent-1",
     # One Run is the whole Control Experiment, so one collected Run decides what the Loop does next.
-    {"n": 1, "k": 1, "max_experiments": 10, "budget_usd": "1.00"},
+    {"n": 1, "k": 1, "max_experiments": 10, "budget_usd": "1.00", "target": "1.0"},
     {"agent_version_id": PLAN.agent_version_id, "control_estimate_usd": "0.03125", "members": {"case-1": "Case 1"},
      "evaluator_specs": [{"evaluator": "policy", "version": 1, "version_id": "policy-v1", "params": {}}]},
     "start-1", "request-hash",
@@ -194,7 +194,7 @@ class StoreContract:
         self.assertEqual(loop["experiments"][0]["experiment_id"], "kitaru-experiment-0")
         self.assertEqual(loop["waiting_since"], COLLECTED)
         self.assertEqual(loop_rules.decide(loop["config"], loop, COLLECTED, loop["waiting_since"])["action"],
-                         "needs_target")
+                         "needs_change")
         run = self.store.get_run(OWNER, loop_id, 0, 1)
         self.assertEqual(run["evidence"], FAILED["rows"])
         self.assertEqual(run["collected_at"], COLLECTED)
@@ -315,25 +315,6 @@ class StoreContract:
         loop_id = self.start()
         self.collect_control(loop_id)
         self.assertEqual(self.store.get_loop(OWNER, loop_id)["experiments"][0]["state"], "running")
-
-    def test_the_target_is_set_once_and_only_while_the_loop_waits(self):
-        loop_id = self.start()
-        self.assertFalse(self.store.set_target(OWNER, loop_id, "0.8"))
-        self.collect_control(loop_id)
-        self.assertFalse(self.store.set_target("account-2", loop_id, "0.8"))
-        self.assertTrue(self.store.set_target(OWNER, loop_id, "0.8"))
-        self.assertFalse(self.store.set_target(OWNER, loop_id, "0.9"))
-        loop = self.store.get_loop(None, loop_id)
-        # The wait limit goes on from the collect: setting the target does not start it again.
-        self.assertEqual((loop["config"]["target"], loop["waiting_since"]), ("0.8", COLLECTED))
-
-    def test_of_two_targets_at_the_same_time_one_is_set(self):
-        loop_id = self.start()
-        self.collect_control(loop_id)
-        results = race(lambda: self.store.set_target(OWNER, loop_id, "0.7"),
-                       lambda: self.store.set_target(OWNER, loop_id, "0.9"))
-        self.assertEqual(sorted(results), [False, True])
-        self.assertEqual(self.store.get_loop(None, loop_id)["config"]["target"], "0.7" if results[0] else "0.9")
 
     def test_a_loop_lock_is_held_by_one_caller_at_a_time(self):
         loop_id = self.start()

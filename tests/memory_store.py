@@ -130,14 +130,6 @@ class MemoryStore(Store):
             return False
         return self.transition(owner, loop_id, ("running",), *loop_rules.END_STATES["stop_idle"], reason)
 
-    def set_target(self, owner, loop_id, target):
-        loop = self._running_loop(owner, loop_id)
-        if loop is None or loop["waiting_since"] is None or loop["config"].get("target") is not None:
-            return False
-        loop["config"]["target"] = target
-        loop["updated_at"] = datetime.now(timezone.utc)
-        return True
-
     def add_experiment(self, owner, loop_id, number, override, change, first_run, *, control_model=None,
                        base_experiment=None, proposed_edit=None, proposed_estimate_usd=None):
         loop = self._running_loop(owner, loop_id)

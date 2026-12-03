@@ -15,7 +15,7 @@ Every route sits under `/evalve`, so one hostname can serve Kitaru and Evalve.
 | `POST /evalve/v1/loops/{loop_id}/task/poll` | Secret of the Loop task | The Assignments of the open Run of the Loop, for the Supervisor in the Loop task. See [The secret of a Loop task](#the-secret-of-a-loop-task). |
 | `POST /evalve/v1/agent-images/push-credential` | Kitaru credential or dashboard session | A short-lived ECR credential that can push to the one agent image repository, for `evalve build`. See [The push credential for agent images](#the-push-credential-for-agent-images). |
 
-The [Loop API contract](openapi/evalve-backend.json) covers start, list, status, Run evidence, Experiment proposals, the target, cancellation, and the final report. Signed-in accounts can read all Loops. The list is newest first and supports an optional `owner_account_id` filter. Only the Loop owner (the account that started a Loop) can propose, set the target, cancel, drive or refresh it. A status call with a Bearer credential of the Loop owner drives the Loop: it records a finished Run and starts the next Run. A status call with a dashboard session of the Loop owner refreshes the Loop: it records a finished Run and applies an end state, and it starts no Run. A status read by another account returns stored results.
+The [Loop API contract](openapi/evalve-backend.json) covers start, list, status, Run evidence, Experiment proposals, cancellation, and the final report. Signed-in accounts can read all Loops. The list is newest first and supports an optional `owner_account_id` filter. Only the Loop owner (the account that started a Loop) can propose, cancel, drive or refresh it. A status call with a Bearer credential of the Loop owner drives the Loop: it records a finished Run and starts the next Run. A status call with a dashboard session of the Loop owner refreshes the Loop: it records a finished Run and applies an end state, and it starts no Run. A status read by another account returns stored results.
 
 A Loop moves forward only when its owner calls: a start, a status call, a change, or a cancel. Each call takes the Loop's lock, does at most one step in Kitaru with the caller's own key, and returns. The backend has no Kitaru key and no background task, and it never stores or logs the caller's key. When Kitaru can't answer, the call returns `503` and the next call tries again. When another call holds the Loop's lock, a status call returns the stored state.
 
@@ -26,7 +26,7 @@ Each selected evaluator sets the verdict. The backend holds no threshold and rea
 - **An evaluation with no verdict is an N/A.** An evaluator can write several results for one session. Each result with a verdict must be a pass, and a result with no verdict is ignored. The evaluation is an N/A only when no result has a verdict.
 - **The Control Experiment decides where an evaluator applies.** When a Run of the Control Experiment gives an N/A for a session, the result of that evaluator for that session does not count in that Run and in each later Run. Each Run still replays each session, and each evaluator still runs on it. The evidence of a Run marks a result that does not count with `"counts": false`. A session with no result that counts also gets `"counts": false`, and it is neither passed nor failed. An incomplete Run decides nothing.
 - **Where an evaluator applies, an N/A after the Control Experiment is a fail.**
-- **An evaluator that applies to no session leaves the settings of the Loop** when the Control Experiment ends and the Loop waits for a target or a change, so it does not run in later Experiments. The Control Experiment in the status lists it in `removed_evaluators`, with the reason. When no evaluator applies to any session, the Loop ends as `failed` / `error`, with the next action `stop_no_evaluator` and the reason in words.
+- **An evaluator that applies to no session leaves the settings of the Loop** when the Control Experiment ends and the Loop waits for a change, so it does not run in later Experiments. The Control Experiment in the status lists it in `removed_evaluators`, with the reason. When no evaluator applies to any session, the Loop ends as `failed` / `error`, with the next action `stop_no_evaluator` and the reason in words.
 - **A missing result is not an N/A.** When an evaluator has no result for a session after an error, the Run is `incomplete` and gets a retry. Its `run_error` names the session and the evaluator, unless Kitaru gave an error for the run.
 - **The backend reads no evaluation of the original sessions.** A cohort with no evaluation is accepted.
 
@@ -40,8 +40,8 @@ The settings `required_consecutive_greens` and `max_runs` are no longer accepted
   The backend saves the chosen value in `setup.n`. Confirmation is a second set of `n` Runs.
 - `k` defaults to 3. Both `n` and `k` must be positive integers, and `k` must not exceed the supplied or
   chosen `n`. Both values are fixed after start.
-- `target` is an optional Target for mean pass^k, between 0 and 1 inclusive. A decimal string preserves
-  the value exactly.
+- `target` is a fixed Target for mean pass^k, between 0 and 1 inclusive. Omission or null uses `1.0`.
+  A decimal string preserves a custom value exactly. Comparisons follow the rounding rule below.
 - `max_experiments` is a required positive integer with no default. The Control Experiment does not
   count for this limit. Its replacement outcome is `max_experiments`.
 - The positive budget remains a check before each Run. A start whose first Control Run estimate exceeds
@@ -68,8 +68,8 @@ value and original projection without another preflight. Adding an explicit `n` 
 the input and gets `409`, even if it matches the value that preflight chose.
 
 This is SC-609 of the Loop-rules epic, released together with its follow-up stories. SC-611 gives
-[each Experiment its `n` Runs](#each-experiment-gets-n-runs-and-a-mean-passk) and SC-612 adds
-[the wait for a target](#the-wait-for-a-target). SC-613 adds [confirmation](#confirmation-before-a-pass),
+[each Experiment its `n` Runs](#each-experiment-gets-n-runs-and-a-mean-passk) and SC-646 fixes
+[the target at start](#the-fixed-start-time-target). SC-613 adds [confirmation](#confirmation-before-a-pass),
 and SC-616 gives [how a Loop stops](#how-a-loop-stops). The new settings and outcome need a fresh database; this
 change does not convert saved Loops from the previous rules. Migration 6 is the epic's one
 unreleased schema migration; later stories extend it before the shared release.
@@ -86,13 +86,13 @@ target is out of reach. An incomplete Run gets a retry and is not one of the `n`
 - **A session passes in a Run** when each evaluator that applies to it gives a pass. With `c` passes in
   `n` Runs, its pass^k is C(c, k) / C(n, k). The mean pass^k of an Experiment is the mean over the
   sessions that count.
-- **What the Loop does after the `n` Runs.** The Control Experiment follows [the wait for a
-  target](#the-wait-for-a-target). A later Experiment whose mean reaches the target gets
+- **What the Loop does after the `n` Runs.** The Control Experiment follows [the fixed start-time
+  target](#the-fixed-start-time-target). A later Experiment whose mean reaches the target gets
   [confirmation](#confirmation-before-a-pass) before it can pass. Below the target, the Loop stops at
   the limit on Experiments, or asks for the next change. Until SC-615, the `failed_cases` of
   `needs` come from the latest complete Run of the Experiment in which a session failed.
 - **Each Experiment in the status** has `state` (see [confirmation](#confirmation-before-a-pass) and
-  [how a Loop stops](#how-a-loop-stops)), `mean` to four decimal places, and `sessions` in cohort order.
+  [how a Loop stops](#how-a-loop-stops)), `mean` before target-comparison rounding, and `sessions` in cohort order.
   Each session has `counts`
   (false when no evaluator applies to it), `passes` and `runs` so far, and `pass_k` and `group`
   (`consistent_pass`, `inconsistent` or `consistent_fail`). `mean`, `pass_k` and `group` are null until
@@ -151,26 +151,29 @@ statement about the strength of a result.
   `Round <number>: <change>`, with the hypothesis when the Loop has one. The backend writes no
   `Evalve loop:` or `Evalve result:` line. A Skill Loop keeps the lines that its loop skill wrote.
 
-### The wait for a target
+### The fixed start-time target
 
-A Loop with no `target` waits after its Control Experiment until the Loop owner sets one (ADR 0010
-points 4 and 7). When the Control Experiment has its `n` complete Runs, the next action is
-`needs_target`, and the Loop starts no Experiment. `POST /evalve/v1/loops/{loop_id}/target` with
-`{"target": "0.8"}` sets the target and returns the Loop detail. A Bearer credential and a dashboard
-session of the Loop owner can call it, because it starts no Run. Another account gets `404`.
+The mean pass^k target is resolved and persisted before the Control Experiment starts. An omitted or
+explicitly null target uses 100% (`1.0`) for every caller, including the Evalve MCP. A custom target is
+fixed at start; zero is valid. Omission, null and explicit `1.0` have the same idempotency meaning.
+There is no route to set the target after Control, and no next action that waits for one.
 
-- The target must be higher than the mean pass^k of the Control Experiment. A lower or equal target gets
-  `422`, and the reason gives the mean.
-- The target is fixed when it is set. A second call, and a call when the Loop does not wait for a target
-  (for example when it had a target from the start), get `409`.
-- While the Loop waits, the status has `needs_target`: `control_mean` to four decimal places, each session
-  of the cohort in cohort order with its `group` (`consistent_pass`, `inconsistent`, `consistent_fail`,
-  or `null` when no evaluator applies to the session, which is then not in the mean), and `idle_deadline`.
-- The wait for the target and the wait for the first change share one wait limit of 24 hours, from the
-  collect of the last Run of the Control Experiment. Setting the target does not move `idle_deadline`. At
-  the limit the Loop ends as `stopped_idle`, and a call to set the target gets `409` with the reason.
-- The Loop ends as `already_passing` with no wait when the mean of the Control Experiment is 1.00, or when
-  a target from the start is not higher than that mean.
+- **Target comparisons only:** round both the actual score and the fixed target to two decimals on the
+  `0–1` scale, with exact halfway values rounded up (`0.805 → 0.81`), then compare with `>=`. Control,
+  candidate qualification and fresh confirmation use this same rule, including the 100% default.
+- **Control meeting the target** ends as `completed` / `already_passing`, without an improvement or
+  confirmation. For example, an actual mean of `0.996` (99.6%) meets the default target after rounding.
+- **Control below the target** immediately asks for the first change with `next.action: needs_change`.
+  `needs.idle_deadline` is 24 hours after the backend collects the last Control Run. Refreshes do not
+  restart it. Waiting longer ends as `cancelled` / `stopped_idle`.
+- **The actual score stays available.** `setup.target` is the original effective target, and
+  `experiments[0].mean` is the actual Control mean before target-comparison rounding. Candidate and
+  confirmation means remain separate. Means retain decimal precision (at least four decimal places;
+  repeating values use 28 significant digits), so `0.79996` is not replaced with `0.8000`. The original
+  fractions still decide the base, best Experiment and other calculations; only target comparisons
+  use two-decimal rounding. Dashboard display precision is specified separately in sc-647.
+- **Evidence stays available:** Control session groups, passed-Run counts, evaluator evidence and
+  unused-evaluator explanations remain in the Loop detail and Run evidence after Control ends.
 
 ### How a Loop stops
 
@@ -187,7 +190,7 @@ ADR 0010 points 24 and 25.
   from AWS that is not throttling, and after a failed start that cannot succeed in a new attempt.
 - **The outcomes and their status.** `completed`: `passed`, `already_passing`, `budget_reached` and
   `max_experiments` (the Loop finished and has a result). `cancelled`: `stopped_by_user`, and
-  `stopped_idle` at the wait limit for a target or a change. `failed`: `error`.
+  `stopped_idle` at the wait limit for a change. `failed`: `error`.
 
 ## Evalve MCP
 

@@ -13,7 +13,7 @@ deadline, and the call that collects a Run deletes its workers. A worker token i
 Before it stores a complete result, the collect checks that the workers of the Run ran each task
 that gave the Run its score (the `worker_id` check). A Run that fails the check is `incomplete`. The
 collect of the n-th complete Run of an Experiment gives the Experiment the state `complete` in the same
-write as the result. When the collect ends the Control Experiment and the Loop waits for a target or a
+write as the result. When the collect ends the Control Experiment and the Loop waits for a
 change, the evaluators that apply to no session leave the settings of the Loop in the same write as the
 result, so no later Experiment runs them. Before collecting an incomplete result, agent-task attempts are checked for budget accounting; unknown claim
 history retains the conservative charge. Failed-task cancellation settles before task authentication
@@ -524,7 +524,7 @@ class _Step:
         # The unused evaluators are recorded with the result of each Control Run, so a Loop that ends here still
         # reports them. They leave the settings only before the next Experiment is created in Kitaru.
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
-                               result, self.now, needs_change=next_action in ("needs_target", "needs_change"),
+                               result, self.now, needs_change=next_action == "needs_change",
                                unused_evaluators=loop_rules.unused_evaluators(after),
                                remove_unused=loop_rules.leaves_settings(next_action),
                                experiment_state=loop_rules.experiment_state(self.config, after, experiment["number"]),
