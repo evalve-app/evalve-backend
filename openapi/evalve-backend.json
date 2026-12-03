@@ -217,7 +217,7 @@
         "title": "BestExperiment",
         "type": "object"
       },
-      "CaseEvidence": {
+      "ChangeSample": {
         "properties": {
           "baseline_session_id": {
             "title": "Baseline Session Id",
@@ -257,10 +257,26 @@
           },
           "evaluations": {
             "additionalProperties": {
-              "$ref": "#/components/schemas/EvaluationEvidence"
+              "$ref": "#/components/schemas/EvaluationPreview"
             },
             "title": "Evaluations",
             "type": "object"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "maxLength": 1200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input"
+          },
+          "input_truncated": {
+            "title": "Input Truncated",
+            "type": "boolean"
           },
           "passed": {
             "anyOf": [
@@ -282,7 +298,20 @@
             "type": "string"
           },
           "reply": {
-            "$ref": "#/components/schemas/JsonValue"
+            "anyOf": [
+              {
+                "maxLength": 1200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply"
+          },
+          "reply_truncated": {
+            "title": "Reply Truncated",
+            "type": "boolean"
           },
           "result_session_id": {
             "anyOf": [
@@ -305,6 +334,10 @@
               }
             ],
             "title": "Result Status"
+          },
+          "run_number": {
+            "title": "Run Number",
+            "type": "integer"
           }
         },
         "required": [
@@ -318,9 +351,13 @@
           "passed",
           "evaluations",
           "reply",
-          "cost_usd"
+          "cost_usd",
+          "run_number",
+          "input",
+          "input_truncated",
+          "reply_truncated"
         ],
-        "title": "CaseEvidence",
+        "title": "ChangeSample",
         "type": "object"
       },
       "EvaluationEvidence": {
@@ -379,6 +416,69 @@
           "explanation"
         ],
         "title": "EvaluationEvidence",
+        "type": "object"
+      },
+      "EvaluationPreview": {
+        "properties": {
+          "counts": {
+            "default": true,
+            "description": "False when the evaluator does not apply to the session: a Run of the Control Experiment gave an N/A for it. The result then does not count. Where the evaluator applies, an N/A after the Control Experiment is a fail.",
+            "title": "Counts",
+            "type": "boolean"
+          },
+          "explanation": {
+            "anyOf": [
+              {
+                "maxLength": 1200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Explanation"
+          },
+          "explanation_truncated": {
+            "title": "Explanation Truncated",
+            "type": "boolean"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "n_a": {
+            "default": false,
+            "description": "True when the evaluator wrote results and none has a verdict.",
+            "title": "N A",
+            "type": "boolean"
+          },
+          "passed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The verdict: true when each result with a verdict passes. Null for an N/A and for a missing result.",
+            "title": "Passed"
+          }
+        },
+        "required": [
+          "id",
+          "passed",
+          "explanation",
+          "explanation_truncated"
+        ],
+        "title": "EvaluationPreview",
         "type": "object"
       },
       "Evaluator": {
@@ -733,6 +833,159 @@
           "runs"
         ],
         "title": "ExperimentSummary",
+        "type": "object"
+      },
+      "FailedChangeSample": {
+        "properties": {
+          "baseline_session_id": {
+            "title": "Baseline Session Id",
+            "type": "string"
+          },
+          "case": {
+            "title": "Case",
+            "type": "string"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "counts": {
+            "default": true,
+            "description": "False when no evaluator applies to the session. The session is then neither passed nor failed.",
+            "title": "Counts",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "evaluations": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EvaluationPreview"
+            },
+            "title": "Evaluations",
+            "type": "object"
+          },
+          "failed_runs": {
+            "title": "Failed Runs",
+            "type": "integer"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "maxLength": 1200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input"
+          },
+          "input_truncated": {
+            "title": "Input Truncated",
+            "type": "boolean"
+          },
+          "passed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passed"
+          },
+          "replay_id": {
+            "title": "Replay Id",
+            "type": "string"
+          },
+          "replay_status": {
+            "title": "Replay Status",
+            "type": "string"
+          },
+          "reply": {
+            "anyOf": [
+              {
+                "maxLength": 1200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply"
+          },
+          "reply_truncated": {
+            "title": "Reply Truncated",
+            "type": "boolean"
+          },
+          "result_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Session Id"
+          },
+          "result_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Status"
+          },
+          "run_number": {
+            "title": "Run Number",
+            "type": "integer"
+          },
+          "scored_runs": {
+            "title": "Scored Runs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "case",
+          "baseline_session_id",
+          "replay_id",
+          "replay_status",
+          "result_session_id",
+          "result_status",
+          "error",
+          "passed",
+          "evaluations",
+          "reply",
+          "cost_usd",
+          "run_number",
+          "input",
+          "input_truncated",
+          "reply_truncated",
+          "failed_runs",
+          "scored_runs"
+        ],
+        "title": "FailedChangeSample",
         "type": "object"
       },
       "JsonValue": {},
@@ -1533,13 +1786,17 @@
             "title": "Allowed Models",
             "type": "array"
           },
+          "base_experiment": {
+            "title": "Base Experiment",
+            "type": "integer"
+          },
           "experiment": {
             "title": "Experiment",
             "type": "integer"
           },
           "failed_cases": {
             "items": {
-              "$ref": "#/components/schemas/CaseEvidence"
+              "$ref": "#/components/schemas/FailedChangeSample"
             },
             "title": "Failed Cases",
             "type": "array"
@@ -1556,7 +1813,31 @@
             ],
             "title": "Idle Deadline"
           },
+          "mean": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mean pass^k over the base Experiment's first n complete Runs.",
+            "title": "Mean"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
           "overrides_tried": {
+            "description": "Previously tried edits. System prompts are capped at 1,200 characters.",
             "items": {
               "additionalProperties": {
                 "type": "string"
@@ -1571,14 +1852,46 @@
             },
             "title": "Overrides Tried",
             "type": "array"
+          },
+          "passing_cases": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSample"
+            },
+            "title": "Passing Cases",
+            "type": "array"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionScore"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "system_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact system prompt of the base Experiment, without a preview limit.",
+            "title": "System Prompt"
           }
         },
         "required": [
           "experiment",
+          "base_experiment",
+          "system_prompt",
+          "model",
+          "mean",
+          "sessions",
           "allowed_changes",
           "allowed_models",
           "overrides_tried",
           "failed_cases",
+          "passing_cases",
           "idle_deadline"
         ],
         "title": "NeedsChange",
@@ -1747,6 +2060,116 @@
         "title": "RemovedEvaluator",
         "type": "object"
       },
+      "ReplayEvidence": {
+        "properties": {
+          "baseline_session_id": {
+            "title": "Baseline Session Id",
+            "type": "string"
+          },
+          "case": {
+            "title": "Case",
+            "type": "string"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "counts": {
+            "default": true,
+            "description": "False when no evaluator applies to the session. The session is then neither passed nor failed.",
+            "title": "Counts",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "evaluations": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EvaluationEvidence"
+            },
+            "title": "Evaluations",
+            "type": "object"
+          },
+          "input": {
+            "$ref": "#/components/schemas/JsonValue",
+            "description": "The original input of the Replay's result session."
+          },
+          "passed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passed"
+          },
+          "replay_id": {
+            "title": "Replay Id",
+            "type": "string"
+          },
+          "replay_status": {
+            "title": "Replay Status",
+            "type": "string"
+          },
+          "reply": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "result_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Session Id"
+          },
+          "result_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Status"
+          }
+        },
+        "required": [
+          "case",
+          "baseline_session_id",
+          "replay_id",
+          "replay_status",
+          "result_session_id",
+          "result_status",
+          "error",
+          "passed",
+          "evaluations",
+          "reply",
+          "cost_usd"
+        ],
+        "title": "ReplayEvidence",
+        "type": "object"
+      },
       "ReplayPolicy": {
         "additionalProperties": true,
         "properties": {
@@ -1834,7 +2257,7 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/CaseEvidence"
+                  "$ref": "#/components/schemas/ReplayEvidence"
                 },
                 "type": "array"
               },
@@ -1850,7 +2273,7 @@
           },
           "failed_cases": {
             "items": {
-              "$ref": "#/components/schemas/CaseEvidence"
+              "$ref": "#/components/schemas/ReplayEvidence"
             },
             "title": "Failed Cases",
             "type": "array"

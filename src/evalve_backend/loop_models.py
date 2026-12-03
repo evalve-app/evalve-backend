@@ -213,11 +213,15 @@ class CaseEvidence(BaseModel):
     cost_usd: Decimal | None
 
 
+class ReplayEvidence(CaseEvidence):
+    input: JsonValue = Field(default=None, description="The original input of the Replay's result session.")
+
+
 class RunDetail(RunSummary):
     loop_id: str
     experiment_number: int
-    evidence: list[CaseEvidence] | None
-    failed_cases: list[CaseEvidence]
+    evidence: list[ReplayEvidence] | None
+    failed_cases: list[ReplayEvidence]
 
 
 class RemovedEvaluator(BaseModel):
@@ -366,19 +370,48 @@ class LoopNext(BaseModel):
     reason: str | None = None
 
 
-class NeedsChange(BaseModel):
-    experiment: int
-    allowed_changes: list[ChangeType]
-    allowed_models: list[str]
-    overrides_tried: list[dict[ChangeType, str]]
-    failed_cases: list[CaseEvidence]
-    idle_deadline: datetime | None
-
-
 class SessionScore(BaseModel):
     session_id: str
     group: SessionGroup | None = Field(description="Null when no evaluator applies to the session. The session is "
                                                    "then not in the mean.")
+
+
+CHANGE_PREVIEW_LIMIT = 1200
+ChangePreview = Annotated[str, Field(max_length=CHANGE_PREVIEW_LIMIT)]
+
+
+class EvaluationPreview(EvaluationEvidence):
+    explanation: ChangePreview | None
+    explanation_truncated: bool
+
+
+class ChangeSample(CaseEvidence):
+    run_number: int
+    input: ChangePreview | None
+    input_truncated: bool
+    reply: ChangePreview | None
+    reply_truncated: bool
+    evaluations: dict[str, EvaluationPreview]
+
+
+class FailedChangeSample(ChangeSample):
+    failed_runs: int
+    scored_runs: int
+
+
+class NeedsChange(BaseModel):
+    experiment: int
+    base_experiment: int
+    system_prompt: str | None = Field(description="The exact system prompt of the base Experiment, without a preview limit.")
+    model: str | None
+    mean: Decimal | None = Field(description="Mean pass^k over the base Experiment's first n complete Runs.")
+    sessions: list[SessionScore]
+    allowed_changes: list[ChangeType]
+    allowed_models: list[str]
+    overrides_tried: list[dict[ChangeType, str]] = Field(description="Previously tried edits. System prompts are capped at 1,200 characters.")
+    failed_cases: list[FailedChangeSample]
+    passing_cases: list[ChangeSample]
+    idle_deadline: datetime | None
 
 
 class NeedsTarget(BaseModel):
