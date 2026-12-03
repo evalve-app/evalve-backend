@@ -206,10 +206,10 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
                 ):
                     self.assertIn(words, tools[name].description)
 
-        # sc-578: the three replies with `warnings` tell the coding agent to show each warning to the person.
+        # sc-578: the three replies with `warnings` tell the coding agent to show each warning to the Teammate.
         for name in ("evalve_loop_start", "evalve_loop_status", "evalve_loop_propose_experiment"):
             with self.subTest(tool=name):
-                for words in ("`warnings`", "Show each warning to the person", "The Loop continues"):
+                for words in ("`warnings`", "Show each warning to the Teammate", "The Loop continues"):
                     self.assertIn(words, tools[name].description)
         for name in ("evalve_loop_list", "evalve_loop_cancel", "evalve_loop_run_evidence", "evalve_loop_baseline_preview"):
             with self.subTest(tool=name):
@@ -229,7 +229,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
 
         for name, tool in tools.items():
             with self.subTest(tool=name):
-                description = tool.description.lower().replace("failed_cases", "")
+                description = tool.description.lower().replace("failed_cases", "").replace("worst case", "")
                 for phrase in ("idle limit", "moves a running loop forward"):
                     self.assertNotIn(phrase, description)
                 self.assertNotRegex(description, r"\bcases?\b")
@@ -242,10 +242,10 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         preview = tools["evalve_loop_baseline_preview"].description
         self.assertIn("adapter code", preview)
         self.assertIn("both prompt and model overrides", preview)
-        self.assertIn("Ask the user before starting", preview)
+        self.assertIn("Ask the Teammate before starting", preview)
         properties = start.inputSchema["properties"]
         for selector in ("control_model", "control_prompt"):
-            self.assertIn("target call", properties[selector]["description"])
+            self.assertIn("intended call", properties[selector]["description"])
             self.assertNotIn(selector, start.inputSchema["required"])
 
     async def test_baseline_preview_reads_from_backend_without_starting_a_loop(self):
@@ -273,7 +273,8 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             policy["on_miss"]["description"],
             "What a `history` lookup does when no recorded result matches: `fail` or `error_result`. "
-            "With `fail`, the Replay stops and the Run is incomplete. Two incomplete Runs in a row end the Loop. "
+            "With `fail`, the Replay stops and the Run is incomplete. Two incomplete Runs in a row end "
+            "the Control Experiment and the Loop; in a later Experiment they end that Experiment. "
             "With `error_result`, the agent gets a tool error and the Loop continues.",
         )
         self.assertEqual(
