@@ -523,10 +523,12 @@ class _Step:
                 control_resolution = await self.control_baseline(experiment, result)
                 if "control_baseline_error" in control_resolution:
                     next_action = "collect"
-        # The evaluators leave with the result, before the next Experiment is created in Kitaru.
+        # The unused evaluators are recorded with the result of each Control Run, so a Loop that ends here still
+        # reports them. They leave the settings only before the next Experiment is created in Kitaru.
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
                                result, self.now, needs_change=next_action in ("needs_target", "needs_change"),
-                               removed_evaluators=loop_rules.removed_evaluators(after, next_action),
+                               unused_evaluators=loop_rules.unused_evaluators(after),
+                               remove_unused=loop_rules.leaves_settings(next_action),
                                experiment_state=loop_rules.experiment_state(self.config, after, experiment["number"]),
                                control_resolution=control_resolution)
 

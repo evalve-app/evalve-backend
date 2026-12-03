@@ -240,8 +240,10 @@ class ExperimentSummary(BaseModel):
     ))
     runs: list[RunSummary]
     removed_evaluators: list[RemovedEvaluator] = Field(default_factory=list, description=(
-        "Only for the Control Experiment: each evaluator that applies to no session. The Loop removed it from "
-        "its settings after the Control Experiment, and it does not run in later Runs."
+        "Only for the Control Experiment: each evaluator that applies to no session, with the reason. The list "
+        "can grow while the Control Experiment runs, and it is kept when the Loop ends there. The Loop removes "
+        "these evaluators from its settings only when it goes on after the Control Experiment: then they do not "
+        "run in later Runs."
     ))
 
 

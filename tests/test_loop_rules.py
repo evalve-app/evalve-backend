@@ -629,24 +629,39 @@ class WhereAnEvaluatorAppliesTest(unittest.TestCase):
 
     def test_an_evaluator_that_applies_to_no_session_is_removed_with_its_reason_when_a_change_is_needed(self):
         state = self.control_run("complete", session_1=["tone@1"], session_2=["tone@1", "policy@1"])
-        self.assertEqual(loop_rules.removed_evaluators(state, "needs_change"), [{
+        self.assertEqual(loop_rules.unused_evaluators(state), [{
             "evaluator": "tone@1",
             "reason": "It applies to no session of the cohort. In the Runs of the Control Experiment, "
                       "it gave an N/A for each session.",
         }])
+        self.assertTrue(loop_rules.leaves_settings("needs_change"))
 
-    def test_no_evaluator_is_removed_while_the_control_experiment_goes_on(self):
+    def test_an_unused_evaluator_is_reported_but_stays_in_the_settings_while_the_control_experiment_goes_on(self):
         state = self.control_run("complete", session_1=["tone@1"], session_2=["tone@1"])
-        self.assertEqual(loop_rules.removed_evaluators(state, "replay"), [])
+        self.assertEqual(loop_rules.unused_evaluators(state), [{
+            "evaluator": "tone@1",
+            "reason": "It applies to no session of the cohort. In the Runs of the Control Experiment, "
+                      "it gave an N/A for each session.",
+        }])
+        self.assertFalse(loop_rules.leaves_settings("replay"))
 
-    def test_a_loop_that_ends_after_the_control_experiment_keeps_its_evaluators(self):
+    def test_a_loop_that_ends_after_the_control_experiment_keeps_its_evaluators_and_reports_each_unused_one(self):
         state = self.control_run("complete", session_1=["tone@1", "policy@1"], session_2=["tone@1", "policy@1"])
-        self.assertEqual(loop_rules.removed_evaluators(state, "stop_no_evaluator"), [])
+        reason = loop_rules.EVALUATOR_APPLIES_TO_NO_SESSION
+        self.assertEqual(loop_rules.unused_evaluators(state), [
+            {"evaluator": "policy@1", "reason": reason}, {"evaluator": "tone@1", "reason": reason},
+        ])
+        for ending in ("stop_no_evaluator", "stop_success", "stop_budget", "stop_incomplete", "stop_idle"):
+            self.assertFalse(loop_rules.leaves_settings(ending), ending)
 
-    def test_no_evaluator_is_removed_after_a_run_of_a_later_experiment(self):
+    def test_an_incomplete_control_run_reports_no_unused_evaluator(self):
+        state = self.control_run("incomplete", session_1=["tone@1"], session_2=["tone@1"])
+        self.assertEqual(loop_rules.unused_evaluators(state), [])
+
+    def test_no_evaluator_is_reported_after_a_run_of_a_later_experiment(self):
         state = self.control_run("complete", session_1=["tone@1"], session_2=["tone@1"])
         add_experiment(state, {"system_prompt": "Be brief."}, "fail")
-        self.assertEqual(loop_rules.removed_evaluators(state, "needs_change"), [])
+        self.assertEqual(loop_rules.unused_evaluators(state), [])
 
 
 class IncompleteLimitTest(unittest.TestCase):
@@ -1001,7 +1016,8 @@ class ControlMeanTest(unittest.TestCase):
         state = self.mixed()
         for run in state["experiments"][0]["runs"]:
             run["result"]["n_a"] = {"recorded-1": ["tone@1"], "recorded-2": ["tone@1"]}
-        self.assertEqual(loop_rules.removed_evaluators(state, "needs_target"), [{
+        self.assertTrue(loop_rules.leaves_settings("needs_target"))
+        self.assertEqual(loop_rules.unused_evaluators(state), [{
             "evaluator": "tone@1",
             "reason": "It applies to no session of the cohort. In the Runs of the Control Experiment, it gave an N/A for each session.",
         }])

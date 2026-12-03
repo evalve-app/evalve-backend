@@ -128,17 +128,52 @@ class StoreContract:
         self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
         removed = [{"evaluator": "tone@2", "reason": "It applies to no session."}]
         self.assertFalse(self.store.collect_run(OWNER, loop_id, 0, 1, FAILED | {"run_id": "other-run"}, COLLECTED,
-                                                needs_change=True, removed_evaluators=removed))
+                                                needs_change=True, unused_evaluators=removed, remove_unused=True))
         self.assertEqual(self.store.get_loop(OWNER, loop_id)["preflight"], start.preflight)
 
         self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, FAILED, COLLECTED, needs_change=True,
-                                               removed_evaluators=removed))
+                                               unused_evaluators=removed, remove_unused=True))
         loop = self.store.get_loop(OWNER, loop_id)
         self.assertEqual(loop["config"]["evaluators"], [{"ref": "policy@1"}])
         self.assertEqual(loop["preflight"], start.preflight | {
             "evaluators": ["policy@1"], "evaluator_specs": [policy], "removed_evaluators": removed,
         })
         self.assertEqual(loop["waiting_since"], COLLECTED)
+
+    def two_evaluator_start(self) -> tuple[LoopStart, str]:
+        policy = {"evaluator": "policy", "version": 1, "version_id": "policy-v1", "params": {}}
+        tone = {"evaluator": "tone", "version": 2, "version_id": "tone-v2", "params": {"strict": True}}
+        start = replace(
+            START,
+            config=START.config | {"evaluators": [{"ref": "tone@2", "params": {"strict": True}}, {"ref": "policy@1"}]},
+            preflight=START.preflight | {"evaluators": ["tone@2", "policy@1"], "evaluator_specs": [tone, policy]},
+        )
+        return start, self.store.start_loop(start, PLAN).loop_id
+
+    def test_a_collect_records_the_evaluators_that_apply_to_no_session_and_keeps_the_settings(self):
+        start, loop_id = self.two_evaluator_start()
+        self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
+        unused = [{"evaluator": "tone@2", "reason": "It applies to no session."}]
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, FAILED, COLLECTED, needs_change=False,
+                                               unused_evaluators=unused))
+        loop = self.store.get_loop(OWNER, loop_id)
+        self.assertEqual(loop["config"]["evaluators"], start.config["evaluators"])
+        self.assertEqual(loop["preflight"], start.preflight | {"removed_evaluators": unused})
+        # The end of the Loop keeps the record.
+        self.assertTrue(self.store.transition(OWNER, loop_id, ("running",), "completed", "already_passing"))
+        self.assertEqual(self.store.get_loop(OWNER, loop_id)["preflight"]["removed_evaluators"], unused)
+
+    def test_a_collect_with_no_unused_evaluator_keeps_an_earlier_record(self):
+        start, loop_id = self.two_evaluator_start()
+        unused = [{"evaluator": "tone@2", "reason": "It applies to no session."}]
+        self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, FAILED, COLLECTED, needs_change=False,
+                                               unused_evaluators=unused))
+        self.assertTrue(self.store.add_run(OWNER, loop_id, 0, 2, PLAN))
+        self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 2, "kitaru-run-2"))
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 2, FAILED | {"run_id": "kitaru-run-2"}, COLLECTED,
+                                               needs_change=False))
+        self.assertEqual(self.store.get_loop(OWNER, loop_id)["preflight"]["removed_evaluators"], unused)
 
     def test_store_checkpoints_are_readable_by_loop_rules(self):
         loop_id = self.start()
@@ -571,6 +606,17 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         self.assertEqual(reopened.get_loop(OWNER, loop_id), before)
         self.assertEqual(reopened.get_run(OWNER, loop_id, 0, 1)["evidence"], FAILED["rows"])
         self.assertIsNone(reopened.get_run(OWNER, loop_id, 1, 1)["run_id"])
+
+    def test_a_reopened_store_keeps_the_evaluators_that_apply_to_no_session_of_an_ended_loop(self):
+        start, loop_id = self.two_evaluator_start()
+        unused = [{"evaluator": "tone@2", "reason": "It applies to no session."}]
+        self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, FAILED, COLLECTED, needs_change=False,
+                                               unused_evaluators=unused))
+        self.assertTrue(self.store.transition(OWNER, loop_id, ("running",), "completed", "already_passing"))
+        reopened = PostgresStore(self.settings).get_loop(OWNER, loop_id)
+        self.assertEqual(reopened["preflight"]["removed_evaluators"], unused)
+        self.assertEqual(reopened["config"]["evaluators"], start.config["evaluators"])
 
     def test_concurrent_starts_return_one_loop_and_one_run(self):
         first, second = race(lambda: self.store.start_loop(START, PLAN), lambda: self.store.start_loop(START, PLAN))

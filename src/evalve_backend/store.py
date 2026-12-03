@@ -137,13 +137,17 @@ class Store(Protocol):
         ...
 
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
-                    collected_at: datetime, *, needs_change: bool, removed_evaluators: list[dict] = (),
-                    experiment_state: str = "running", control_resolution: dict | None = None) -> bool:
+                    collected_at: datetime, *, needs_change: bool, unused_evaluators: list[dict] = (),
+                    remove_unused: bool = False, experiment_state: str = "running",
+                    control_resolution: dict | None = None) -> bool:
         """Store the result of a Run and erase the worker tokens of the Run, in one transaction.
 
-        `removed_evaluators` (`{"evaluator": "name@version", "reason": ...}`) go from the settings of the
-        Loop in the same transaction, and the preflight records them as `removed_evaluators`. The
-        collect that ends the Control Experiment gives them, so no later Experiment runs them.
+        `unused_evaluators` (`{"evaluator": "name@version", "reason": ...}`) are the evaluators that apply
+        to no session (`loop_rules.unused_evaluators`). The preflight records them as `removed_evaluators`
+        in the same transaction, also when the Loop ends after this Run. An empty list records nothing, so
+        a later Run does not erase the record. With `remove_unused`, they also go from the settings of the
+        Loop: the collect that ends the Control Experiment of a Loop that goes on gives it, so no later
+        Experiment runs them.
         `needs_change` is true when the Loop waits after the Run, for a change or for a target before
         the first change: the collect time becomes `waiting_since`, from which the wait limit counts.
         `experiment_state` is the state of the Experiment with this Run (`loop_rules.experiment_state`).
@@ -302,8 +306,8 @@ def _newest_task(connection, loop_id, *, lock: bool) -> tuple[dict | None, str |
     return task, loop["status"]
 
 
-def _remove_evaluators(connection, loop_id: str, removed: list[dict]) -> None:
-    """Remove evaluators from the config and from the preflight, and record them as `removed_evaluators`.
+def _remove_evaluators(connection, loop_id: str, refs: list[str]) -> None:
+    """Remove evaluators from the config and from the preflight. `collect_run` records them.
 
     The steps read the evaluators of a later Experiment from the preflight, and the status shows the
     config as the setup, so the two must agree. Each list keeps its order.
@@ -325,12 +329,11 @@ def _remove_evaluators(connection, loop_id: str, removed: list[dict]) -> None:
                     SELECT jsonb_agg(item ORDER BY position)
                     FROM jsonb_array_elements(preflight -> 'evaluator_specs') WITH ORDINALITY AS listed(item, position)
                     WHERE NOT ((item ->> 'evaluator') || '@' || (item ->> 'version')) = ANY(%(refs)s)
-                ), '[]'::jsonb),
-                'removed_evaluators', %(removed)s::jsonb
+                ), '[]'::jsonb)
             ),
             updated_at = now()
         WHERE id = %(loop_id)s
-    """, {"refs": [item["evaluator"] for item in removed], "removed": _jsonb(removed), "loop_id": loop_id})
+    """, {"refs": refs, "loop_id": loop_id})
 
 
 def loop_lock_key(loop_id: str) -> int:
@@ -586,8 +589,9 @@ class PostgresStore:
             return False
 
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
-                    collected_at: datetime, *, needs_change: bool, removed_evaluators: list[dict] = (),
-                    experiment_state: str = "running", control_resolution: dict | None = None) -> bool:
+                    collected_at: datetime, *, needs_change: bool, unused_evaluators: list[dict] = (),
+                    remove_unused: bool = False, experiment_state: str = "running",
+                    control_resolution: dict | None = None) -> bool:
         with self._connect() as connection:
             if _lock_running_loop(connection, owner, loop_id) is None:
                 return False
@@ -602,13 +606,16 @@ class PostgresStore:
             if updated:
                 connection.execute("""
                     UPDATE loops SET waiting_since = %s, preflight = preflight || %s, updated_at = now() WHERE id = %s
-                """, (collected_at if needs_change else None, _jsonb(control_resolution or {}), loop_id))
+                """, (collected_at if needs_change else None,
+                      _jsonb((control_resolution or {})
+                             | ({"removed_evaluators": list(unused_evaluators)} if unused_evaluators else {})),
+                      loop_id))
                 connection.execute("""
                     UPDATE run_workers SET worker_token = NULL
                     WHERE loop_id = %s AND experiment_number = %s AND run_number = %s
                 """, (loop_id, experiment, run))
-                if removed_evaluators:
-                    _remove_evaluators(connection, loop_id, list(removed_evaluators))
+                if remove_unused and unused_evaluators:
+                    _remove_evaluators(connection, loop_id, [item["evaluator"] for item in unused_evaluators])
                 connection.execute("""
                     UPDATE experiments SET state = %s WHERE loop_id = %s AND number = %s
                 """, (experiment_state, loop_id, experiment))
