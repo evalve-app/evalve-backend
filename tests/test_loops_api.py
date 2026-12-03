@@ -26,8 +26,8 @@ START = {
     "tool_policy": {"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}},
     "allowed_changes": ["system_prompt", "model"],
     "allowed_models": ["model-new"],
-    "required_consecutive_greens": 2,
-    "max_runs": 8,
+    "n": 2, "k": 2,
+    "max_experiments": 8,
     "budget_usd": "4.00",
     "agent_version": "triage@2",
     "control_model": "model-control",
@@ -77,7 +77,7 @@ class FakeSteps:
         if self.preflight_error:
             raise self.preflight_error
         preflight = {"agent_version_id": "agent-v2", "control_estimate_usd": "0.20",
-                     "control_model": config.get("control_model")}
+                     "control_model": config.get("control_model"), "n": config.get("n", 2)}
         plan = RunPlan(Decimal("0.20"), config["cohort_version_id"], "agent-v2", datetime.now(timezone.utc))
         return PreparedStart("agent-1", preflight, plan)
 
@@ -356,7 +356,7 @@ class LoopApiTest(unittest.TestCase):
         invalid = {
             "name": "!!!", "cohort_version_id": "latest", "evaluators": [{"ref": "latest"}],
             "tool_policy": {}, "allowed_changes": [], "allowed_models": [],
-            "required_consecutive_greens": True, "max_runs": 1, "budget_usd": 0,
+            "n": True, "max_experiments": 0, "budget_usd": 0,
             "agent_version": "latest", "control_model": "", "control_prompt": {},
             "control_estimate_usd": -1, "hypothesis": 12, "allow_live_tools": True,
         }

@@ -1,5 +1,13 @@
 # End state check: each end state of a Loop, on the backend on AWS
 
+> **Version scope: releases before SC-609 and the Loop-rules epic.** This is a historical runbook for
+> the green-Run API. Use it only with a matching released backend and Evalve MCP that accept
+> `required_consecutive_greens` and `max_runs`. It does not apply to checkouts containing SC-609 or the
+> upcoming Loop-rules release: those settings are removed and `max_experiments` is required. The
+> expected outcomes and Run counts below also belong to the earlier rules. See
+> [Loop start settings](../../README.md#loop-start-settings) for the current contract. The new end
+> state checks must follow the completed scoring, Confirmation, and stop rules of that shared release.
+
 This runbook gives the steps for rows 1 to 6 and 8 to 10 of the story [sc-345](https://app.shortcut.com/team-4-1/story/345). The reader is the coding agent of a Teammate. The coding agent calls the `evalve_*` tools of the Evalve MCP, which is connected to the Evalve backend on AWS.
 
 Row 7 (the idle limit) uses the automated tests. It needs no Loop on AWS.

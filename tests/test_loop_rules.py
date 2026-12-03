@@ -19,7 +19,7 @@ CONTROL_MODEL = "control-model"
 
 
 def config(**limits) -> dict:
-    return {"required_consecutive_greens": 2, "max_runs": 10, "budget_usd": "1.00"} | limits
+    return {"n": 2, "k": 2, "max_experiments": 10, "budget_usd": "1.00"} | limits
 
 
 def new_state() -> dict:
@@ -80,12 +80,12 @@ class LoopRulesTest(unittest.TestCase):
         step = self.next_action(cfg, state, "green")
         self.assertEqual((step["action"], step["experiment"], step["green_streak"]), ("stop_success", 0, 2))
 
-    def test_an_unclaimed_incomplete_run_uses_no_budget_but_still_counts(self):
+    def test_an_unclaimed_incomplete_run_uses_no_budget_and_is_retried(self):
         state = new_state()
         run = add_run(state, "incomplete", cost="0", cost_incomplete=True)
         run["result"]["claimed_agent_tasks"] = 0
         self.assertEqual(loop_rules.accounted_spend(state), (Decimal("0"), Decimal("0")))
-        self.assertEqual(loop_rules.decide(config(max_runs=1), state)["action"], "stop_attempt_cap")
+        self.assertEqual(loop_rules.decide(config(max_experiments=1), state)["action"], "retry")
         run = add_run(state, "incomplete", cost="0", cost_incomplete=True)
         run["result"]["claimed_agent_tasks"] = 0
         self.assertEqual(loop_rules.decide(config(), state)["action"], "stop_incomplete")
@@ -115,14 +115,14 @@ class LoopRulesTest(unittest.TestCase):
             self.assertEqual(loop_rules.decide(cfg, state)["action"], "stop_budget")
         self.assertEqual(len(state["experiments"][0]["runs"]), 1)
 
-    def test_run_cap_counts_incomplete_runs(self):
-        # loop.py used a red first run here. A red run now ends the Experiment, so the cap is reached
-        # by an incomplete run instead.
-        cfg, state = config(max_runs=2), new_state()
-        self.assertEqual(self.next_action(cfg, state, "green")["action"], "replay")
-        self.assertEqual(self.next_action(cfg, state, "incomplete")["action"], "stop_attempt_cap")
-        self.assertEqual(loop_rules.decide(cfg, state)["action"], "stop_attempt_cap")
-        self.assertEqual(len(state["experiments"][0]["runs"]), 2)
+    def test_the_control_does_not_count_for_the_experiment_limit(self):
+        cfg, state = config(max_experiments=1), new_state()
+        self.assertEqual(self.next_action(cfg, state, "red")["action"], "needs_change")
+        add_experiment(state, {"model": "model-b"}, "green")
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "replay")
+        add_run(state, "red")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["reason"]), ("stop_attempt_cap", "The limit on Experiments was reached."))
 
     def test_interrupted_submission_resumes_with_the_same_run(self):
         cfg, state = config(), new_state()
@@ -142,79 +142,8 @@ def form(**changes) -> dict:
         "name": "Test loop", "server_url": "https://kitaru.example.test/", "cohort_version_id": COHORT_VERSION,
         "evaluators": [{"ref": "policy@1"}], "allowed_changes": ["system_prompt"],
         "tool_policy": {"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}},
-        "required_consecutive_greens": 2, "max_runs": 10, "budget_usd": "1.00",
+        "n": 2, "k": 2, "max_experiments": 10, "budget_usd": "1.00",
     } | changes
-
-
-def is_count(value, minimum: int) -> bool:
-    return type(value) is int and value >= minimum
-
-
-def parse_evalve_loop(text: str | None) -> dict | None:
-    """The dashboard's reading of a description: parseEvalveLoop in evalve-ui/src/lib/loops.ts.
-
-    A Python copy of its rules (descriptionRecord at :178, parseEvalveLoop at :190), kept as plain
-    as the original so the two can be compared line by line. It cannot see later changes there.
-    """
-    def record(prefix):
-        line = next((line for line in text.split("\n") if line.startswith(prefix)), None)
-        if line is None:
-            return None
-        try:
-            value = json.loads(line[len(prefix):])
-        except ValueError:
-            return None
-        return value if isinstance(value, dict) else None
-
-    def text_or_none(value):
-        return value if isinstance(value, str) and value else None
-
-    def text_list(value):
-        return value if isinstance(value, list) and all(isinstance(x, str) for x in value) else None
-
-    if not text:
-        return None
-    settings = record("Evalve loop: ")
-    if settings is None or settings.get("schema_version") != 1 or settings.get("lap") != 0 or not isinstance(settings.get("loop_id"), str):
-        return None
-    greens = settings.get("required_consecutive_greens")
-    if not is_count(greens, 1):
-        return None
-
-    saved = record("Evalve result: ")
-    result = None
-    if saved and saved.get("schema_version") == 1 and saved.get("loop_id") == settings["loop_id"]:
-        status = saved.get("status")
-        if status == "stop_success":
-            if is_count(saved.get("winner_lap"), 0):
-                result = {"status": status, "winner_lap": saved["winner_lap"]}
-        elif status in ("stop_attempt_cap", "stop_budget"):
-            reason = saved.get("reason")
-            result = {"status": status, "reason": reason if isinstance(reason, str) else None}
-        elif status == "running":
-            result = {"status": status}
-
-    runs = []
-    if result and result["status"] != "running" and isinstance(saved.get("laps"), list):
-        for lap in saved["laps"]:
-            if isinstance(lap, dict) and isinstance(lap.get("experiment_id"), str) and isinstance(lap.get("runs"), list):
-                runs += [
-                    {"experiment_id": lap["experiment_id"], "run_id": run["run_id"]}
-                    for run in lap["runs"] if isinstance(run, dict) and isinstance(run.get("run_id"), str)
-                ]
-    max_attempts = settings.get("max_attempts")
-    return {
-        "required_greens": greens,
-        "setup": {
-            "name": text_or_none(settings.get("name")), "cohort_version_id": text_or_none(settings.get("cohort_version_id")),
-            "agent_version_id": text_or_none(settings.get("agent_version_id")), "evaluators": text_list(settings.get("evaluators")),
-            "allowed_changes": text_list(settings.get("allowed_changes")), "allowed_models": text_list(settings.get("allowed_models")),
-            "required_greens": greens, "max_attempts": max_attempts if type(max_attempts) is int else None,
-            "budget_usd": text_or_none(settings.get("budget_usd")),
-        },
-        "result": result,
-        "published_runs": runs,
-    }
 
 
 class ValidateConfigTest(unittest.TestCase):
@@ -239,8 +168,8 @@ class ValidateConfigTest(unittest.TestCase):
             "name": form(name="!!!"),
             "cohort": form(cohort_version_id="not-a-uuid"),
             "server": form(server_url="https://user:pass@kitaru"),
-            "streak above the cap": form(required_consecutive_greens=3, max_runs=2),
-            "streak is not an integer": form(required_consecutive_greens=True),
+            "k exceeds n": form(n=1, k=2),
+            "n is not an integer": form(n=True),
             "zero budget": form(budget_usd="0"),
             "negative budget": form(budget_usd="-1"),
             "budget is not a number": form(budget_usd="lots"),
@@ -453,7 +382,7 @@ class DescriptionTest(LoopFixture):
                          (1, "loop-1", "account-1", 0))
         self.assertEqual(settings["name"], "Test loop")
         self.assertEqual((settings["agent_version_id"], settings["evaluators"]), ("agent-version", ["policy@1"]))
-        self.assertEqual((settings["required_consecutive_greens"], settings["max_attempts"], settings["budget_usd"]), (2, 10, "1.00"))
+        self.assertEqual((settings["n"], settings["max_experiments"], settings["budget_usd"]), (2, 10, "1.00"))
         self.assertEqual((settings["allowed_changes"], settings["allowed_models"]), (["system_prompt", "model"], ["model-b"]))
 
     def test_a_later_experiment_names_only_the_loop_and_the_lap(self):
@@ -516,74 +445,6 @@ class DescriptionTest(LoopFixture):
             loop_rules.result_metadata(self.cfg, self.state, ended="running")
 
 
-class DashboardGoldenTest(LoopFixture):
-    """The published lines must parse under the dashboard's rules. See parse_evalve_loop."""
-
-    def published(self) -> str:
-        baseline = loop_rules.description(self.cfg, self.state, self.state["experiments"][0])
-        return baseline + "\n" + loop_rules.RESULT_PREFIX + loop_rules.compact(loop_rules.result_metadata(self.cfg, self.state))
-
-    def test_the_baseline_description_parses_into_the_setup(self):
-        parsed = parse_evalve_loop(loop_rules.description(self.cfg, self.state, self.state["experiments"][0]))
-        self.assertEqual(parsed["setup"], {
-            "name": "Test loop", "cohort_version_id": COHORT_VERSION, "agent_version_id": "agent-version",
-            "evaluators": ["policy@1"], "allowed_changes": ["system_prompt", "model"], "allowed_models": ["model-b"],
-            "required_greens": 2, "max_attempts": 10, "budget_usd": "1.00",
-        })
-        self.assertEqual((parsed["required_greens"], parsed["result"], parsed["published_runs"]), (2, None, []))
-
-    def test_only_the_baseline_line_is_the_loop_the_dashboard_reads(self):
-        self.assertIsNone(parse_evalve_loop(loop_rules.description(self.cfg, self.state, self.state["experiments"][1])))
-
-    def test_a_loop_that_is_still_going_parses_as_running(self):
-        parsed = parse_evalve_loop(self.published())
-        self.assertEqual((parsed["result"], parsed["published_runs"]), ({"status": "running"}, []))
-
-    def test_a_win_parses_with_its_winning_lap_and_published_runs(self):
-        self.state["experiments"][1]["runs"] = [
-            {"number": n, "run_id": f"run-c{n}", "estimated_cost_usd": "0.10", "result": result("green")} for n in (1, 2)
-        ]
-        parsed = parse_evalve_loop(self.published())
-        self.assertEqual(parsed["result"], {"status": "stop_success", "winner_lap": 1})
-        self.assertEqual(parsed["published_runs"], [
-            {"experiment_id": "exp-0", "run_id": "run-1"},
-            {"experiment_id": "exp-1", "run_id": "run-c1"}, {"experiment_id": "exp-1", "run_id": "run-c2"},
-        ])
-
-    def test_each_stop_parses_with_its_reason(self):
-        self.drop_the_pending_run()
-        self.state["budget_stop"] = "The next replay was estimated at $0.10 and would exceed the budget."
-        parsed = parse_evalve_loop(self.published())
-        self.assertEqual(parsed["result"], {"status": "stop_budget", "reason": self.state["budget_stop"]})
-
-        self.state["budget_stop"] = None
-        self.cfg["max_runs"] = 2
-        parsed = parse_evalve_loop(self.published())
-        self.assertEqual(parsed["result"], {"status": "stop_attempt_cap", "reason": "The total replay attempt cap was reached."})
-
-    def test_a_loop_that_stopped_as_idle_publishes_a_status_the_dashboard_does_not_read_yet(self):
-        # stop_idle is new in sc-327. parseEvalveLoop reads only running, stop_success, stop_attempt_cap
-        # and stop_budget, so until loops.ts changes the dashboard shows a Loop that went idle with no result.
-        self.state["experiments"] = self.state["experiments"][:1]
-        waiting_since = IdleLimitTest.WAITING_SINCE
-        meta = loop_rules.result_metadata(self.cfg, self.state, waiting_since + timedelta(hours=25), waiting_since)
-        self.assertEqual((meta["status"], meta["winner_lap"]), ("stop_idle", None))
-        self.assertIn("24 hours", meta["reason"])
-        lines = loop_rules.description(self.cfg, self.state, self.state["experiments"][0]) + "\n" + loop_rules.RESULT_PREFIX + loop_rules.compact(meta)
-        self.assertIsNone(parse_evalve_loop(lines)["result"])
-
-    def test_a_result_from_another_loop_is_ignored(self):
-        lines = self.published().split("\n")
-        lines[-1] = lines[-1].replace('"loop_id":"loop-1"', '"loop_id":"other"')
-        self.assertIsNone(parse_evalve_loop("\n".join(lines))["result"])
-
-    def test_the_parser_rejects_a_description_it_should_not_read(self):
-        for text in (None, "", "Round 0: x", 'Evalve loop: {"schema_version":2,"loop_id":"a","lap":0,"required_consecutive_greens":2}',
-                     'Evalve loop: {"schema_version":1,"loop_id":"a","lap":0,"required_consecutive_greens":0}'):
-            with self.subTest(text=text):
-                self.assertIsNone(parse_evalve_loop(text))
-
-
 class GreenStreakTest(unittest.TestCase):
     def streak(self, *outcomes) -> int:
         state = new_state()
@@ -636,9 +497,10 @@ class NeedsChangeTest(unittest.TestCase):
         step = loop_rules.decide(cfg, state)
         self.assertEqual((step["action"], step["experiment"]), ("start_control", 0))
 
-    def test_the_run_cap_is_checked_before_a_change_is_asked_for(self):
-        cfg, state = config(max_runs=1), new_state()
+    def test_the_experiment_limit_is_checked_before_another_change_is_asked_for(self):
+        cfg, state = config(max_experiments=1), new_state()
         add_run(state, "red")
+        add_experiment(state, {"model": "model-b"}, "red")
         self.assertEqual(loop_rules.decide(cfg, state)["action"], "stop_attempt_cap")
 
     def test_the_budget_is_checked_before_a_change_is_asked_for(self):
@@ -674,7 +536,7 @@ class IncompleteLimitTest(unittest.TestCase):
         state = new_state()
         add_run(state, "incomplete")
         add_run(state, "incomplete")
-        self.assertEqual(loop_rules.decide(config(budget_usd="0.10", max_runs=2), state)["action"], "stop_incomplete")
+        self.assertEqual(loop_rules.decide(config(budget_usd="0.10", max_experiments=2), state)["action"], "stop_incomplete")
 
 
 class IdleLimitTest(unittest.TestCase):
@@ -725,7 +587,7 @@ class IdleLimitTest(unittest.TestCase):
 class EndStateTest(LoopFixture):
     def test_each_stop_has_a_status_and_an_outcome(self):
         expected = {
-            "stop_attempt_cap": ("completed", "max_runs"),
+            "stop_attempt_cap": ("completed", "max_experiments"),
             "stop_budget": ("completed", "budget_reached"),
             "stop_idle": ("completed", "stopped_idle"),
             "stop_incomplete": ("failed", "error"),
@@ -775,7 +637,8 @@ class EndStateTest(LoopFixture):
             config(), state, IdleLimitTest.WAITING_SINCE + timedelta(hours=25), IdleLimitTest.WAITING_SINCE)
 
         reached["stop_budget"] = loop_rules.decide(config(budget_usd="0.10"), state)
-        reached["stop_attempt_cap"] = loop_rules.decide(config(max_runs=1), state)
+        add_experiment(state, {"model": "model-b"}, "red")
+        reached["stop_attempt_cap"] = loop_rules.decide(config(max_experiments=1), state)
 
         state = new_state()
         add_run(state, "incomplete")

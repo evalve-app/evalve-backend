@@ -7,13 +7,15 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt
 
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
-LoopOutcome = Literal["passed", "already_passing", "max_runs", "budget_reached", "stopped_idle", "stopped_by_user", "error"]
+LoopOutcome = Literal["passed", "already_passing", "max_experiments", "budget_reached", "stopped_idle", "stopped_by_user", "error"]
 NextAction = Literal["start_control", "resume_start", "collect", "replay", "retry", "needs_change",
                      "stop_success", "stop_attempt_cap", "stop_budget", "stop_idle", "stop_incomplete"]
 ChangeType = Literal["system_prompt", "model"]
 RunOutcome = Literal["red", "green", "incomplete"]
 Nonempty = Annotated[str, Field(min_length=1)]
 Money = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+PositiveCount = Annotated[StrictInt, Field(ge=1)]
+Target = Annotated[Decimal, Field(ge=0, le=1, allow_inf_nan=False)]
 
 
 class Input(BaseModel):
@@ -46,9 +48,15 @@ class StartLoop(Input):
     tool_policy: ToolPolicy
     allowed_changes: list[ChangeType]
     allowed_models: list[Nonempty]
-    required_consecutive_greens: StrictInt
-    max_runs: StrictInt
+    max_experiments: PositiveCount = Field(description="The limit on changed Experiments. The Control Experiment does not count.")
     budget_usd: Money
+    n: PositiveCount | None = Field(
+        default=None,
+        description="Runs per set of an Experiment, fixed after start. If omitted, preflight chooses 10 for fewer than "
+        "10 cohort sessions, 5 for 10 to 50, and 3 for more than 50. Confirmation is a second set of n Runs.",
+    )
+    k: PositiveCount = Field(default=3, description="The k of mean pass^k, fixed after start. Must not exceed n.")
+    target: Target | None = Field(default=None, description="The optional Target for mean pass^k.")
     agent_version: Nonempty | None = None
     control_model: Nonempty | None = None
     control_prompt: str | None = None
@@ -167,7 +175,7 @@ class Spend(BaseModel):
 
 class RunCount(BaseModel):
     used: int
-    max: int
+    max: int = Field(description="Maximum complete Runs from the settings. Incomplete retries can make used exceed this projection.")
 
 
 class LoopNext(BaseModel):
@@ -222,6 +230,18 @@ class LoopDetail(LoopSummary):
     runs: RunCount
     experiments: list[ExperimentSummary]
     winner: WinningChange | None
+
+
+class WorstCase(BaseModel):
+    runs: int = Field(description="Maximum complete Runs: n * (1 + 2 * max_experiments). Incomplete retries do not count.")
+    estimated_cost_usd: Decimal = Field(
+        description="Planning estimate: runs times the initial Control Run estimate, independent of the budget. "
+        "Excludes incomplete retries, AWS infrastructure and LLM judge costs. Later prompts and models can cost more.",
+    )
+
+
+class LoopStarted(LoopDetail):
+    worst_case: WorstCase
 
 
 class LoopReport(LoopSummary):

@@ -3,7 +3,8 @@
 Ported from evalve-ui/public/skills/evalve-loop/0.1.0/scripts/loop.py, with the changes of sc-324 (the
 names) and sc-327 (the rules). The state is `experiments[].runs[].result`: `loop.py` calls an Experiment a
 lap and a Run an attempt. The two description lines are a wire format that the dashboard reads, so they keep
-the old words (`Round`, `lap`, `laps`, `attempts`, `max_attempts`, `winner_lap`).
+the old words (`Round`, `lap`, `laps`, `attempts`, `winner_lap`). SC-609 publishes the new settings
+`n`, `k`, `target` and `max_experiments` in the Control Experiment description.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ IDLE_LIMIT = timedelta(hours=24)
 # that `decide` returns, plus a stop by a person or the agent and a broken run or Kitaru error.
 # `stop_success` is not here: its outcome depends on the Experiment (see `end_state`).
 END_STATES = {
-    "stop_attempt_cap": ("completed", "max_runs"),
+    "stop_attempt_cap": ("completed", "max_experiments"),
     "stop_budget": ("completed", "budget_reached"),
     "stop_idle": ("completed", "stopped_idle"),
     "stop_incomplete": ("failed", "error"),
@@ -75,7 +76,7 @@ def validate_config(form: dict) -> dict:
     """Check the Loop settings and return a normalized copy. Raises ConfigError."""
     cfg = copy.deepcopy(form)
     for key in ("name", "cohort_version_id", "evaluators", "tool_policy", "allowed_changes",
-                "required_consecutive_greens", "max_runs", "budget_usd"):
+                "max_experiments", "budget_usd"):
         if key not in cfg:
             raise ConfigError(f"Missing {key!r}.")
     cfg.setdefault("allowed_models", [])
@@ -100,9 +101,20 @@ def validate_config(form: dict) -> dict:
         cfg["cohort_version_id"] = str(uuid.UUID(cfg["cohort_version_id"]))
     except (ValueError, TypeError, AttributeError):
         raise ConfigError("cohort_version_id must be the exact cohort-version UUID.") from None
-    required, cap = cfg["required_consecutive_greens"], cfg["max_runs"]
-    if type(required) is not int or type(cap) is not int or not 1 <= required <= cap:
-        raise ConfigError("The streak and the run cap must be positive integers, with the cap at least the streak.")
+    for removed in ("required_consecutive_greens", "max_runs"):
+        if removed in cfg:
+            raise ConfigError(f"{removed} is no longer a Loop setting.")
+    cfg.setdefault("k", 3)
+    for key in ("k", "max_experiments"):
+        if type(cfg[key]) is not int or cfg[key] < 1:
+            raise ConfigError(f"{key} must be a positive integer.")
+    if cfg.get("n") is not None:
+        validate_run_counts(cfg["n"], cfg["k"])
+    if cfg.get("target") is not None:
+        target = config_dollars(cfg, "target")
+        if target > 1:
+            raise ConfigError("target must be between 0 and 1 inclusive.")
+        cfg["target"] = str(target)
     budget = config_dollars(cfg, "budget_usd")
     if budget <= 0:
         raise ConfigError("budget_usd must be positive.")
@@ -144,6 +156,27 @@ def validate_config(form: dict) -> dict:
     if cfg.get("control_estimate_usd") is not None:
         cfg["control_estimate_usd"] = str(config_dollars(cfg, "control_estimate_usd"))
     return cfg
+
+
+def validate_run_counts(n: int, k: int) -> None:
+    if type(n) is not int or n < 1:
+        raise ConfigError("n must be a positive integer.")
+    if k > n:
+        raise ConfigError(f"k ({k}) must not exceed n ({n}). Choose n at least as large as k, or reduce k.")
+
+
+def default_n(cohort_size: int) -> int:
+    return 10 if cohort_size < 10 else 5 if cohort_size <= 50 else 3
+
+
+def complete_run_limit(cfg: dict) -> int:
+    """The count excludes incomplete retries and includes Confirmation for each changed Experiment."""
+    return cfg["n"] * (1 + 2 * cfg["max_experiments"])
+
+
+def worst_case(cfg: dict, control_estimate: Decimal) -> dict:
+    runs = complete_run_limit(cfg)
+    return {"runs": runs, "estimated_cost_usd": runs * control_estimate}
 
 
 def green_streak(runs: list[dict]) -> int:
@@ -201,7 +234,8 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     The module reads no clock. `now` and `waiting_since` (when the last Run of the Experiment was
     collected) are given by the caller. A Loop that needs a change for more than IDLE_LIMIT stops as
     `stop_idle`. Without both times, the idle limit is not checked. Two incomplete Runs in a row stop
-    the Loop as `stop_incomplete` (sc-312), so a broken setup does not use up the run cap or the budget.
+    the Loop as `stop_incomplete` (sc-312), so a broken setup does not use up the budget. SC-611 and
+    SC-616 replace the pass and incomplete-Run rules; this story changes the settings and the limit.
     """
     experiments = state["experiments"]
     experiment = experiments[-1] if experiments else None
@@ -218,7 +252,8 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     if runs and runs[-1]["result"] is None:
         run_id = runs[-1]["run_id"]
         return decision("collect" if run_id else "resume_start", experiment=experiment["number"], run_id=run_id)
-    if summary["green_streak"] >= cfg["required_consecutive_greens"]:
+    # SC-611 replaces this pass rule with mean pass^k over n Runs.
+    if summary["green_streak"] >= cfg["n"]:
         return decision("stop_success", experiment=experiment["number"])
     if len(runs) >= 2 and all(run["result"]["outcome"] == "incomplete" for run in runs[-2:]):
         return decision("stop_incomplete", reason="Two Runs in a row could not be scored.")
@@ -226,8 +261,6 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
         return decision("stop_budget", reason=state["budget_stop"])
     if charged >= dollars(cfg["budget_usd"]):
         return decision("stop_budget", reason="The replay budget was reached.")
-    if summary["runs"] >= cfg["max_runs"]:
-        return decision("stop_attempt_cap", reason="The total replay attempt cap was reached.")
     if not runs:
         # An Experiment that was proposed and has no Run yet gets its first Run.
         if experiment and experiment["number"] > 0:
@@ -235,6 +268,8 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
         return decision("start_control", experiment=0)
     outcomes = [r["result"]["outcome"] for r in runs]
     if "red" in outcomes:
+        if experiment["number"] >= cfg["max_experiments"]:
+            return decision("stop_attempt_cap", reason="The limit on Experiments was reached.")
         if now is not None and waiting_since is not None and now - waiting_since > IDLE_LIMIT:
             return decision("stop_idle", reason="The Loop waited more than 24 hours for a change.")
         return decision("needs_change", experiment=experiment["number"] + 1)
@@ -355,10 +390,10 @@ def description(cfg: dict, state: dict, experiment: dict) -> str:
     settings = {"schema_version": 1, "loop_id": state["loop_id"], "requested_by": state["requested_by"], "lap": number}
     if number == 0:
         settings.update({key: cfg[key] for key in (
-            "name", "cohort_version_id", "required_consecutive_greens",
+            "name", "cohort_version_id", "n", "k", "max_experiments",
             "budget_usd", "allowed_changes", "allowed_models",
         )})
-        settings["max_attempts"] = cfg["max_runs"]
+        settings["target"] = cfg.get("target")
         settings["agent_version_id"] = state["preflight"]["agent_version_id"]
         settings["evaluators"] = state["preflight"]["evaluators"]
     lines.append(SETTINGS_PREFIX + compact(settings))

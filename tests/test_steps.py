@@ -38,7 +38,7 @@ START = {
     "name": "Support loop", "cohort_version_id": COHORT_VERSION_ID,
     "evaluators": [{"ref": "policy@1", "params": {"strict": True}}],
     "tool_policy": {"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}}, "allowed_changes": ["system_prompt", "model"],
-    "allowed_models": ["gpt-large"], "required_consecutive_greens": 2, "max_runs": 6, "budget_usd": "2.00",
+    "allowed_models": ["gpt-large"], "n": 2, "k": 2, "max_experiments": 6, "budget_usd": "2.00",
     "control_prompt": "Answer the customer.",
 }
 CHANGE = {"experiment": 1, "change": "Name the refund rule", "system_prompt": "Answer the customer. Cite the refund rule."}
@@ -143,7 +143,7 @@ class DriveAndRefreshTest(StepsTest):
         self.assertEqual(len(self.kitaru.runs), 2)
 
     def test_a_refresh_records_a_finished_run_and_the_next_drive_starts_run_2(self):
-        loop_id = self.started(required_consecutive_greens=3)
+        loop_id = self.started(n=3)
         self.finish("green")
         detail = self.status(loop_id, SESSION)
         self.assertEqual((detail["status"], detail["next"]["action"]), ("running", "replay"))
@@ -212,7 +212,7 @@ class DriveAndRefreshTest(StepsTest):
         self.assertEqual(self.kitaru.runs[self.latest_run()]["status"], "canceled")
 
     def test_a_request_with_an_authorization_header_and_the_session_cookie_drives(self):
-        loop_id = self.started(required_consecutive_greens=3)
+        loop_id = self.started(n=3)
         self.finish("green")
         self.status(loop_id, OWNER | SESSION)
         self.assertEqual(self.outcomes(loop_id), [["green", None]])
@@ -547,7 +547,7 @@ class FargateLaunchTest(StepsTest):
     def test_collecting_the_final_run_stops_the_task_before_deleting_workers(self):
         ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
         self.configure_fargate(ecs)
-        body = {"required_consecutive_greens": 1}
+        body = {"n": 1, "k": 1}
         with Stubber(ecs) as stub:
             loop_id = self.start_with_a_refused_launch(stub, body, key="start")
         secret = hash_secret("test-secret")
