@@ -324,6 +324,19 @@ apply only to releases with the earlier green-Run rules, as their version-scope 
 
 The tests use a fake Kitaru server and a fake database connection, so they need neither. To also run the database tests against a real PostgreSQL, set `EVALVE_TEST_DB_HOST` (and `EVALVE_TEST_DB_PORT`, `EVALVE_TEST_DB_USER`, `EVALVE_TEST_DB_PWD` if they differ from `5432`, `postgres`, `postgres`). CI does this.
 
+The multi-agent baseline tests use a local router/tutor mock with separate prompts and requested
+models. Its adapter applies both replay overrides to the tutor. These tests drive the v1 routes
+with the real Loop steps, fake Kitaru, and the memory store; they make no provider calls. Run them
+alone with:
+
+```bash
+PYTHONPATH=tests .venv/bin/python -B -m unittest -v test_multi_agent_baseline
+```
+
+They cover preview selectors, ambiguous and mismatched pairs across Control Replays and Runs,
+missing prompts, embedding filtering, and prompt/model candidates that leave the router unchanged.
+They do not validate a production adapter's override scope or a live Kitaru deployment.
+
 Regenerate the checked-in OpenAPI contract when a route changes:
 
 ```bash
