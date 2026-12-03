@@ -258,8 +258,7 @@ class MultiAgentBaselineTest(steps.StepsTest):
         self.finish_multi_agent("pass")
         detail = self.status(loop_id)
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
-        published = self.published(loop_id)
-        self.assertEqual((published["baseline_prompt"], published["baseline_model"]), (TUTOR_PROMPT, TUTOR_MODEL))
+        self.assertEqual((detail["setup"]["control_prompt"], detail["setup"]["control_model"]), (TUTOR_PROMPT, TUTOR_MODEL))
 
     def test_a_model_candidate_replays_the_best_experiments_prompt(self):
         loop_id = self.start_multi_agent(control_prompt=TUTOR_PROMPT, n=2, k=1)

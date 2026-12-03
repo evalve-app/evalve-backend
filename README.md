@@ -122,6 +122,35 @@ chose the Experiment are not also its proof. The Control Experiment gets no conf
   `confirmation_mean` is the mean of the confirmation Runs alone, null until they are all complete. The
   `winner` of a passed Loop has both, as `mean` and `confirmation_mean`.
 
+### What a Loop reports
+
+The backend works out each number of a Loop, while it runs and after it ends (ADR 0010 points 26 to 29).
+The status call and `GET /evalve/v1/loops/{loop_id}/report` give them, so the dashboard and the coding
+agent read the same numbers and need no data from Kitaru for them. The Loop gives numbers only, and no
+statement about the strength of a result.
+
+- **The result of each session in each Run.** `experiments[].runs[].result.sessions` has, in cohort order,
+  `pass`, `fail`, `not_counted` (no evaluation counts) or `unscored` (the Run could not score the session),
+  the recorded cost of the session in the Run, and for each evaluator its verdict, whether it was an N/A
+  and whether it `counts`. The rules are the rules of the passes and the mean, so the two agree. The Run
+  evidence route gives the same list.
+- **The sessions that did worse.** `worse_sessions` of an Experiment lists each session that passed in
+  fewer of its first `n` complete Runs than in the `n` Runs of the Control Experiment. It decides nothing.
+- **The cost of each session.** Each session of an Experiment has `cost_usd`, its recorded cost added up
+  over each collected Run of the Experiment (incomplete and confirmation Runs too), with `cost_runs`, and
+  next to it `control_cost_usd` and `control_cost_runs` from the Control Experiment. It decides nothing.
+- **The best Experiment.** `best_experiment` is the Experiment with the highest mean over all of its
+  complete Runs, so over `2n` Runs when it had confirmation, when that mean is higher than the mean of the
+  Control Experiment. Only an Experiment with its first `n` complete Runs counts, and on a tie the earlier
+  Experiment is the best. A running Loop and a Loop that ended as `budget_reached` or `max_experiments`
+  name it, and the Loop does not call it a winner. When an Experiment has its first `n` complete Runs and
+  no Experiment did better, `best_experiment` is null and `no_experiment_did_better` is true. A Loop that
+  passed has `winner` instead, and a Loop that did not finish (`error`, `stopped_by_user`,
+  `stopped_idle`) names no Experiment.
+- **No lines in Kitaru.** The description of each Kitaru experiment of a Loop is one line,
+  `Round <number>: <change>`, with the hypothesis when the Loop has one. The backend writes no
+  `Evalve loop:` or `Evalve result:` line. A Skill Loop keeps the lines that its loop skill wrote.
+
 ### The wait for a target
 
 A Loop with no `target` waits after its Control Experiment until the Loop owner sets one (ADR 0010
@@ -221,7 +250,7 @@ The server URL must use HTTPS unless the host is localhost. When the server URL 
 
 Each tool takes the fields of the API body as typed parameters and returns the backend JSON with no change, after the version line when there is one. No tool waits for a Loop to end. After starting a Loop, call `evalve_loop_status` with the same `loop_id` about once a minute while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call with the Loop owner's Bearer credential. The dashboard can refresh the Loop.
 
-When the next action is `needs_change`, read the failed Replays in `failed_cases` and propose an Experiment. The status includes the wait deadline in `needs.idle_deadline`. If the Loop waits more than 24 hours for a change, it ends as `stopped_idle`. If the outcome is `already_passing`, the agent passed without a change. When a change passes, `winner` shows the change, with the mean of its first `n` Runs and the mean of its `n` confirmation Runs.
+When the next action is `needs_change`, read the failed Replays in `failed_cases` and propose an Experiment. The status includes the wait deadline in `needs.idle_deadline`. If the Loop waits more than 24 hours for a change, it ends as `stopped_idle`. If the outcome is `already_passing`, the agent passed without a change. When a change passes, `winner` shows the change, with the mean of its first `n` Runs and the mean of its `n` confirmation Runs. When a limit ends the Loop, `best_experiment` names the Experiment with the highest mean, or `no_experiment_did_better` is true (see [What a Loop reports](#what-a-loop-reports)).
 
 - **Repeats.** On a `503`, a connection error or a time limit, the server repeats the call after 2 seconds and then after 5 seconds. Then the tool returns a message that says the Loop is not lost. The time limit is 60 seconds for a start and a proposal, and 15 seconds for each other call.
 - **One Loop for each start call.** The repeats of one `evalve_loop_start` call send the same `Idempotency-Key`. A second tool call sends a new key, and the backend then answers `409` because the name is in use.

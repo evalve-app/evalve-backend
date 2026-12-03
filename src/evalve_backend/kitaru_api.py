@@ -211,9 +211,6 @@ class KitaruApi:
     async def get_experiment(self, experiment_id: str) -> dict:
         return await self._get(f"/api/v1/experiments/{experiment_id}")
 
-    async def update_description(self, experiment_id: str, description: str) -> dict:
-        return await self._send("PATCH", f"/api/v1/experiments/{experiment_id}", body={"description": description})
-
     async def start_run(self, experiment_id: str, body: dict, idempotency_key: str) -> dict:
         return await self._send("POST", f"/api/v1/experiments/{experiment_id}/runs", body=body,
                                 idempotency_key=idempotency_key)

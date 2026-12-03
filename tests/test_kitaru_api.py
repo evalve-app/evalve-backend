@@ -33,7 +33,7 @@ class KitaruApiTest(unittest.IsolatedAsyncioTestCase):
         api = self.use(lambda request: httpx.Response(200, json={"items": [], "next_cursor": None, "id": "x"}))
         await api.get_run("run-1")
         await api.list_replays("run-1")
-        await api.update_description("exp-1", "text")
+        await api.get_experiment("exp-1")
         self.assertEqual([r.headers["authorization"] for r in self.requests], [AUTHORIZATION] * 3)
 
     async def test_a_body_is_canonical_json_with_its_idempotency_key(self):

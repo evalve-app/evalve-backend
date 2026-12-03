@@ -13,6 +13,7 @@ NextAction = Literal["start_control", "resume_start", "collect", "replay", "retr
                      "stop_no_evaluator"]
 ChangeType = Literal["system_prompt", "model"]
 SessionGroup = Literal["consistent_pass", "inconsistent", "consistent_fail"]
+SessionResult = Literal["pass", "fail", "not_counted", "unscored"]
 RunOutcome = Literal["complete", "incomplete"]
 ExperimentState = Literal["running", "complete", "incomplete", "confirming", "passed", "not_passed"]
 Nonempty = Annotated[str, Field(min_length=1)]
@@ -122,6 +123,31 @@ class LoopSummary(BaseModel):
     updated_at: datetime
 
 
+class RunEvaluation(BaseModel):
+    """The verdict of one evaluator for one session in one Run."""
+
+    passed: bool | None = Field(description="The verdict. Null for an N/A and for a missing result.")
+    n_a: bool = Field(description="True when the evaluator wrote results and none has a verdict.")
+    counts: bool = Field(description=(
+        "False when the evaluator does not apply to the session: a Run of the Control Experiment gave an N/A for "
+        "it. In a Run of the Control Experiment an N/A in that Run also does not count. Where the evaluator "
+        "applies, an N/A after the Control Experiment is a fail."
+    ))
+
+
+class RunSession(BaseModel):
+    """The result of one session in one Run, by the same rules as the passes, the groups and the mean."""
+
+    session_id: str
+    result: SessionResult = Field(description=(
+        "`pass` when each evaluation that counts is a pass, else `fail`. `not_counted` when no evaluation counts. "
+        "`unscored` when the Run could not score the session."
+    ))
+    cost_usd: Decimal | None = Field(description="The recorded cost of the session in the Run. Null when Kitaru "
+                                                 "recorded none.")
+    evaluations: dict[str, RunEvaluation] = Field(description="Each evaluator by its `name@version`.")
+
+
 class RunResult(BaseModel):
     run_id: str
     run_status: str
@@ -135,12 +161,13 @@ class RunResult(BaseModel):
         "A Run has no colour. A `complete` Run reports `passed` of `passed` + `failed` sessions passed; a session "
         "to which no evaluator applies is in neither count. An `incomplete` Run decides nothing and gets a retry."
     ))
-    passed: int
-    failed: int
+    passed: int = Field(description="The sessions in `sessions` with the result `pass`.")
+    failed: int = Field(description="The sessions in `sessions` with the result `fail`.")
     unscored: int
     missing_session_ids: list[str]
     recorded_cost_usd: Decimal
     cost_incomplete: bool
+    sessions: list[RunSession] = Field(description="Each session of the cohort, in cohort order.")
 
 
 class RunSummary(BaseModel):
@@ -211,6 +238,13 @@ class ExperimentSession(BaseModel):
     ))
     group: SessionGroup | None = Field(description="Null until the Experiment has its n complete Runs, and for a "
                                                    "session that does not count.")
+    cost_usd: Decimal = Field(description=(
+        "The recorded cost of the session, added up over each collected Run of the Experiment that recorded a cost "
+        "for it, incomplete Runs and confirmation Runs too. It decides nothing."
+    ))
+    cost_runs: int = Field(description="The Runs behind `cost_usd`.")
+    control_cost_usd: Decimal = Field(description="`cost_usd` of the session in the Control Experiment.")
+    control_cost_runs: int = Field(description="The Runs behind `control_cost_usd`.")
 
 
 class ExperimentSummary(BaseModel):
@@ -243,6 +277,11 @@ class ExperimentSummary(BaseModel):
     ))
     sessions: list[ExperimentSession] = Field(description=(
         "Each session of the cohort, in cohort order, with the numbers of the first n complete Runs."
+    ))
+    worse_sessions: list[str] | None = Field(description=(
+        "The sessions that passed in fewer of the first n complete Runs than in the n Runs of the Control "
+        "Experiment, in cohort order. They decide nothing. Null until the Experiment has its first n complete Runs. "
+        "Empty for the Control Experiment."
     ))
     runs: list[RunSummary]
     removed_evaluators: list[RemovedEvaluator] = Field(default_factory=list, description=(
@@ -278,6 +317,32 @@ class WinningChange(BaseModel):
         "The mean pass^k of the n confirmation Runs alone, to four decimal places. It also reached the target. "
         "Each mean is null only when the Experiment does not have those Runs."
     ))
+
+
+class BestExperiment(BaseModel):
+    experiment: int
+    experiment_id: str | None
+    override: dict[ChangeType, str]
+    change: str
+    mean: Decimal = Field(description=(
+        "The mean pass^k over each complete Run of the Experiment, its confirmation Runs too, to four decimal places."
+    ))
+    runs: int = Field(description="The complete Runs behind `mean`.")
+    control_mean: Decimal = Field(description="The mean pass^k of the Control Experiment, to four decimal places.")
+    control_runs: int = Field(description="The complete Runs behind `control_mean`.")
+
+
+BEST_EXPERIMENT = (
+    "The Experiment with the highest mean over all of its complete Runs, when that mean is higher than the mean of the "
+    "Control Experiment. Only an Experiment with its first n complete Runs counts, and on a tie the earlier "
+    "Experiment is the best. A running Loop and a Loop that ended as `budget_reached` or `max_experiments` "
+    "name it. It is not a winner. Null after `passed` and `already_passing` (see `winner`), and after `error`, "
+    "`stopped_by_user` and `stopped_idle`, because the Loop did not finish."
+)
+NO_EXPERIMENT_DID_BETTER = (
+    "True when the Loop names a best Experiment by its outcome, at least one Experiment after the Control "
+    "Experiment has its first n complete Runs, and none has a mean higher than the mean of the Control Experiment."
+)
 
 
 class Spend(BaseModel):
@@ -362,6 +427,8 @@ class LoopDetail(LoopSummary):
     runs: RunCount
     experiments: list[ExperimentSummary]
     winner: WinningChange | None
+    best_experiment: BestExperiment | None = Field(description=BEST_EXPERIMENT)
+    no_experiment_did_better: bool = Field(description=NO_EXPERIMENT_DID_BETTER)
 
 
 class WorstCase(BaseModel):
@@ -380,6 +447,8 @@ class LoopReport(LoopSummary):
     spend: Spend
     runs: RunCount
     winner: WinningChange | None
+    best_experiment: BestExperiment | None = Field(description=BEST_EXPERIMENT)
+    no_experiment_did_better: bool = Field(description=NO_EXPERIMENT_DID_BETTER)
 
 
 class TaskPoll(BaseModel):

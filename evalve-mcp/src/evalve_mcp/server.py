@@ -144,6 +144,10 @@ def build_server(backend: Backend) -> FastMCP:
         "Read one Loop: the status, the outcome, the next action and each Experiment with its Kitaru experiment id. "
         "When the next action is `needs_change`, `needs` has the failed Replays and `idle_deadline`, "
         "the time at which the wait limit ends the Loop. When a change passes, `winner` has the change. "
+        "While the Loop runs, and after a limit ends it, `best_experiment` has the Experiment with the highest "
+        "mean over all of its complete Runs, when it is higher than the mean of the Control Experiment; else "
+        "`no_experiment_did_better` is true. Each Experiment lists its `worse_sessions` and the cost of each "
+        "session next to its cost in the Control Experiment, and each Run gives the result of each session. "
         "For the Loop owner using a Bearer credential, this call can record a finished Run and start the next Run. " + POLL
     )
     async def evalve_loop_status(loop_id: str) -> str:
