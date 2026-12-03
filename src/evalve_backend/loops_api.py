@@ -228,8 +228,12 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
     needs = None
     if decision and decision["action"] == "needs_change":
         experiment = loop["experiments"][-1]
-        red = next(run for run in reversed(experiment["runs"]) if (run["result"] or {}).get("outcome") == "red")
-        evidence = await to_thread(store.get_run, None, loop["loop_id"], experiment["number"], red["number"])
+        # SC-615 replaces these cases. Until then they come from the latest complete Run in which a session failed.
+        failed = next((run for run in reversed(experiment["runs"])
+                       if (run["result"] or {}).get("outcome") == "complete" and run["result"]["failed"]), None)
+        evidence = None
+        if failed is not None:
+            evidence = await to_thread(store.get_run, None, loop["loop_id"], experiment["number"], failed["number"])
         since = loop["waiting_since"]
         needs = {
             "experiment": decision["experiment"], "allowed_changes": loop["config"]["allowed_changes"],
@@ -252,8 +256,11 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
         tasks = await to_thread(store.list_loop_tasks, loop["loop_id"])
         summary = task_summary(tasks, datetime.now(timezone.utc), settings.fargate.liveness_window_seconds)
     removed = loop["preflight"].get("removed_evaluators", [])
-    experiments = [experiment | {"removed_evaluators": removed} if experiment["number"] == 0 else experiment
-                   for experiment in loop["experiments"]]
+    experiments = [
+        experiment | loop_rules.experiment_report(loop["config"], loop, experiment["number"])
+        | ({"removed_evaluators": removed} if experiment["number"] == 0 else {})
+        for experiment in loop["experiments"]
+    ]
     return {**loop, **_totals(loop), "experiments": experiments, "setup": loop["config"], "next": decision,
             "needs": needs, "needs_target": target_wait, "loop_task": summary}
 

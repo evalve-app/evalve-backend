@@ -32,7 +32,7 @@ ASSIGNMENTS = [
     {"run_id": "kitaru-run-1", "job_id": "job-2", "worker_id": "worker-2", "worker_token": "worker-token-two"},
 ]
 RESULT = {
-    "run_id": "kitaru-run-1", "outcome": "green", "recorded_cost_usd": "0.02",
+    "run_id": "kitaru-run-1", "outcome": "complete", "recorded_cost_usd": "0.02",
     "cost_incomplete": False, "rows": [{"case": "case-1", "passed": True}],
 }
 REFUSED = {"detail": "The backend refused the credential of the Loop task."}

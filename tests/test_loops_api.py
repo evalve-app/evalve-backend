@@ -26,7 +26,8 @@ START = {
     "tool_policy": {"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}},
     "allowed_changes": ["system_prompt", "model"],
     "allowed_models": ["model-new"],
-    "n": 2, "k": 2,
+    # One Run is the whole Control Experiment, so one collected Run decides what the Loop does next.
+    "n": 1, "k": 1, "target": "0.9",
     "max_experiments": 8,
     "budget_usd": "4.00",
     "agent_version": "triage@2",
@@ -145,12 +146,13 @@ class LoopApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["loop_id"]
 
-    def collect_red(self, loop_id, *, age=timedelta(0)):
+    def collect_a_failed_control_run(self, loop_id, *, age=timedelta(0)):
         run = self.store.get_run(ACCOUNT["id"], loop_id, 0, 1)
         result = {
-            "run_id": run["run_id"], "run_status": "completed", "outcome": "red",
+            "run_id": run["run_id"], "run_status": "completed", "outcome": "complete",
             "passed": 0, "failed": 1, "unscored": 0, "missing_session_ids": [],
             "recorded_cost_usd": "0.15", "cost_incomplete": False, "rows": [FAILED_CASE],
+            "verdicts": {"original": {"refund_policy@3": False}},
         }
         self.assertTrue(self.store.collect_run(
             ACCOUNT["id"], loop_id, 0, 1, result, datetime.now(timezone.utc) - age, needs_change=True,
@@ -174,7 +176,7 @@ class LoopApiTest(unittest.TestCase):
         loop_id = self.make_loop()
         self.assertEqual(self.start(headers=SESSION).status_code, 403)
         # A late proposal does not apply the wait limit: the refusal changes nothing in the store.
-        self.collect_red(loop_id, age=timedelta(hours=25))
+        self.collect_a_failed_control_run(loop_id, age=timedelta(hours=25))
         before = self.store.get_loop(None, loop_id)
         proposal = self.api.post(f"{LOOPS}/{loop_id}/experiments", headers=SESSION, json=PROPOSAL)
         self.assertEqual((proposal.status_code, proposal.json()), (403, refusal))
@@ -192,7 +194,7 @@ class LoopApiTest(unittest.TestCase):
 
     def test_a_dashboard_session_applies_the_wait_limit(self):
         loop_id = self.make_loop()
-        self.collect_red(loop_id, age=timedelta(hours=25))
+        self.collect_a_failed_control_run(loop_id, age=timedelta(hours=25))
         self.assertEqual(self.api.get(f"{LOOPS}/{loop_id}", headers=SESSION).json()["outcome"], "stopped_idle")
 
     def test_a_list_item_carries_what_the_dashboard_list_shows(self):
@@ -217,8 +219,8 @@ class LoopApiTest(unittest.TestCase):
         self.assertEqual(first["spend"], {"recorded_usd": "0", "accounted_usd": "0", "budget_usd": "4"})
         agrees_with_status(first)
 
-        # A red Control Run: the Loop waits for a change, and the spend has the cost of the Run.
-        self.collect_red(loop_id)
+        # A Control Run in which the session failed: the Loop waits for a change, and the spend has the cost of the Run.
+        self.collect_a_failed_control_run(loop_id)
         waiting = row()
         self.assertEqual((waiting["next_action"], waiting["spend"]["recorded_usd"]), ("needs_change", "0.15"))
         agrees_with_status(waiting)
@@ -304,7 +306,7 @@ class LoopApiTest(unittest.TestCase):
         self.assertEqual(self.api.get(detail, headers=AUTH).status_code, 200)
         self.assertEqual(self.steps.calls[-1], ("advance", ACCOUNT["id"], AUTH["Authorization"]))
 
-        self.collect_red(loop_id, age=timedelta(hours=25))
+        self.collect_a_failed_control_run(loop_id, age=timedelta(hours=25))
         before = self.store.get_loop(None, loop_id)
         listing = self.api.get(LOOPS, headers=TEAM_AUTH).json()
         self.assertEqual([row["loop_id"] for row in listing["items"]], [loop_id])
@@ -450,7 +452,7 @@ class LoopApiTest(unittest.TestCase):
         loop_id = self.make_loop()
         path = f"{LOOPS}/{loop_id}/experiments"
         self.assertEqual(self.api.post(path, headers=AUTH, json=PROPOSAL).status_code, 409)
-        self.collect_red(loop_id)
+        self.collect_a_failed_control_run(loop_id)
         self.assertEqual(self.api.post(path, headers=AUTH, json=PROPOSAL | {"experiment": 2}).status_code, 409)
         self.assertEqual(self.api.post(path, headers=AUTH, json=PROPOSAL | {"system_prompt": START["control_prompt"]}).status_code, 422)
         no_estimate = {"experiment": 1, "change": "Try a different model", "model": "model-new"}
@@ -469,7 +471,7 @@ class LoopApiTest(unittest.TestCase):
 
     def test_late_proposal_expires_the_wait_without_starting_an_experiment(self):
         loop_id = self.make_loop()
-        self.collect_red(loop_id, age=timedelta(hours=25))
+        self.collect_a_failed_control_run(loop_id, age=timedelta(hours=25))
         reply = self.api.post(f"{LOOPS}/{loop_id}/experiments", headers=AUTH, json=PROPOSAL)
         self.assertEqual(reply.status_code, 409)
         saved = self.store.get_loop(None, loop_id)

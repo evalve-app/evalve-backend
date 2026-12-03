@@ -26,16 +26,18 @@ COLLECTED = STARTED + timedelta(minutes=2)
 PLAN = RunPlan(Decimal("0.03125"), "cohort-v1", "agent-v1", STARTED)
 START = LoopStart(
     OWNER, "Triage", "triage", "agent-1",
-    {"n": 2, "k": 2, "max_experiments": 10, "budget_usd": "1.00"},
+    # One Run is the whole Control Experiment, so one collected Run decides what the Loop does next.
+    {"n": 1, "k": 1, "max_experiments": 10, "budget_usd": "1.00"},
     {"agent_version_id": PLAN.agent_version_id, "control_estimate_usd": "0.03125", "members": {"case-1": "Case 1"},
      "evaluator_specs": [{"evaluator": "policy", "version": 1, "version_id": "policy-v1", "params": {}}]},
     "start-1", "request-hash",
 )
-RED = {
-    "run_id": "kitaru-run-1", "outcome": "red", "recorded_cost_usd": "0.02",
+FAILED = {
+    "run_id": "kitaru-run-1", "outcome": "complete", "recorded_cost_usd": "0.02",
     "cost_incomplete": False, "rows": [{"case": "case-1", "passed": False}],
+    "verdicts": {"case-1": {"policy@1": False}},
 }
-GREEN = {**RED, "outcome": "green", "rows": [{"case": "case-1", "passed": True}]}
+PASSED = {**FAILED, "rows": [{"case": "case-1", "passed": True}], "verdicts": {"case-1": {"policy@1": True}}}
 SECRET_HASH = "a" * 64
 POLLED = COLLECTED + timedelta(minutes=1)
 DEADLINE = STARTED + timedelta(hours=1)
@@ -64,7 +66,7 @@ class StoreContract:
         self.assertEqual(created.disposition, "created")
         return created.loop_id
 
-    def collect_control(self, loop_id, result=RED, *, needs_change=True):
+    def collect_control(self, loop_id, result=FAILED, *, needs_change=True):
         self.assertTrue(self.store.record_experiment_id(OWNER, loop_id, 0, "kitaru-experiment-0"))
         self.assertFalse(self.store.record_experiment_id(OWNER, loop_id, 0, "different-experiment"))
         self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
@@ -125,11 +127,11 @@ class StoreContract:
         loop_id = self.store.start_loop(start, PLAN).loop_id
         self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
         removed = [{"evaluator": "tone@2", "reason": "It applies to no session."}]
-        self.assertFalse(self.store.collect_run(OWNER, loop_id, 0, 1, RED | {"run_id": "other-run"}, COLLECTED,
+        self.assertFalse(self.store.collect_run(OWNER, loop_id, 0, 1, FAILED | {"run_id": "other-run"}, COLLECTED,
                                                 needs_change=True, removed_evaluators=removed))
         self.assertEqual(self.store.get_loop(OWNER, loop_id)["preflight"], start.preflight)
 
-        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, RED, COLLECTED, needs_change=True,
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, FAILED, COLLECTED, needs_change=True,
                                                removed_evaluators=removed))
         loop = self.store.get_loop(OWNER, loop_id)
         self.assertEqual(loop["config"]["evaluators"], [{"ref": "policy@1"}])
@@ -157,11 +159,11 @@ class StoreContract:
         self.assertEqual(loop["experiments"][0]["experiment_id"], "kitaru-experiment-0")
         self.assertEqual(loop["waiting_since"], COLLECTED)
         self.assertEqual(loop_rules.decide(loop["config"], loop, COLLECTED, loop["waiting_since"])["action"],
-                         "needs_change")
+                         "needs_target")
         run = self.store.get_run(OWNER, loop_id, 0, 1)
-        self.assertEqual(run["evidence"], RED["rows"])
+        self.assertEqual(run["evidence"], FAILED["rows"])
         self.assertEqual(run["collected_at"], COLLECTED)
-        self.assertFalse(self.store.collect_run(OWNER, loop_id, 0, 1, GREEN, COLLECTED + timedelta(hours=1),
+        self.assertFalse(self.store.collect_run(OWNER, loop_id, 0, 1, PASSED, COLLECTED + timedelta(hours=1),
                                                needs_change=False))
         self.assertEqual(self.store.get_loop(OWNER, loop_id)["waiting_since"], COLLECTED)
 
@@ -179,7 +181,7 @@ class StoreContract:
     def test_save_a_second_run_in_order(self):
         loop_id = self.start()
         self.assertFalse(self.store.add_run(OWNER, loop_id, 0, 2, PLAN))
-        self.collect_control(loop_id, GREEN, needs_change=False)
+        self.collect_control(loop_id, PASSED, needs_change=False)
         self.assertFalse(self.store.add_run(OWNER, loop_id, 0, 3, PLAN))
         self.assertTrue(self.store.add_run(OWNER, loop_id, 0, 2, replace(PLAN, submit_started_at=COLLECTED)))
         loop = self.store.get_loop(OWNER, loop_id)
@@ -235,6 +237,23 @@ class StoreContract:
         loop = self.store.get_loop(None, loop_id)
         self.assertEqual(loop["status"], "running")
         self.assertEqual(loop["preflight"]["control_model"], "resolved-control")
+
+    def test_the_collect_of_the_nth_complete_run_gives_the_experiment_the_state_complete(self):
+        loop_id = self.start()
+        state = lambda: self.store.get_loop(OWNER, loop_id)["experiments"][0]["state"]
+        self.assertEqual(state(), "running")
+        self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
+        self.assertFalse(self.store.collect_run(OWNER, loop_id, 0, 1, FAILED | {"run_id": "other-run"}, COLLECTED,
+                                                needs_change=True, experiment_complete=True))
+        self.assertEqual(state(), "running")
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, FAILED, COLLECTED, needs_change=True,
+                                               experiment_complete=True))
+        self.assertEqual(state(), "complete")
+
+    def test_a_collect_that_does_not_complete_the_experiment_leaves_it_running(self):
+        loop_id = self.start()
+        self.collect_control(loop_id)
+        self.assertEqual(self.store.get_loop(OWNER, loop_id)["experiments"][0]["state"], "running")
 
     def test_the_target_is_set_once_and_only_while_the_loop_waits(self):
         loop_id = self.start()
@@ -404,7 +423,7 @@ class StoreContract:
         self.assertNotIn("token-1", repr(first))
         self.assertEqual(self.poll(loop_id, at=DEADLINE), PollResult())
         self.assertEqual(self.poll(loop_id), first)
-        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, GREEN, COLLECTED, needs_change=False))
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, PASSED, COLLECTED, needs_change=False))
         self.assertEqual(self.poll(loop_id), PollResult())
         self.assertTrue(self.store.add_run(OWNER, loop_id, 0, 2, PLAN))
         self.assertEqual(self.poll(loop_id), PollResult())
@@ -455,7 +474,7 @@ class StoreContract:
             self.assertTrue(self.store.add_run_worker(OWNER, loop_id, 0, 1, self.worker(number)))
         # The Run is open, so it needs its workers.
         self.assertEqual(self.store.workers_to_delete(OWNER, loop_id), [])
-        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, GREEN, COLLECTED, needs_change=False))
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, PASSED, COLLECTED, needs_change=False))
         self.assertEqual([row["has_token"] for row in self.store.run_workers(OWNER, loop_id, 0, 1)], [False, False])
         self.assertFalse(self.store.add_run_worker(OWNER, loop_id, 0, 1, self.worker(3)))
         self.assertEqual(self.store.workers_to_delete("account-2", loop_id), [])
@@ -532,7 +551,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         self.assertEqual(migrations.migrate(self.settings), ())
         reopened = PostgresStore(self.settings)
         self.assertEqual(reopened.get_loop(OWNER, loop_id), before)
-        self.assertEqual(reopened.get_run(OWNER, loop_id, 0, 1)["evidence"], RED["rows"])
+        self.assertEqual(reopened.get_run(OWNER, loop_id, 0, 1)["evidence"], FAILED["rows"])
         self.assertIsNone(reopened.get_run(OWNER, loop_id, 1, 1)["run_id"])
 
     def test_concurrent_starts_return_one_loop_and_one_run(self):
@@ -586,7 +605,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
 
     def test_a_kitaru_run_id_cannot_be_recorded_twice(self):
         loop_id = self.start()
-        self.collect_control(loop_id, GREEN, needs_change=False)
+        self.collect_control(loop_id, PASSED, needs_change=False)
         self.assertTrue(self.store.add_run(OWNER, loop_id, 0, 2, PLAN))
         self.assertFalse(self.store.record_run_id(OWNER, loop_id, 0, 2, "kitaru-run-1"))
         self.assertIsNone(self.store.get_run(OWNER, loop_id, 0, 2)["run_id"])
@@ -647,7 +666,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         # The store reads and writes the new tables, so it reads the Loop only after the migration.
         self.assertIsNone(self.store.get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["deadline_at"])
         self.collect_control(loop_id)
-        self.assertEqual(self.store.get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["result"]["outcome"], "red")
+        self.assertEqual(self.store.get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["result"]["outcome"], "complete")
         self.assertIsNone(self.store.get_run(OWNER, loop_id, 0, 1)["deadline_at"])
         with self.connect() as connection:
             for table in ("loop_tasks", "run_workers"):

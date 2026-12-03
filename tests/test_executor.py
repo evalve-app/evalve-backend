@@ -250,7 +250,7 @@ class RunTest(ExecutorTest):
             await self.executor.poll(self.run_id)
 
     async def test_results_hold_the_replays_verdicts_and_result_sessions(self):
-        self.kitaru.finish(self.run_id, "red")
+        self.kitaru.finish(self.run_id, "fail")
         evidence = await self.executor.fetch_results(self.run_id)
         self.assertEqual(len(evidence.replays), 2)
         self.assertEqual([e["passed"] for e in evidence.evaluations], [False, True])

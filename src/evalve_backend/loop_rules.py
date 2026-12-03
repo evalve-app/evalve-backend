@@ -195,22 +195,6 @@ def worst_case(cfg: dict, control_estimate: Decimal) -> dict:
     return {"runs": runs, "estimated_cost_usd": runs * control_estimate}
 
 
-def green_streak(runs: list[dict]) -> int:
-    """The green Runs of an Experiment, counted from the last Run backward.
-
-    An incomplete Run is skipped and a red Run (or a Run with no result yet) stops the count.
-    """
-    count = 0
-    for run in reversed(runs):
-        outcome = (run["result"] or {}).get("outcome")
-        if outcome == "incomplete":
-            continue
-        if outcome != "green":
-            break
-        count += 1
-    return count
-
-
 def accounted_spend(state: dict) -> tuple[Decimal, Decimal]:
     recorded = Decimal(0)
     charged = Decimal(0)
@@ -250,16 +234,18 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     The module reads no clock. `now` and `waiting_since` (when the last Run of the Experiment was
     collected) are given by the caller. A Loop that needs a change for more than IDLE_LIMIT stops as
     `stop_idle`. Without both times, the idle limit is not checked. Two incomplete Runs in a row stop
-    the Loop as `stop_incomplete` (sc-312), so a broken setup does not use up the budget. SC-611 and
-    SC-616 replace the pass and incomplete-Run rules; this story changes the settings and the limit.
-    A Loop in which no evaluator applies to any session stops as `stop_no_evaluator` before it can pass,
-    because a Run in which nothing counts has no failed session.
+    the Loop as `stop_incomplete` (sc-312), so a broken setup does not use up the budget; SC-616 replaces
+    that rule. A Loop in which no evaluator applies to any session stops as `stop_no_evaluator` before it
+    can pass, because a Run in which nothing counts has no failed session.
 
-    When the Control Experiment has its n complete Runs (SC-612, ADR 0010 points 4 and 7), its mean
-    pass^k decides: a mean of 1.00, or a target from the start that the mean reaches, is a pass of the
-    Control Experiment (`already_passing`). Otherwise a Loop with no target waits for one
-    (`needs_target`). The wait for the target and the wait for the first change share one wait limit,
-    because `waiting_since` is set once, when the last Run of the Control Experiment is collected.
+    Each Experiment gets its n complete Runs (SC-611, ADR 0010 point 3): a failed session does not end it,
+    and an incomplete Run gets a retry. Then its mean pass^k decides. For the Control Experiment (SC-612,
+    ADR 0010 points 4 and 7), a mean of 1.00, or a target from the start that the mean reaches, is a pass
+    (`already_passing`), and a Loop with no target waits for one (`needs_target`). The wait for the target
+    and the wait for the first change share one wait limit, because `waiting_since` is set once, when the
+    last Run of the Control Experiment is collected. A later Experiment passes when its mean reaches the
+    target; SC-613 adds the confirmation Runs before that pass. Below the target, the Loop asks for the
+    next change, or stops at the limit on Experiments.
     """
     experiments = state["experiments"]
     experiment = experiments[-1] if experiments else None
@@ -267,7 +253,7 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     recorded, charged = accounted_spend(state)
     summary = {
         "runs": sum(len(e["runs"]) for e in experiments), "recorded_cost_usd": str(recorded),
-        "accounted_cost_usd": str(charged), "green_streak": green_streak(runs),
+        "accounted_cost_usd": str(charged),
     }
 
     def decision(action: str, **details):
@@ -280,11 +266,12 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
         # A later Run of the Control Experiment can only take more results away, so nothing can come back.
         return decision("stop_no_evaluator", reason=NO_EVALUATOR_APPLIES)
     idle = now is not None and waiting_since is not None and now - waiting_since > IDLE_LIMIT
-    if experiment and experiment["number"] == 0 and experiment_complete(cfg, state, 0):
-        mean = experiment_scores(state, 0, cfg["k"])["mean"]
+    if experiment and experiment_complete(cfg, state, experiment["number"]):
+        number = experiment["number"]
+        mean = experiment_scores(state, number, cfg["k"])["mean"]
         target = cfg.get("target")
-        if mean == 1 or (target is not None and mean >= Fraction(target)):
-            return decision("stop_success", experiment=0)
+        if (number == 0 and mean == 1) or (target is not None and mean >= Fraction(target)):
+            return decision("stop_success", experiment=number)
         if state.get("budget_stop"):
             return decision("stop_budget", reason=state["budget_stop"])
         if charged >= dollars(cfg["budget_usd"]):
@@ -293,12 +280,11 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
             if idle:
                 return decision("stop_idle", reason="The Loop waited more than 24 hours for a target.")
             return decision("needs_target")
+        if number >= cfg["max_experiments"]:
+            return decision("stop_attempt_cap", reason="The limit on Experiments was reached.")
         if idle:
             return decision("stop_idle", reason="The Loop waited more than 24 hours for a change.")
-        return decision("needs_change", experiment=1)
-    # SC-611 replaces this pass rule with mean pass^k over n Runs.
-    if summary["green_streak"] >= cfg["n"]:
-        return decision("stop_success", experiment=experiment["number"])
+        return decision("needs_change", experiment=number + 1)
     if len(runs) >= 2 and all(run["result"]["outcome"] == "incomplete" for run in runs[-2:]):
         return decision("stop_incomplete", reason="Two Runs in a row could not be scored.")
     if state.get("budget_stop"):
@@ -310,14 +296,8 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
         if experiment and experiment["number"] > 0:
             return decision("replay", experiment=experiment["number"])
         return decision("start_control", experiment=0)
-    outcomes = [r["result"]["outcome"] for r in runs]
-    if "red" in outcomes:
-        if experiment["number"] >= cfg["max_experiments"]:
-            return decision("stop_attempt_cap", reason="The limit on Experiments was reached.")
-        if idle:
-            return decision("stop_idle", reason="The Loop waited more than 24 hours for a change.")
-        return decision("needs_change", experiment=experiment["number"] + 1)
-    return decision("retry" if outcomes[-1] == "incomplete" else "replay", experiment=experiment["number"])
+    retry = runs[-1]["result"]["outcome"] == "incomplete"
+    return decision("retry" if retry else "replay", experiment=experiment["number"])
 
 
 def validate_candidate(cfg: dict, state: dict, override: dict, change: str, control_model: str | None) -> dict:
@@ -374,13 +354,8 @@ def control_results(state: dict) -> list[dict]:
 
 
 def experiment_complete(cfg: dict, state: dict, number: int) -> bool:
-    """True when the Experiment has its n complete Runs, each with the verdicts that its mean needs.
-
-    A Run collected before sc-612 has no `verdicts`, so an Experiment with one is never complete and the
-    older rules decide for it.
-    """
-    results = complete_results(state, number)
-    return len(results) >= cfg["n"] and all("verdicts" in result for result in results)
+    """True when the Experiment has its n complete Runs. Its mean pass^k then decides."""
+    return len(complete_results(state, number)) >= cfg["n"]
 
 
 def pass_k(passes: int, runs: int, k: int) -> Fraction:
@@ -388,35 +363,68 @@ def pass_k(passes: int, runs: int, k: int) -> Fraction:
     return Fraction(comb(passes, k), comb(runs, k))
 
 
-def experiment_scores(state: dict, number: int, k: int) -> dict:
-    """The mean pass^k of one Experiment and the group of each session (ADR 0010 points 1 and 26).
+def session_passes(state: dict, number: int) -> dict[str, int | None]:
+    """The passes of each session in the complete Runs of one Experiment, in cohort order.
 
     The Control Experiment decides where an evaluator applies, and a session passes in a Run when each
-    evaluator that applies to it gives a pass. A session to which no evaluator applies is not in the mean
-    and has no group. `sessions` follows the order of the cohort, which the preflight records in
-    `member_order` (a Loop started before it falls back to the keys of `members`). The mean is exact, so
-    that a mean of 1.00 and a comparison with the target do not depend on rounding. It is None when no
-    session counts.
+    evaluator that applies to it gives a pass. A session to which no evaluator applies gets None: it is
+    neither passed nor failed. The order is the order of the cohort, which the preflight records in
+    `member_order` (a Loop started before it falls back to the keys of `members`).
     """
     results = complete_results(state, number)
     applies = applying_to_cohort(state, control_results(state))
-    sessions, scores = {}, []
+    passes = {}
     for session in state["preflight"].get("member_order") or list(applies):
         refs = applies[session]
-        if not refs:
+        passes[session] = sum(
+            all((result["verdicts"].get(session) or {}).get(ref) is True for ref in refs) for result in results
+        ) if refs else None
+    return passes
+
+
+def experiment_scores(state: dict, number: int, k: int) -> dict:
+    """The mean pass^k of one Experiment and the group of each session (ADR 0010 points 1 and 26).
+
+    The caller gives an Experiment with at least k complete Runs, because a pass^k needs them. A session
+    to which no evaluator applies is not in the mean and has no group. The mean is exact, so that a mean
+    of 1.00 and a comparison with the target do not depend on rounding. It is None when no session counts.
+    """
+    runs = len(complete_results(state, number))
+    sessions, scores = {}, []
+    for session, passes in session_passes(state, number).items():
+        if passes is None:
             sessions[session] = {"group": None}
             continue
-        passes = sum(all((result["verdicts"].get(session) or {}).get(ref) is True for ref in refs)
-                     for result in results)
-        group = ("consistent_pass" if passes == len(results)
-                 else "consistent_fail" if passes == 0 else "inconsistent")
+        group = "consistent_pass" if passes == runs else "consistent_fail" if passes == 0 else "inconsistent"
         sessions[session] = {"group": group}
-        scores.append(pass_k(passes, len(results), k))
+        scores.append(pass_k(passes, runs, k))
     return {"mean": sum(scores, Fraction(0)) / len(scores) if scores else None, "sessions": sessions}
 
 
+def experiment_report(cfg: dict, state: dict, number: int) -> dict:
+    """The numbers of one Experiment that the API shows: its mean and each session (ADR 0010 point 26).
+
+    The passes of a session show while the Experiment runs. Its pass^k, its group and the mean of the
+    Experiment wait for the n complete Runs, because only those decide, and they are None before. A
+    session to which no evaluator applies has `counts` false and no passes.
+    """
+    runs = len(complete_results(state, number))
+    scores = experiment_scores(state, number, cfg["k"]) if runs >= cfg["n"] else None
+    sessions = []
+    for session, passes in session_passes(state, number).items():
+        counted = passes is not None
+        score = pass_k(passes, runs, cfg["k"]) if scores and counted else None
+        sessions.append({
+            "session_id": session, "counts": counted, "passes": passes, "runs": runs,
+            "pass_k": mean_text(score) if score is not None else None,
+            "group": scores["sessions"][session]["group"] if scores else None,
+        })
+    mean = scores["mean"] if scores else None
+    return {"mean": mean_text(mean) if mean is not None else None, "sessions": sessions}
+
+
 def mean_text(mean: Fraction) -> str:
-    """A mean pass^k as a person reads it: four decimal places."""
+    """A pass^k or a mean pass^k as a person reads it: four decimal places."""
     return str((Decimal(mean.numerator) / Decimal(mean.denominator)).quantize(Decimal("0.0001"), ROUND_HALF_EVEN))
 
 
@@ -509,9 +517,10 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
     Only the result of an evaluator that applies to a session counts (`applying`). In a Run of the
     Control Experiment, an N/A also stops the result from counting in that Run. In a later Run, an N/A
     from an evaluator that applies is a fail. A session passes when each result that counts is a pass. A
-    session with no result that counts is neither passed nor failed. A run is green when it is complete
-    and no session fails, and red when one fails. It is incomplete when it cannot be fully scored, also
-    when an evaluator has no result for a session: a missing result is not an N/A.
+    session with no result that counts is neither passed nor failed. A Run has no colour (ADR 0010 point
+    8): it is `complete`, and `passed` of `passed` + `failed` sessions passed, or it is `incomplete` when
+    it cannot be fully scored, also when an evaluator has no result for a session: a missing result is not
+    an N/A.
 
     `verdicts` keeps the verdict of each evaluator for each session (None for an N/A or a missing result)
     in the result of the Run. The rows go to the evidence, which a decision does not read, and the mean
@@ -571,7 +580,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
     return {
         "run_id": run["id"], "run_status": run["status"],
         "run_error": run.get("error") or (missing_evaluation_reason(missing) if missing else None),
-        "outcome": ("red" if failed else "green") if valid else "incomplete",
+        "outcome": "complete" if valid else "incomplete",
         "passed": sum(row["passed"] is True for row in rows), "failed": failed,
         "unscored": len(expected_members - seen) + unscored_rows,
         "missing_session_ids": sorted(expected_members - seen),
@@ -627,8 +636,7 @@ def experiment_summaries(state: dict) -> list[dict]:
         result.append({
             "lap": experiment["number"], "experiment_id": experiment["experiment_id"], "change": experiment["change"],
             "runs": published, "attempts": len(runs),
-            "green": outcomes.count("green"), "red": outcomes.count("red"), "incomplete": outcomes.count("incomplete"),
-            "green_streak": green_streak(runs),
+            "incomplete": outcomes.count("incomplete"),
         })
     return result
 
