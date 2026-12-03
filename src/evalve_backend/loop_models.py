@@ -8,10 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, Strict
 
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
 LoopOutcome = Literal["passed", "already_passing", "max_experiments", "budget_reached", "stopped_idle", "stopped_by_user", "error"]
-NextAction = Literal["start_control", "resume_start", "collect", "replay", "retry", "needs_change",
+NextAction = Literal["start_control", "resume_start", "collect", "replay", "retry", "needs_target", "needs_change",
                      "stop_success", "stop_attempt_cap", "stop_budget", "stop_idle", "stop_incomplete",
                      "stop_no_evaluator"]
 ChangeType = Literal["system_prompt", "model"]
+SessionGroup = Literal["consistent_pass", "inconsistent", "consistent_fail"]
 RunOutcome = Literal["red", "green", "incomplete"]
 Nonempty = Annotated[str, Field(min_length=1)]
 Money = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
@@ -73,6 +74,11 @@ class ProposeExperiment(Input):
     model: Nonempty | None = None
     estimate_usd: Money | None = None
     control_model: Nonempty | None = None
+
+
+class SetTarget(Input):
+    target: Target = Field(description="The target for mean pass^k. It must be higher than the mean of the Control "
+                                       "Experiment, and it is fixed when it is set.")
 
 
 class ApiError(BaseModel):
@@ -220,6 +226,25 @@ class NeedsChange(BaseModel):
     idle_deadline: datetime | None
 
 
+class SessionScore(BaseModel):
+    session_id: str
+    group: SessionGroup | None = Field(description="Null when no evaluator applies to the session. The session is "
+                                                   "then not in the mean.")
+
+
+class NeedsTarget(BaseModel):
+    """What a Loop with no target shows while it waits for one after the Control Experiment."""
+
+    control_mean: Decimal = Field(description="The mean pass^k of the Control Experiment, to four decimal places. "
+                                              "A target must be higher.")
+    sessions: list[SessionScore] = Field(description="Each session of the cohort, in cohort order, with its group in "
+                                                     "the Control Experiment.")
+    idle_deadline: datetime | None = Field(description=(
+        "When the Loop ends as `stopped_idle`. The wait for the target and the wait for the first change share "
+        "this one deadline: setting the target does not move it."
+    ))
+
+
 class LoopListItem(LoopSummary):
     """One row of the Loop list. It has what the dashboard list shows, so the list needs no other call."""
 
@@ -248,6 +273,7 @@ class LoopDetail(LoopSummary):
     setup: StartLoop
     next: LoopNext | None
     needs: NeedsChange | None
+    needs_target: NeedsTarget | None = None
     spend: Spend
     runs: RunCount
     experiments: list[ExperimentSummary]

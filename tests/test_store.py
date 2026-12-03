@@ -236,6 +236,25 @@ class StoreContract:
         self.assertEqual(loop["status"], "running")
         self.assertEqual(loop["preflight"]["control_model"], "resolved-control")
 
+    def test_the_target_is_set_once_and_only_while_the_loop_waits(self):
+        loop_id = self.start()
+        self.assertFalse(self.store.set_target(OWNER, loop_id, "0.8"))
+        self.collect_control(loop_id)
+        self.assertFalse(self.store.set_target("account-2", loop_id, "0.8"))
+        self.assertTrue(self.store.set_target(OWNER, loop_id, "0.8"))
+        self.assertFalse(self.store.set_target(OWNER, loop_id, "0.9"))
+        loop = self.store.get_loop(None, loop_id)
+        # The wait limit goes on from the collect: setting the target does not start it again.
+        self.assertEqual((loop["config"]["target"], loop["waiting_since"]), ("0.8", COLLECTED))
+
+    def test_of_two_targets_at_the_same_time_one_is_set(self):
+        loop_id = self.start()
+        self.collect_control(loop_id)
+        results = race(lambda: self.store.set_target(OWNER, loop_id, "0.7"),
+                       lambda: self.store.set_target(OWNER, loop_id, "0.9"))
+        self.assertEqual(sorted(results), [False, True])
+        self.assertEqual(self.store.get_loop(None, loop_id)["config"]["target"], "0.7" if results[0] else "0.9")
+
     def test_a_loop_lock_is_held_by_one_caller_at_a_time(self):
         loop_id = self.start()
         held = self.store.lock_loop(loop_id)

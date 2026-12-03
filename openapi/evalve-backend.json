@@ -383,6 +383,16 @@
               }
             ]
           },
+          "needs_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NeedsTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "next": {
             "anyOf": [
               {
@@ -562,6 +572,7 @@
                   "collect",
                   "replay",
                   "retry",
+                  "needs_target",
                   "needs_change",
                   "stop_success",
                   "stop_attempt_cap",
@@ -669,6 +680,7 @@
               "collect",
               "replay",
               "retry",
+              "needs_target",
               "needs_change",
               "stop_success",
               "stop_attempt_cap",
@@ -884,6 +896,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/NeedsChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "needs_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NeedsTarget"
               },
               {
                 "type": "null"
@@ -1110,6 +1132,44 @@
           "idle_deadline"
         ],
         "title": "NeedsChange",
+        "type": "object"
+      },
+      "NeedsTarget": {
+        "description": "What a Loop with no target shows while it waits for one after the Control Experiment.",
+        "properties": {
+          "control_mean": {
+            "description": "The mean pass^k of the Control Experiment, to four decimal places. A target must be higher.",
+            "title": "Control Mean",
+            "type": "string"
+          },
+          "idle_deadline": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the Loop ends as `stopped_idle`. The wait for the target and the wait for the first change share this one deadline: setting the target does not move it.",
+            "title": "Idle Deadline"
+          },
+          "sessions": {
+            "description": "Each session of the cohort, in cohort order, with its group in the Control Experiment.",
+            "items": {
+              "$ref": "#/components/schemas/SessionScore"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "control_mean",
+          "sessions",
+          "idle_deadline"
+        ],
+        "title": "NeedsTarget",
         "type": "object"
       },
       "ProposeExperiment": {
@@ -1561,6 +1621,61 @@
           "result"
         ],
         "title": "RunSummary",
+        "type": "object"
+      },
+      "SessionScore": {
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "enum": [
+                  "consistent_pass",
+                  "inconsistent",
+                  "consistent_fail"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when no evaluator applies to the session. The session is then not in the mean.",
+            "title": "Group"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "group"
+        ],
+        "title": "SessionScore",
+        "type": "object"
+      },
+      "SetTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "The target for mean pass^k. It must be higher than the mean of the Control Experiment, and it is fixed when it is set.",
+            "title": "Target"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "SetTarget",
         "type": "object"
       },
       "Spend": {
@@ -2896,6 +3011,108 @@
           }
         ],
         "summary": "Final Report",
+        "tags": [
+          "Loops"
+        ]
+      }
+    },
+    "/evalve/v1/loops/{loop_id}/target": {
+      "post": {
+        "description": "Set the target of a Loop that waits for one after the Control Experiment.\n\nA Bearer credential and a dashboard session of the Loop owner can call it, because it starts no Run.\nThe target must be higher than the mean of the Control Experiment, and it is fixed when it is set: a\nsecond call gets 409. The wait limit does not start again, so the Loop then waits for its first\nchange until the same deadline.",
+        "operationId": "set_target_evalve_v1_loops__loop_id__target_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "loop_id",
+            "required": true,
+            "schema": {
+              "title": "Loop Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetTarget"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoopDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "CsrfToken": [],
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Set Target",
         "tags": [
           "Loops"
         ]

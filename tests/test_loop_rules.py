@@ -11,6 +11,7 @@ import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 from evalve_backend import loop_rules
@@ -713,6 +714,111 @@ class IdleLimitTest(unittest.TestCase):
         self.assertEqual(self.decide(state, hours=100)["action"], "stop_success")
 
 
+class ControlMeanTest(unittest.TestCase):
+    """The mean pass^k of the Control Experiment, and what a Loop does with it (sc-612)."""
+
+    WAITING_SINCE = IdleLimitTest.WAITING_SINCE
+
+    def control(self, *runs: dict[str, dict[str, bool | None]]) -> dict:
+        """A Control Experiment with one complete Run for each map of session to verdicts."""
+        state = new_state()
+        for verdicts in runs:
+            failed = any(value is False for refs in verdicts.values() for value in refs.values())
+            add_run(state, "red" if failed else "green")["result"]["verdicts"] = verdicts
+        return state
+
+    def test_pass_k_is_the_tau_bench_estimate(self):
+        self.assertEqual(loop_rules.pass_k(3, 5, 2), Fraction(3, 10))
+        self.assertEqual(loop_rules.pass_k(1, 2, 2), 0)
+        self.assertEqual(loop_rules.pass_k(4, 4, 3), 1)
+
+    def test_a_session_passes_a_run_when_each_evaluator_that_applies_gives_a_pass(self):
+        both = {"policy@1": True, "tone@1": True}
+        state = self.control(
+            {"recorded-1": both, "recorded-2": {"policy@1": True, "tone@1": False}},
+            {"recorded-1": both, "recorded-2": both},
+        )
+        scores = loop_rules.experiment_scores(state, 0, 2)
+        self.assertEqual(scores["mean"], Fraction(1, 2))
+        self.assertEqual(scores["sessions"], {"recorded-1": {"group": "consistent_pass"},
+                                              "recorded-2": {"group": "inconsistent"}})
+
+    def test_a_session_to_which_no_evaluator_applies_is_not_in_the_mean_and_has_no_group(self):
+        n_a = {"policy@1": None, "tone@1": None}
+        state = self.control({"recorded-1": {"policy@1": False, "tone@1": False}, "recorded-2": n_a},
+                             {"recorded-1": {"policy@1": False, "tone@1": True}, "recorded-2": n_a})
+        for run in state["experiments"][0]["runs"]:
+            run["result"]["n_a"] = {"recorded-2": ["policy@1", "tone@1"]}
+        scores = loop_rules.experiment_scores(state, 0, 2)
+        self.assertEqual(scores["mean"], 0)
+        self.assertEqual(scores["sessions"]["recorded-2"], {"group": None})
+        self.assertEqual(scores["sessions"]["recorded-1"], {"group": "consistent_fail"})
+
+    def test_the_sessions_follow_the_cohort_order_that_the_preflight_recorded(self):
+        # PostgreSQL keeps the preflight as jsonb, which can give the keys of `members` back in another order.
+        state = self.mixed()
+        state["preflight"] = state["preflight"] | {"members": {"recorded-2": "Case 2", "recorded-1": "Case 1"},
+                                                   "member_order": ["recorded-1", "recorded-2"]}
+        self.assertEqual(list(loop_rules.experiment_scores(state, 0, 2)["sessions"]), ["recorded-1", "recorded-2"])
+
+    def test_the_mean_is_shown_to_four_places(self):
+        self.assertEqual(loop_rules.mean_text(Fraction(2, 3)), "0.6667")
+        self.assertEqual(loop_rules.mean_text(Fraction(1)), "1.0000")
+
+    def mixed(self) -> dict:
+        both, failed = {"policy@1": True, "tone@1": True}, {"policy@1": False, "tone@1": True}
+        return self.control({"recorded-1": both, "recorded-2": failed}, {"recorded-1": both, "recorded-2": both})
+
+    def test_a_loop_with_no_target_waits_for_one_until_the_wait_limit(self):
+        state = self.mixed()
+        self.assertEqual(loop_rules.decide(config(), state)["action"], "needs_target")
+        late = loop_rules.decide(config(), state, self.WAITING_SINCE + timedelta(hours=24.5), self.WAITING_SINCE)
+        self.assertEqual((late["action"], late["reason"]), ("stop_idle", "The Loop waited more than 24 hours for a target."))
+
+    def test_a_target_ends_the_wait_and_the_loop_asks_for_the_first_change(self):
+        step = loop_rules.decide(config(target="0.9"), self.mixed())
+        self.assertEqual((step["action"], step["experiment"]), ("needs_change", 1))
+
+    def test_a_target_from_the_start_that_the_control_experiment_reaches_is_already_passing(self):
+        for target in ("0.5", "0.25"):
+            with self.subTest(target=target):
+                step = loop_rules.decide(config(target=target), self.mixed())
+                self.assertEqual((step["action"], step["experiment"]), ("stop_success", 0))
+
+    def test_a_pass_of_the_control_experiment_comes_before_the_budget(self):
+        step = loop_rules.decide(config(target="0.5", budget_usd="0.10"), self.mixed())
+        self.assertEqual(step["action"], "stop_success")
+        self.assertEqual(loop_rules.decide(config(budget_usd="0.10"), self.mixed())["action"], "stop_budget")
+
+    def test_the_control_experiment_is_not_complete_before_its_n_runs(self):
+        state = self.control({"recorded-1": {"policy@1": True, "tone@1": True},
+                              "recorded-2": {"policy@1": True, "tone@1": True}})
+        self.assertFalse(loop_rules.experiment_complete(config(), state, 0))
+        self.assertEqual(loop_rules.decide(config(), state)["action"], "replay")
+
+    def test_runs_collected_before_the_verdicts_were_kept_leave_the_decision_to_the_older_rules(self):
+        state = new_state()
+        add_run(state, "green")
+        add_run(state, "red")
+        self.assertFalse(loop_rules.experiment_complete(config(), state, 0))
+        self.assertEqual(loop_rules.decide(config(), state)["action"], "needs_change")
+
+    def test_a_target_must_be_higher_than_the_mean_of_the_control_experiment(self):
+        loop_rules.check_target(config(), self.mixed(), Decimal("0.51"))
+        with self.assertRaises(loop_rules.TargetError) as refused:
+            loop_rules.check_target(config(), self.mixed(), Decimal("0.5"))
+        self.assertEqual(str(refused.exception), "The target must be higher than the mean of the Control Experiment, 0.5000.")
+
+    def test_the_evaluators_that_apply_to_no_session_leave_when_the_loop_waits_for_a_target(self):
+        state = self.mixed()
+        for run in state["experiments"][0]["runs"]:
+            run["result"]["n_a"] = {"recorded-1": ["tone@1"], "recorded-2": ["tone@1"]}
+        self.assertEqual(loop_rules.removed_evaluators(state, "needs_target"), [{
+            "evaluator": "tone@1",
+            "reason": "It applies to no session of the cohort. In the Runs of the Control Experiment, it gave an N/A for each session.",
+        }])
+
+
 class EndStateTest(LoopFixture):
     def test_each_stop_has_a_status_and_an_outcome(self):
         expected = {
@@ -788,7 +894,7 @@ class EndStateTest(LoopFixture):
 
 class PureModuleTest(unittest.TestCase):
     # Parsing and arithmetic only: nothing here reaches the network, a database or the file system.
-    ALLOWED_IMPORTS = {"__future__", "copy", "datetime", "decimal", "json", "re", "urllib.parse", "uuid"}
+    ALLOWED_IMPORTS = {"__future__", "copy", "datetime", "decimal", "fractions", "json", "math", "re", "urllib.parse", "uuid"}
     TREE = ast.parse(Path(loop_rules.__file__).read_text(encoding="utf-8"))
 
     def test_the_module_reads_no_clock(self):
