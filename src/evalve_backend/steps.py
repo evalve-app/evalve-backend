@@ -442,7 +442,8 @@ class _Step:
         return ExperimentSpec(
             name=experiment["name"], idempotency_key=experiment["name"], agent_id=self.loop["agent_id"],
             description=loop_rules.description(self.config, experiment),
-            override=loop_rules.candidate_overrides(state, experiment["override"]),
+            override=(experiment["override"] if experiment.get("base_experiment") is not None
+                      else loop_rules.candidate_overrides(state, experiment["override"])),
             tool_policy=self.config["tool_policy"], evaluators=self.loop["preflight"]["evaluator_specs"],
             experiment_id=experiment["experiment_id"],
         )
@@ -520,10 +521,12 @@ class _Step:
                 control_resolution = await self.control_baseline(experiment, result)
                 if "control_baseline_error" in control_resolution:
                     next_action = "collect"
-        # The evaluators leave with the result, before the next Experiment is created in Kitaru.
+        # The unused evaluators are recorded with the result of each Control Run, so a Loop that ends here still
+        # reports them. They leave the settings only before the next Experiment is created in Kitaru.
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
                                result, self.now, needs_change=next_action in ("needs_target", "needs_change"),
-                               removed_evaluators=loop_rules.removed_evaluators(after, next_action),
+                               unused_evaluators=loop_rules.unused_evaluators(after),
+                               remove_unused=loop_rules.leaves_settings(next_action),
                                experiment_state=loop_rules.experiment_state(self.config, after, experiment["number"]),
                                control_resolution=control_resolution)
 

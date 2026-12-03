@@ -23,7 +23,7 @@ from evalve_backend import loop_rules
 from evalve_backend.loop_steps import StepUnavailable
 from evalve_backend.loop_tasks import hash_secret
 from evalve_backend.settings import FargateSettings
-from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, FakeKitaru
+from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, FakeKitaru
 from helpers import TOKEN, client
 from memory_store import MemoryStore
 
@@ -384,7 +384,9 @@ class PassingTest(StepsTest):
         self.assertEqual(experiment["name"], f"evalve-{loop_id}-exp-1")
         self.assertEqual(experiment["override"]["system_prompt"], CHANGE["system_prompt"])
         self.assertEqual(experiment["override"]["model"], baseline_model)
-        self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {"system_prompt": CHANGE["system_prompt"]})
+        self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {
+            "system_prompt": CHANGE["system_prompt"], "model": baseline_model,
+        })
         self.assertIsNone(self.stored(loop_id)["waiting_since"])
         for _ in range(3):
             self.finish("pass")
@@ -448,7 +450,9 @@ class PassingTest(StepsTest):
         experiment = self.kitaru.experiments[reply.json()["experiment_id"]]
         self.assertEqual(experiment["override"]["system_prompt"], "Recorded prompt.")
         self.assertEqual(experiment["override"]["model"], "gpt-large")
-        self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {"model": "gpt-large"})
+        self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {
+            "system_prompt": "Recorded prompt.", "model": "gpt-large",
+        })
 
     def test_an_incomplete_run_is_retried_and_does_not_count_toward_the_n_runs(self):
         loop_id = self.started()
@@ -460,6 +464,11 @@ class PassingTest(StepsTest):
 
 
 TWO_EVALUATORS = {"evaluators": [{"ref": "policy@1", "params": {"strict": True}}, {"ref": "tone@1"}]}
+TONE_APPLIES_TO_NO_SESSION = {
+    "evaluator": "tone@1",
+    "reason": "It applies to no session of the cohort. In the Runs of the Control Experiment, "
+              "it gave an N/A for each session.",
+}
 
 
 class WhereAnEvaluatorAppliesTest(StepsTest):
@@ -571,6 +580,53 @@ class WhereAnEvaluatorAppliesTest(StepsTest):
             "each evaluator gave an N/A for each session.",
         ))
         self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
+    # SC-639: the Control Experiment records the evaluators that apply to no session also when the Loop ends there.
+
+    def test_a_loop_that_is_already_passing_records_the_evaluator_that_applies_to_no_session(self):
+        loop_id = self.control_with(tone_1=[None], tone_2=[None])
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "already_passing"))
+        self.assertEqual(detail["experiments"][0]["removed_evaluators"], [TONE_APPLIES_TO_NO_SESSION])
+        # The ended Loop keeps its settings, and the record starts no Run.
+        self.assertEqual([evaluator["ref"] for evaluator in detail["setup"]["evaluators"]], ["policy@1", "tone@1"])
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 2)
+        self.assertEqual(self.outcomes(loop_id), [["complete", "complete"]])
+
+    def test_a_loop_in_which_no_evaluator_applies_records_each_evaluator(self):
+        loop_id = self.started(**TWO_EVALUATORS)
+        self.finish_with(policy_1=[None], policy_2=[None], tone_1=[None], tone_2=[None])
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"]), ("failed", "error"))
+        self.assertEqual(detail["experiments"][0]["removed_evaluators"], [
+            {"evaluator": "policy@1", "reason": TONE_APPLIES_TO_NO_SESSION["reason"]}, TONE_APPLIES_TO_NO_SESSION,
+        ])
+        self.assertEqual([evaluator["ref"] for evaluator in detail["setup"]["evaluators"]], ["policy@1", "tone@1"])
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
+    def test_an_incomplete_control_run_does_not_decide_which_evaluators_are_unused(self):
+        loop_id = self.started(**TWO_EVALUATORS, target="0.9")
+        # Each result of `policy` is an N/A, but `tone` is missing for Case 2: the Run is incomplete.
+        self.finish_with(policy_1=[None], policy_2=[None], tone_1=[None], tone_2=[])
+        self.assertEqual(self.status(loop_id)["experiments"][0]["removed_evaluators"], [])
+        for _ in range(2):
+            self.finish_with(tone_1=[None], tone_2=[None])
+            self.status(loop_id)
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "already_passing"))
+        self.assertEqual(detail["experiments"][0]["removed_evaluators"], [TONE_APPLIES_TO_NO_SESSION])
+        self.assertEqual(self.outcomes(loop_id), [["incomplete", "complete", "complete"]])
+
+    def test_a_loop_cancelled_in_the_control_experiment_keeps_the_record_of_its_completed_runs(self):
+        loop_id = self.started(**TWO_EVALUATORS, target="0.9")
+        self.finish_with(tone_1=[None], tone_2=[None])
+        self.assertEqual(self.status(loop_id)["experiments"][0]["removed_evaluators"], [TONE_APPLIES_TO_NO_SESSION])
+        reply = self.api.post(f"{LOOPS}/{loop_id}/cancel", headers=OWNER)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_by_user"))
+        self.assertEqual(detail["experiments"][0]["removed_evaluators"], [TONE_APPLIES_TO_NO_SESSION])
+        self.assertEqual([evaluator["ref"] for evaluator in detail["setup"]["evaluators"]], ["policy@1", "tone@1"])
 
     def test_a_run_with_a_missing_result_is_incomplete_with_a_reason_that_names_the_session_and_the_evaluator(self):
         loop_id = self.started(**TWO_EVALUATORS)
@@ -1124,7 +1180,7 @@ class LoopResultTest(StepsTest):
         self.assertEqual((detail["outcome"], detail["winner"], detail["no_experiment_did_better"]),
                          ("max_experiments", None, False))
         best = {"experiment": 1, "experiment_id": detail["experiments"][1]["experiment_id"],
-                "override": {"system_prompt": CHANGE["system_prompt"]}, "change": CHANGE["change"],
+                "override": {"system_prompt": CHANGE["system_prompt"], "model": CONTROL_MODEL}, "change": CHANGE["change"],
                 "mean": "0.6667", "runs": 3, "control_mean": "0.5000", "control_runs": 3}
         self.assertEqual(detail["best_experiment"], best)
         self.assertEqual(self.report(loop_id)["best_experiment"], best)

@@ -72,6 +72,7 @@ class MemoryStore(Store):
         return {
             "number": number, "name": f"evalve-{loop_id}-exp-{number}", "override": json.loads(dump_store_json(override)),
             "change": change, "experiment_id": None, "state": "running", "runs": [MemoryStore._run(1, first_run)],
+            "base_experiment": None, "proposed_edit": None, "proposed_estimate_usd": None,
         }
 
     @staticmethod
@@ -137,11 +138,15 @@ class MemoryStore(Store):
         loop["updated_at"] = datetime.now(timezone.utc)
         return True
 
-    def add_experiment(self, owner, loop_id, number, override, change, first_run, *, control_model=None):
+    def add_experiment(self, owner, loop_id, number, override, change, first_run, *, control_model=None,
+                       base_experiment=None, proposed_edit=None, proposed_estimate_usd=None):
         loop = self._running_loop(owner, loop_id)
         if loop is None or loop["waiting_since"] is None or number != loop["experiments"][-1]["number"] + 1:
             return False
-        loop["experiments"].append(self._experiment(loop_id, number, override, change, first_run))
+        experiment = self._experiment(loop_id, number, override, change, first_run)
+        experiment.update(base_experiment=base_experiment, proposed_edit=proposed_edit,
+                          proposed_estimate_usd=proposed_estimate_usd)
+        loop["experiments"].append(experiment)
         if control_model is not None:
             loop["preflight"]["control_model"] = control_model
         loop.update(waiting_since=None, pending_change=None, updated_at=datetime.now(timezone.utc))
@@ -201,8 +206,8 @@ class MemoryStore(Store):
         saved["run_id"] = kitaru_id
         return True
 
-    def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change, removed_evaluators=(),
-                    experiment_state="running", control_resolution=None):
+    def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change, unused_evaluators=(),
+                    remove_unused=False, experiment_state="running", control_resolution=None):
         loop = self._running_loop(owner, loop_id)
         found = self._find_experiment(loop, experiment)
         saved = self._find_run(found, run)
@@ -217,14 +222,15 @@ class MemoryStore(Store):
             worker["worker_token"] = None
         loop.update(waiting_since=collected_at if needs_change else None, updated_at=datetime.now(timezone.utc))
         found["state"] = experiment_state
-        if refs := {item["evaluator"] for item in removed_evaluators}:
+        if unused_evaluators:
+            loop["preflight"]["removed_evaluators"] = json.loads(dump_store_json(list(unused_evaluators)))
+        if remove_unused and (refs := {item["evaluator"] for item in unused_evaluators}):
             config, checked = loop["config"], loop["preflight"]
             config["evaluators"] = [item for item in config.get("evaluators", []) if item["ref"] not in refs]
             checked.update(
                 evaluators=[ref for ref in checked.get("evaluators", []) if ref not in refs],
                 evaluator_specs=[spec for spec in checked.get("evaluator_specs", [])
                                  if loop_rules.evaluator_ref(spec) not in refs],
-                removed_evaluators=json.loads(dump_store_json(list(removed_evaluators))),
             )
         return True
 

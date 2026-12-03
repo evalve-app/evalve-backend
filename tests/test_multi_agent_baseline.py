@@ -260,6 +260,39 @@ class MultiAgentBaselineTest(steps.StepsTest):
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
         self.assertEqual((detail["setup"]["control_prompt"], detail["setup"]["control_model"]), (TUTOR_PROMPT, TUTOR_MODEL))
 
+    def test_a_model_candidate_replays_the_best_experiments_prompt(self):
+        loop_id = self.start_multi_agent(control_prompt=TUTOR_PROMPT, n=2, k=1)
+        self.finish_multi_agent()
+        self.assertEqual(self.status(loop_id)["next"]["action"], "collect")
+        self.finish_multi_agent()
+        self.assert_baseline(self.status(loop_id))
+
+        prompt = "Teach with an example, then ask the student to explain it."
+        response = self.propose(loop_id, {"experiment": 1, "change": "Explain the example", "system_prompt": prompt})
+        self.assertEqual(response.status_code, 201, response.text)
+        self.finish_multi_agent("pass")
+        self.assertEqual(self.status(loop_id)["next"]["action"], "collect")
+        self.finish_multi_agent()
+        detail = self.status(loop_id)
+        self.assertEqual(detail["next"]["action"], "needs_change")
+        self.assertGreater(float(detail["experiments"][1]["mean"]), float(detail["experiments"][0]["mean"]))
+
+        response = self.propose(loop_id, {
+            "experiment": 2, "change": "Try a larger tutor model", "model": "gpt-large", "estimate_usd": "0.20",
+        })
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["base_experiment"], 1)
+        experiment = self.kitaru.experiments[response.json()["experiment_id"]]
+        self.assertEqual({key: experiment["override"][key] for key in ("system_prompt", "model")},
+                         {"system_prompt": prompt, "model": "gpt-large"})
+        self.finish_multi_agent("pass")
+        nodes = [self.kitaru.session_nodes[replay["result_session_id"]] for replay in self.kitaru.replays.values()
+                 if replay["experiment_run_id"] == self.latest_run()]
+        self.assertEqual(len(nodes), 2)
+        for router, tutor in nodes:
+            self.assertEqual(router["requested_model"], ROUTER_MODEL)
+            self.assertEqual((tutor["inputs"]["instructions"], tutor["requested_model"]), (prompt, "gpt-large"))
+
     def test_a_model_candidate_keeps_the_tutor_prompt_and_needs_a_new_estimate(self):
         loop_id = self.start_multi_agent(control_prompt=TUTOR_PROMPT)
         self.finish_multi_agent()

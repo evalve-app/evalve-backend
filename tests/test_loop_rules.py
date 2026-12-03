@@ -212,6 +212,48 @@ class ValidateConfigTest(unittest.TestCase):
                     loop_rules.validate_config(bad)
 
 
+class ResolveCandidateTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = config(allowed_changes=["system_prompt", "model"], allowed_models=["model-b", "model-c"])
+        self.state = new_state() | {"control_prompt": "Be brief."}
+        add_run(self.state, "fail")
+        add_run(self.state, "fail")
+
+    def resolve(self, edit):
+        return loop_rules.resolve_candidate(self.cfg, self.state, edit, "Try something", None)
+
+    def test_a_model_edit_inherits_the_earliest_winning_prompt(self):
+        add_experiment(self.state, {"system_prompt": " Be kind. ", "model": CONTROL_MODEL}, "pass", "pass")
+        add_experiment(self.state, {"system_prompt": "Be clear.", "model": CONTROL_MODEL}, "pass", "pass")
+        candidate = self.resolve({"model": "model-b"})
+        self.assertEqual(candidate["base_experiment"], 1)
+        self.assertEqual(candidate["override"], {"system_prompt": " Be kind. ", "model": "model-b"})
+
+    def test_control_stays_the_base_when_no_complete_experiment_beats_it(self):
+        add_experiment(self.state, {"system_prompt": "Be kind."}, "pass")
+        add_experiment(self.state, {"system_prompt": "Be clear."}, "fail", "fail")
+        candidate = self.resolve({"model": "model-b"})
+        self.assertEqual(candidate["base_experiment"], 0)
+        self.assertEqual(candidate["override"], {"system_prompt": "Be brief.", "model": "model-b"})
+
+    def test_base_selection_includes_complete_confirmation_runs(self):
+        add_experiment(self.state, {"system_prompt": "Be kind."}, "pass", "pass", "fail", "fail")
+        add_experiment(self.state, {"system_prompt": "Be clear."}, "pass", "pass", "fail", "pass")
+        candidate = self.resolve({"model": "model-b"})
+        self.assertEqual(candidate["base_experiment"], 2)
+        self.assertEqual(candidate["override"], {"system_prompt": "Be clear.", "model": "model-b"})
+
+    def test_duplicate_comparison_uses_the_model_and_trimmed_prompt(self):
+        add_experiment(self.state, {"system_prompt": "Be kind.", "model": "model-b"}, "fail", "fail")
+        with self.assertRaisesRegex(loop_rules.CandidateError, "match the Control"):
+            self.resolve({"system_prompt": " Be brief. "})
+        candidate = self.resolve({"system_prompt": " Be kind. "})
+        self.assertEqual(candidate["override"], {"system_prompt": " Be kind. ", "model": CONTROL_MODEL})
+        add_experiment(self.state, {"model": "model-b"}, "pass", "pass")
+        with self.assertRaisesRegex(loop_rules.CandidateError, "already been tried"):
+            self.resolve({"system_prompt": " Be kind. "})
+
+
 class ValidateCandidateTest(unittest.TestCase):
     def setUp(self):
         self.cfg = loop_rules.validate_config(form(allowed_changes=["system_prompt", "model"], allowed_models=["model-b", "model-c"]))
@@ -575,24 +617,39 @@ class WhereAnEvaluatorAppliesTest(unittest.TestCase):
 
     def test_an_evaluator_that_applies_to_no_session_is_removed_with_its_reason_when_a_change_is_needed(self):
         state = self.control_run("complete", session_1=["tone@1"], session_2=["tone@1", "policy@1"])
-        self.assertEqual(loop_rules.removed_evaluators(state, "needs_change"), [{
+        self.assertEqual(loop_rules.unused_evaluators(state), [{
             "evaluator": "tone@1",
             "reason": "It applies to no session of the cohort. In the Runs of the Control Experiment, "
                       "it gave an N/A for each session.",
         }])
+        self.assertTrue(loop_rules.leaves_settings("needs_change"))
 
-    def test_no_evaluator_is_removed_while_the_control_experiment_goes_on(self):
+    def test_an_unused_evaluator_is_reported_but_stays_in_the_settings_while_the_control_experiment_goes_on(self):
         state = self.control_run("complete", session_1=["tone@1"], session_2=["tone@1"])
-        self.assertEqual(loop_rules.removed_evaluators(state, "replay"), [])
+        self.assertEqual(loop_rules.unused_evaluators(state), [{
+            "evaluator": "tone@1",
+            "reason": "It applies to no session of the cohort. In the Runs of the Control Experiment, "
+                      "it gave an N/A for each session.",
+        }])
+        self.assertFalse(loop_rules.leaves_settings("replay"))
 
-    def test_a_loop_that_ends_after_the_control_experiment_keeps_its_evaluators(self):
+    def test_a_loop_that_ends_after_the_control_experiment_keeps_its_evaluators_and_reports_each_unused_one(self):
         state = self.control_run("complete", session_1=["tone@1", "policy@1"], session_2=["tone@1", "policy@1"])
-        self.assertEqual(loop_rules.removed_evaluators(state, "stop_no_evaluator"), [])
+        reason = loop_rules.EVALUATOR_APPLIES_TO_NO_SESSION
+        self.assertEqual(loop_rules.unused_evaluators(state), [
+            {"evaluator": "policy@1", "reason": reason}, {"evaluator": "tone@1", "reason": reason},
+        ])
+        for ending in ("stop_no_evaluator", "stop_success", "stop_budget", "stop_incomplete", "stop_idle"):
+            self.assertFalse(loop_rules.leaves_settings(ending), ending)
 
-    def test_no_evaluator_is_removed_after_a_run_of_a_later_experiment(self):
+    def test_an_incomplete_control_run_reports_no_unused_evaluator(self):
+        state = self.control_run("incomplete", session_1=["tone@1"], session_2=["tone@1"])
+        self.assertEqual(loop_rules.unused_evaluators(state), [])
+
+    def test_no_evaluator_is_reported_after_a_run_of_a_later_experiment(self):
         state = self.control_run("complete", session_1=["tone@1"], session_2=["tone@1"])
         add_experiment(state, {"system_prompt": "Be brief."}, "fail")
-        self.assertEqual(loop_rules.removed_evaluators(state, "needs_change"), [])
+        self.assertEqual(loop_rules.unused_evaluators(state), [])
 
 
 class IncompleteLimitTest(unittest.TestCase):
@@ -947,7 +1004,8 @@ class ControlMeanTest(unittest.TestCase):
         state = self.mixed()
         for run in state["experiments"][0]["runs"]:
             run["result"]["n_a"] = {"recorded-1": ["tone@1"], "recorded-2": ["tone@1"]}
-        self.assertEqual(loop_rules.removed_evaluators(state, "needs_target"), [{
+        self.assertTrue(loop_rules.leaves_settings("needs_target"))
+        self.assertEqual(loop_rules.unused_evaluators(state), [{
             "evaluator": "tone@1",
             "reason": "It applies to no session of the cohort. In the Runs of the Control Experiment, it gave an N/A for each session.",
         }])

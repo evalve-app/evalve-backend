@@ -251,7 +251,13 @@ class ExperimentSummary(BaseModel):
     number: int
     name: str
     experiment_id: str | None
-    override: dict[ChangeType, str]
+    base_experiment: int | None = Field(
+        default=None, description="The base's Loop-local Experiment number. Zero refers to Control, which has no base.",
+    )
+    override: dict[ChangeType, str] = Field(description="The prompt and model override sent to Kitaru.")
+    proposed_edit: dict[ChangeType, str] | None = Field(
+        default=None, description="The single prompt or model edit proposed for this Experiment. Null for Control or legacy Experiments.",
+    )
     change: str
     state: ExperimentState = Field(description=(
         "`running` until the Experiment has its first n complete Runs. Then `complete` when it gets no "
@@ -279,13 +285,24 @@ class ExperimentSummary(BaseModel):
     ))
     runs: list[RunSummary]
     removed_evaluators: list[RemovedEvaluator] = Field(default_factory=list, description=(
-        "Only for the Control Experiment: each evaluator that applies to no session. The Loop removed it from "
-        "its settings after the Control Experiment, and it does not run in later Runs."
+        "Only for the Control Experiment: each evaluator that applies to no session, with the reason. The list "
+        "can grow while the Control Experiment runs, and it is kept when the Loop ends there. The Loop removes "
+        "these evaluators from its settings only when it goes on after the Control Experiment: then they do not "
+        "run in later Runs."
     ))
+
+
+class ExperimentRetryNotice(BaseModel):
+    differing_fields: list[Literal["change", "estimate_usd"]]
+    message: str
 
 
 class ExperimentAccepted(BaseModel):
     experiment_id: str
+    base_experiment: int | None = Field(description="The base's Loop-local Experiment number. Zero refers to Control.")
+    notice: ExperimentRetryNotice | None = Field(
+        default=None, description="Present when a repeated proposal supplies a different summary or estimate.",
+    )
 
 
 class WinningChange(BaseModel):

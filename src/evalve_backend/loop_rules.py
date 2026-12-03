@@ -327,12 +327,7 @@ def two_incomplete_in_a_row(runs: list[dict]) -> bool:
     return len(runs) >= 2 and all((run["result"] or {}).get("outcome") == "incomplete" for run in runs[-2:])
 
 
-def validate_candidate(cfg: dict, state: dict, override: dict, change: str, control_model: str | None) -> dict:
-    """Check one proposed Experiment. Raises CandidateError.
-
-    `override` is {"model": id} or {"system_prompt": text}; the caller reads any prompt file.
-    Returns the override, the trimmed change summary and the control model to pin for the Loop.
-    """
+def _validate_edit(cfg: dict, state: dict, override: dict, change: str, control_model: str | None) -> str | None:
     if not isinstance(change, str) or not change.strip():
         raise CandidateError("Start a candidate with one of a model or a system prompt and a change summary.")
     if not isinstance(override, dict) or set(override) not in ({"model"}, {"system_prompt"}):
@@ -347,19 +342,49 @@ def validate_candidate(cfg: dict, state: dict, override: dict, change: str, cont
             raise CandidateError("Resolve the inherited model and supply the control model before trying a model candidate.")
         if control_model and control_model != pinned:
             raise CandidateError("The inherited model is already pinned for this loop.")
-        if model == pinned:
-            raise CandidateError("Choose a model that differs from the control.")
     else:
         if control_model is not None:
             raise CandidateError("Supply the control model only with a model candidate.")
         if "system_prompt" not in cfg["allowed_changes"]:
             raise CandidateError("The form must enable system prompt changes.")
         prompt = override["system_prompt"]
-        if not isinstance(prompt, str) or not prompt.strip() or prompt.strip() == (state["control_prompt"] or "").strip():
-            raise CandidateError("Provide a nonempty system prompt that changes the control prompt.")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise CandidateError("Provide a nonempty system prompt.")
+    return pinned
+
+
+def validate_candidate(cfg: dict, state: dict, override: dict, change: str, control_model: str | None) -> dict:
+    """Validate a proposal for the current sparse-override submission path."""
+    pinned = _validate_edit(cfg, state, override, change, control_model)
+    if "model" in override and override["model"] == pinned:
+        raise CandidateError("Choose a model that differs from the control.")
+    if "system_prompt" in override and override["system_prompt"].strip() == (state["control_prompt"] or "").strip():
+        raise CandidateError("Provide a nonempty system prompt that changes the control prompt.")
     if any(experiment["override"] == override for experiment in state["experiments"]):
         raise CandidateError("This override has already been tried. Choose a change based on the failed cases.")
     return {"override": override, "change": change.strip(), "control_model": pinned}
+
+
+def resolve_candidate(cfg: dict, state: dict, edit: dict, change: str, control_model: str | None) -> dict:
+    """Resolve one edit against the best completed Experiment and reject previously tried pairs."""
+    pinned = _validate_edit(cfg, state, edit, change, control_model)
+    if state["control_prompt"] is None or pinned is None:
+        raise CandidateError("Resolve the Control prompt and model before proposing an Experiment.")
+    control = {"system_prompt": state["control_prompt"], "model": pinned}
+    base_number = experiment_base(cfg, state)
+    base = control if base_number == 0 else control | state["experiments"][base_number]["override"]
+    override = base | edit
+    pair = _prompt_model_pair(override)
+    if pair == _prompt_model_pair(control):
+        raise CandidateError("This prompt and model match the Control Experiment.")
+    if any(pair == _prompt_model_pair(control | experiment["override"]) for experiment in state["experiments"][1:]):
+        raise CandidateError("This prompt and model have already been tried.")
+    return {"base_experiment": base_number, "override": override, "change": change.strip(), "control_model": pinned}
+
+
+def _prompt_model_pair(override: dict) -> tuple[str | None, str | None]:
+    prompt = override["system_prompt"]
+    return (prompt.strip() if prompt is not None else None, override["model"])
 
 
 def evaluator_ref(spec: dict) -> str:
@@ -467,6 +492,25 @@ def experiment_scores(state: dict, number: int, k: int, results: list[dict] | No
         sessions[session] = {"group": group}
         scores.append(pass_k(passes, runs, k))
     return {"mean": sum(scores, Fraction(0)) / len(scores) if scores else None, "sessions": sessions}
+
+
+def experiment_base(cfg: dict, state: dict) -> int:
+    """Return the base Experiment number according to ADR 0010 point 27."""
+    control = complete_results(state, 0)
+    if len(control) < cfg["n"]:
+        return 0
+    best_mean = experiment_scores(state, 0, cfg["k"], control)["mean"]
+    if best_mean is None:
+        return 0
+    best_number = 0
+    for experiment in state["experiments"][1:]:
+        number = experiment["number"]
+        results = complete_results(state, number)
+        if len(results) >= cfg["n"]:
+            mean = experiment_scores(state, number, cfg["k"], results)["mean"]
+            if mean is not None and mean > best_mean:
+                best_number, best_mean = number, mean
+    return best_number
 
 
 def experiment_report(cfg: dict, state: dict, number: int) -> dict:
@@ -608,28 +652,18 @@ def has_n_runs(cfg: dict, state: dict, number: int) -> bool:
 
 
 def best_experiment(cfg: dict, state: dict) -> dict | None:
-    """The best Experiment so far (ADR 0010 point 27), or None.
-
-    Only a later Experiment with its first n complete Runs can be the best, and its mean is over each of its
-    complete Runs, so also over its confirmation Runs. It must be higher than the mean of the Control
-    Experiment. On a tie the earlier Experiment stays the best, so a later one must be strictly higher.
-    """
+    """The best Experiment so far (ADR 0010 point 27), with its mean and the mean of the Control Experiment,
+    or None. It is the base of the next Experiment (`experiment_base`), so the two cannot disagree; the
+    Control Experiment as the base means that no Experiment is the best."""
+    number = experiment_base(cfg, state)
+    if number == 0:
+        return None
+    best = state["experiments"][number]
+    results = complete_results(state, number)
     control, control_runs = control_mean(cfg, state)
-    if control is None:
-        return None
-    best, best_mean, best_runs = None, control, 0
-    for experiment in state["experiments"][1:]:
-        if not has_n_runs(cfg, state, experiment["number"]):
-            continue
-        results = complete_results(state, experiment["number"])[:2 * cfg["n"]]
-        mean = experiment_scores(state, experiment["number"], cfg["k"], results)["mean"]
-        if mean is not None and mean > best_mean:
-            best, best_mean, best_runs = experiment, mean, len(results)
-    if best is None:
-        return None
-    return {"experiment": best["number"], "experiment_id": best["experiment_id"], "override": best["override"],
-            "change": best["change"], "mean": mean_text(best_mean), "runs": best_runs,
-            "control_mean": mean_text(control), "control_runs": control_runs}
+    return {"experiment": number, "experiment_id": best["experiment_id"], "override": best["override"],
+            "change": best["change"], "mean": mean_text(experiment_scores(state, number, cfg["k"], results)["mean"]),
+            "runs": len(results), "control_mean": mean_text(control), "control_runs": control_runs}
 
 
 def named_best_experiment(cfg: dict, state: dict, outcome: str | None) -> dict:
@@ -684,16 +718,17 @@ def applying_to_cohort(state: dict, results: list[dict]) -> dict[str, set[str]]:
     return applying(checked["members"], [evaluator_ref(spec) for spec in checked["evaluator_specs"]], results)
 
 
-def removed_evaluators(state: dict, next_action: str) -> list[dict]:
-    """The evaluators that leave the settings of the Loop with the Run just collected (ADR 0010 point 13).
+def unused_evaluators(state: dict) -> list[dict]:
+    """Each evaluator that applies to no session, with its reason (ADR 0010 point 13, SC-639).
 
-    `state` holds the collected Run, and `next_action` is what `decide` gives for it. When that Run ends
-    the Control Experiment and the Loop goes on to a change, or waits for a target before one, each
-    evaluator that applies to no session goes, with its reason, so it does not run in later Runs. A Loop
-    that ends keeps its settings: no later Run comes, and an empty list of evaluators would not be valid
-    settings.
+    `state` holds the Run just collected. Only the complete Runs of the Control Experiment decide, and a
+    later Run can only take more sessions away from an evaluator, so the list can only grow and is never
+    wrong. The collect of each Control Run records it, so a Loop that ends in the Control Experiment, for
+    any reason, still reports it. It is empty after the Control Experiment and before its first complete
+    Run. Whether the evaluators also leave the settings of the Loop is a separate choice of the caller
+    (`leaves_settings`).
     """
-    if state["experiments"][-1]["number"] != 0 or next_action not in ("needs_change", "needs_target"):
+    if state["experiments"][-1]["number"] != 0:
         return []
     results = control_results(state)
     applies = applying_to_cohort(state, results)
@@ -702,6 +737,16 @@ def removed_evaluators(state: dict, next_action: str) -> list[dict]:
         for ref in (evaluator_ref(spec) for spec in state["preflight"]["evaluator_specs"])
         if not any(ref in refs for refs in applies.values())
     ]
+
+
+def leaves_settings(next_action: str) -> bool:
+    """True when the unused evaluators leave the settings of the Loop with the Run just collected.
+
+    That is when the Loop goes on to a change, or waits for a target before one, so they do not run in
+    later Runs. A Loop that ends keeps its settings: no later Run comes, and an empty list of evaluators
+    would not be valid settings. It still reports them (`unused_evaluators`).
+    """
+    return next_action in ("needs_change", "needs_target")
 
 
 def evaluation(results: list[dict]) -> dict:
