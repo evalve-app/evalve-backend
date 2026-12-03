@@ -10,11 +10,12 @@ With the executor `fargate`, a Loop task runs the Runs. The Loop steps get the e
 the story sc-283 gives them the setting `EVALVE_EXECUTOR`. A drive registers one Kitaru worker for
 each job of a Run and stores it, and the Loop task reads the workers as its Assignments. The Run has a
 deadline, and the call that collects a Run deletes its workers. A worker token is never logged.
-Before it stores a green or red result, the collect checks that the workers of the Run ran each task
-that gave the Run its score (the `worker_id` check). A Run that fails the check is `incomplete`. When the
-collect ends the Control Experiment and the Loop waits for a change, the evaluators that apply to no session
-leave the settings of the Loop in the same write as the result, so no later Experiment runs them. Before
-collecting an incomplete result, agent-task attempts are checked for budget accounting; unknown claim
+Before it stores a complete result, the collect checks that the workers of the Run ran each task
+that gave the Run its score (the `worker_id` check). A Run that fails the check is `incomplete`. The
+collect of the n-th complete Run of an Experiment gives the Experiment the state `complete` in the same
+write as the result. When the collect ends the Control Experiment and the Loop waits for a target or a
+change, the evaluators that apply to no session leave the settings of the Loop in the same write as the
+result, so no later Experiment runs them. Before collecting an incomplete result, agent-task attempts are checked for budget accounting; unknown claim
 history retains the conservative charge. Failed-task cancellation settles before task authentication
 ends and workers are deleted. Dashboard refreshes leave that retry to an owner driving call.
 """
@@ -496,7 +497,7 @@ class _Step:
                 # The run is not completed, so the score is already `incomplete`.
                 result["run_error"] = interruption or self.deadline_reason(run)
         # Only scored Runs need the worker-ownership check. Incomplete Runs still need claim accounting.
-        if self.loop_task_workers and result["outcome"] in ("green", "red"):
+        if self.loop_task_workers and result["outcome"] == "complete":
             foreign = await self.foreign_tasks(experiment["number"], run)
             if foreign is None:
                 result = self.missing_result(run)
@@ -512,6 +513,7 @@ class _Step:
         after["experiments"][-1]["runs"][-1]["result"] = result
         decision = loop_rules.decide(self.config, after)
         next_action = decision["action"]
+        complete = loop_rules.experiment_complete(self.config, after, experiment["number"])
         control_resolution = None
         if experiment["number"] == 0 and next_action not in {"stop_incomplete", "stop_no_evaluator"}:
             control_finished = next_action not in {"replay", "retry"}
@@ -524,9 +526,9 @@ class _Step:
                     next_action = "collect"
         # The evaluators leave with the result, before the next Experiment is created in Kitaru.
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
-                               result, self.now, needs_change=next_action == "needs_change",
+                               result, self.now, needs_change=next_action in ("needs_target", "needs_change"),
                                removed_evaluators=loop_rules.removed_evaluators(after, next_action),
-                               control_resolution=control_resolution)
+                               experiment_complete=complete, control_resolution=control_resolution)
 
     async def control_baseline(self, experiment: dict, result: dict) -> dict:
         rows = list(result["rows"])

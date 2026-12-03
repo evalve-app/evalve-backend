@@ -71,7 +71,7 @@ class MemoryStore(Store):
     def _experiment(loop_id, number, override, change, first_run):
         return {
             "number": number, "name": f"evalve-{loop_id}-exp-{number}", "override": json.loads(dump_store_json(override)),
-            "change": change, "experiment_id": None, "runs": [MemoryStore._run(1, first_run)],
+            "change": change, "experiment_id": None, "state": "running", "runs": [MemoryStore._run(1, first_run)],
         }
 
     @staticmethod
@@ -128,6 +128,14 @@ class MemoryStore(Store):
         if loop is None or loop["waiting_since"] != waiting_since:
             return False
         return self.transition(owner, loop_id, ("running",), "completed", "stopped_idle", reason)
+
+    def set_target(self, owner, loop_id, target):
+        loop = self._running_loop(owner, loop_id)
+        if loop is None or loop["waiting_since"] is None or loop["config"].get("target") is not None:
+            return False
+        loop["config"]["target"] = target
+        loop["updated_at"] = datetime.now(timezone.utc)
+        return True
 
     def add_experiment(self, owner, loop_id, number, override, change, first_run, *, control_model=None):
         loop = self._running_loop(owner, loop_id)
@@ -193,10 +201,11 @@ class MemoryStore(Store):
         saved["run_id"] = kitaru_id
         return True
 
-    def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change,
-                    removed_evaluators=(), control_resolution=None):
+    def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change, removed_evaluators=(),
+                    experiment_complete=False, control_resolution=None):
         loop = self._running_loop(owner, loop_id)
-        saved = self._find_run(self._find_experiment(loop, experiment), run)
+        found = self._find_experiment(loop, experiment)
+        saved = self._find_run(found, run)
         if saved is None or saved["run_id"] is None or saved["run_id"] != result["run_id"] or saved["collected_at"] is not None:
             return False
         summary = json.loads(dump_store_json(result))
@@ -207,6 +216,8 @@ class MemoryStore(Store):
         for worker in self._workers.get((loop_id, experiment, run), []):
             worker["worker_token"] = None
         loop.update(waiting_since=collected_at if needs_change else None, updated_at=datetime.now(timezone.utc))
+        if experiment_complete:
+            found["state"] = "complete"
         if refs := {item["evaluator"] for item in removed_evaluators}:
             config, checked = loop["config"], loop["preflight"]
             config["evaluators"] = [item for item in config.get("evaluators", []) if item["ref"] not in refs]

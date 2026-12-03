@@ -32,7 +32,7 @@ ASSIGNMENTS = [
     {"run_id": "kitaru-run-1", "job_id": "job-2", "worker_id": "worker-2", "worker_token": "worker-token-two"},
 ]
 RESULT = {
-    "run_id": "kitaru-run-1", "outcome": "green", "recorded_cost_usd": "0.02",
+    "run_id": "kitaru-run-1", "outcome": "complete", "recorded_cost_usd": "0.02",
     "cost_incomplete": False, "rows": [{"case": "case-1", "passed": True}],
 }
 REFUSED = {"detail": "The backend refused the credential of the Loop task."}
@@ -191,7 +191,8 @@ class LoopTaskPollTest(unittest.TestCase):
             ("GET", "/evalve/v1/me", {}), ("GET", LOOPS, {}), ("GET", detail, {}), ("GET", f"{detail}/report", {}),
             ("GET", f"{LOOPS}/baseline-preview", {}),
             ("GET", f"{detail}/experiments/0/runs/1", {}), ("POST", LOOPS, {"json": {}}),
-            ("POST", f"{detail}/experiments", {"json": {}}), ("POST", f"{detail}/cancel", {}),
+            ("POST", f"{detail}/experiments", {"json": {}}), ("POST", f"{detail}/target", {"json": {}}),
+            ("POST", f"{detail}/cancel", {}),
             ("POST", "/evalve/v1/agent-images/push-credential", {}),
         ]
         paths = {path for path, operations in self.api.app.openapi()["paths"].items() if path != "/evalve/health"}

@@ -38,27 +38,27 @@ class WorkerIdCheckTest(RunWorkersTest):
 
 
 class ForeignTaskTest(WorkerIdCheckTest):
-    def test_a_green_run_with_a_completed_evaluator_task_of_a_different_worker_is_incomplete(self):
+    def test_a_run_in_which_each_session_passed_with_an_evaluator_task_of_a_different_worker_is_incomplete(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.tasks("evaluator")[0]["worker_id"] = FOREIGN_WORKER
         self.assertEqual(self.checked(loop_id), ("incomplete", reason(1), 1))
 
-    def test_a_green_run_with_a_completed_agent_task_of_a_different_worker_is_incomplete(self):
+    def test_a_run_in_which_each_session_passed_with_an_agent_task_of_a_different_worker_is_incomplete(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.tasks("agent")[1]["worker_id"] = FOREIGN_WORKER
         self.assertEqual(self.checked(loop_id), ("incomplete", reason(1), 1))
 
-    def test_a_red_run_with_a_task_of_a_different_worker_is_incomplete(self):
+    def test_a_complete_run_in_which_a_session_failed_with_a_task_of_a_different_worker_is_incomplete(self):
         loop_id = self.started()
-        self.finish("red")
+        self.finish("fail")
         self.tasks("agent")[0]["worker_id"] = FOREIGN_WORKER
         self.assertEqual(self.checked(loop_id), ("incomplete", reason(1), 1))
 
     def test_a_completed_task_with_an_empty_worker_id_fails_the_check(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.tasks("evaluator")[0]["worker_id"] = None
         self.assertEqual(self.checked(loop_id), ("incomplete", reason(1), 1))
 
@@ -67,7 +67,7 @@ class ForeignTaskTest(WorkerIdCheckTest):
         self.assertEqual(self.start().status_code, 503)
         loop_id = self.store.list_loops(None)[0]["loop_id"]
         self.assertEqual(len(self.rows(loop_id)), 1)
-        self.finish("green")
+        self.finish("pass")
         without_row = sorted(set(self.kitaru.jobs) - {row["job_id"] for row in self.rows(loop_id)})
         tasks = [task for task in self.kitaru.tasks.values() if task["job_id"] in without_row]
         self.assertEqual([task["kind"] for task in tasks], ["agent", "evaluator"])
@@ -78,29 +78,35 @@ class ForeignTaskTest(WorkerIdCheckTest):
 
 
 class PassedCheckTest(WorkerIdCheckTest):
-    def test_a_green_run_whose_completed_tasks_each_have_the_worker_of_their_job_stays_green(self):
+    def test_a_complete_run_in_which_a_session_failed_is_checked_too(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("fail")
+        self.assertEqual(self.checked(loop_id), ("complete", None, None))
+        self.assertEqual(len(self.task_calls()), 2)
+
+    def test_a_complete_run_whose_completed_tasks_each_have_the_worker_of_their_job_stays_complete(self):
+        loop_id = self.started()
+        self.finish("pass")
         by_job = {worker["scope"]["job_id"]: worker_id for worker_id, worker in self.kitaru.workers.items()}
         ran = [(task["kind"], task["status"], task["worker_id"] == by_job[task["job_id"]]) for task in self.kitaru.tasks.values()]
         self.assertEqual(sorted(ran), [("agent", "completed", True)] * 2 + [("evaluator", "completed", True)] * 2)
-        self.assertEqual(self.checked(loop_id), ("green", None, None))
+        self.assertEqual(self.checked(loop_id), ("complete", None, None))
         # One task list for each job of the Run.
         self.assertEqual(len(self.task_calls()), 2)
 
     def test_a_task_of_a_different_worker_that_is_failed_or_canceled_does_not_fail_the_check(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         job_id = sorted(self.kitaru.jobs)[0]
         self.kitaru.add_task(job_id, "agent", "failed", FOREIGN_WORKER)
         self.kitaru.add_task(job_id, "evaluator", "canceled", FOREIGN_WORKER)
-        self.assertEqual(self.checked(loop_id), ("green", None, None))
+        self.assertEqual(self.checked(loop_id), ("complete", None, None))
 
     def test_a_completed_task_of_a_different_kind_is_not_read(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.kitaru.add_task(sorted(self.kitaru.jobs)[0], "analyzer", "completed", FOREIGN_WORKER)
-        self.assertEqual(self.checked(loop_id), ("green", None, None))
+        self.assertEqual(self.checked(loop_id), ("complete", None, None))
 
     def test_a_run_that_the_score_made_incomplete_reads_only_agent_claim_history(self):
         loop_id = self.started()
@@ -114,7 +120,7 @@ class PassedCheckTest(WorkerIdCheckTest):
 
     def test_a_job_with_more_tasks_than_one_page_is_read_to_its_end(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         job_id = sorted(self.kitaru.jobs)[0]
         worker_id = self.tasks("agent")[0]["worker_id"]
         for _ in range(4):
@@ -131,7 +137,7 @@ class PassedCheckTest(WorkerIdCheckTest):
 class RulesAfterTheCheckTest(WorkerIdCheckTest):
     def test_a_run_that_fails_the_check_gets_a_retry(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.tasks("agent")[0]["worker_id"] = FOREIGN_WORKER
         self.status(loop_id)
         self.assertEqual(self.outcomes(loop_id), [["incomplete", None]])
@@ -140,7 +146,7 @@ class RulesAfterTheCheckTest(WorkerIdCheckTest):
     def test_two_failed_checks_in_a_row_end_the_loop(self):
         loop_id = self.started()
         for _ in range(2):
-            self.finish("green")
+            self.finish("pass")
             self.tasks("evaluator")[0]["worker_id"] = FOREIGN_WORKER
             self.status(loop_id)
         self.assertEqual(self.outcomes(loop_id), [["incomplete", "incomplete"]])
@@ -160,15 +166,15 @@ class OrderTest(WorkerIdCheckTest):
 
     def test_a_refresh_does_the_check_before_the_delete_of_the_workers(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.status(loop_id, SESSION)
         self.assert_check_before_delete()
-        self.assertEqual(self.outcomes(loop_id), [["green"]])
+        self.assertEqual(self.outcomes(loop_id), [["complete"]])
         self.assertEqual(self.kitaru.workers, {})
 
     def test_a_drive_does_the_check_before_the_delete_of_the_workers(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.tasks("agent")[0]["worker_id"] = FOREIGN_WORKER
         self.status(loop_id)
         self.assert_check_before_delete()
@@ -190,7 +196,7 @@ class KitaruCannotAnswerTest(WorkerIdCheckTest):
     def fail_the_second_task_list(self) -> str:
         """A finished Run with one foreign task, whose first job Kitaru can list and whose second it cannot."""
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.tasks("evaluator")[1]["worker_id"] = FOREIGN_WORKER
         seen = []
 
@@ -210,14 +216,14 @@ class KitaruCannotAnswerTest(WorkerIdCheckTest):
 
     def test_a_job_list_that_kitaru_cannot_answer_gives_503_and_no_result(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.tasks("evaluator")[1]["worker_id"] = FOREIGN_WORKER
         self.kitaru.fail("GET", JOBS, 503)
         self.assert_503_then_collect(loop_id, SESSION)
 
     def test_a_run_that_is_gone_at_the_check_is_incomplete(self):
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.kitaru.fail("GET", JOBS, 404, "Experiment run not found.")
         self.assertEqual(self.checked(loop_id), ("incomplete", "The Kitaru run no longer exists.", None))
         self.assertEqual(self.task_calls(), [])
@@ -226,7 +232,7 @@ class KitaruCannotAnswerTest(WorkerIdCheckTest):
         # The check never passes a Run that it could not read. A refusal comes again with each call,
         # so the Loop ends with the reason, as for each other request that Kitaru refuses.
         loop_id = self.started()
-        self.finish("green")
+        self.finish("pass")
         self.kitaru.fail("GET", TASKS, 422, "Unknown filter field.")
         detail = self.status(loop_id, SESSION)
         self.assertEqual((detail["status"], detail["outcome"]), ("failed", "error"))

@@ -113,6 +113,14 @@ class Store(Protocol):
                    limit: int = 50, before: tuple[datetime, str] | None = None) -> list[dict]: ...
     def get_run(self, owner: str | None, loop_id: str, experiment: int, run: int) -> dict | None: ...
     def expire_waiting_loop(self, owner: str, loop_id: str, waiting_since: datetime, reason: str) -> bool: ...
+    def set_target(self, owner: str, loop_id: str, target: str) -> bool:
+        """Set the target of a running Loop that waits and has none. False when the Loop has a target.
+
+        The target is fixed when it is set, so of two calls one sets it. `waiting_since` does not change:
+        the wait for the first change goes on under the wait limit that the wait for the target started.
+        """
+        ...
+
     def add_experiment(self, owner: str, loop_id: str, number: int, override: dict, change: str,
                        first_run: RunPlan, *, control_model: str | None = None) -> bool: ...
     def add_run(self, owner: str, loop_id: str, experiment: int, number: int, plan: RunPlan) -> bool: ...
@@ -130,12 +138,16 @@ class Store(Protocol):
 
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
                     collected_at: datetime, *, needs_change: bool, removed_evaluators: list[dict] = (),
-                    control_resolution: dict | None = None) -> bool:
+                    experiment_complete: bool = False, control_resolution: dict | None = None) -> bool:
         """Store the result of a Run and erase the worker tokens of the Run, in one transaction.
 
         `removed_evaluators` (`{"evaluator": "name@version", "reason": ...}`) go from the settings of the
         Loop in the same transaction, and the preflight records them as `removed_evaluators`. The
         collect that ends the Control Experiment gives them, so no later Experiment runs them.
+        `needs_change` is true when the Loop waits after the Run, for a change or for a target before
+        the first change: the collect time becomes `waiting_since`, from which the wait limit counts.
+        `experiment_complete` is true when the Run is the n-th complete Run of its Experiment. The
+        Experiment then gets the state `complete` in the same transaction, so the state and the Runs agree.
         That same collect can record the resolved baseline or its error with the Run result.
         """
         ...
@@ -413,7 +425,7 @@ class PostgresStore:
         ids = list(by_loop)
         experiments = {}
         for experiment in connection.execute("""
-            SELECT loop_id, number, name, override, change, experiment_id
+            SELECT loop_id, number, name, override, change, experiment_id, state
             FROM experiments WHERE loop_id = ANY(%s) ORDER BY loop_id, number
         """, (ids,)):
             loop_id = experiment.pop("loop_id")
@@ -471,6 +483,14 @@ class PostgresStore:
                                  waiting_since = NULL, pending_change = NULL, updated_at = now()
                 WHERE id = %s AND owner_account_id = %s AND status = 'running' AND waiting_since = %s
             """, (status, outcome, reason, loop_id, owner, waiting_since)).rowcount == 1
+
+    def set_target(self, owner: str, loop_id: str, target: str) -> bool:
+        with self._connect() as connection:
+            return connection.execute("""
+                UPDATE loops SET config = jsonb_set(config, '{target}', to_jsonb(%s::text)), updated_at = now()
+                WHERE id = %s AND owner_account_id = %s AND status = 'running'
+                  AND waiting_since IS NOT NULL AND config->>'target' IS NULL
+            """, (target, loop_id, owner)).rowcount == 1
 
     def add_experiment(self, owner: str, loop_id: str, number: int, override: dict, change: str,
                        first_run: RunPlan, *, control_model: str | None = None) -> bool:
@@ -565,7 +585,7 @@ class PostgresStore:
 
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
                     collected_at: datetime, *, needs_change: bool, removed_evaluators: list[dict] = (),
-                    control_resolution: dict | None = None) -> bool:
+                    experiment_complete: bool = False, control_resolution: dict | None = None) -> bool:
         with self._connect() as connection:
             if _lock_running_loop(connection, owner, loop_id) is None:
                 return False
@@ -587,6 +607,10 @@ class PostgresStore:
                 """, (loop_id, experiment, run))
                 if removed_evaluators:
                     _remove_evaluators(connection, loop_id, list(removed_evaluators))
+                if experiment_complete:
+                    connection.execute("""
+                        UPDATE experiments SET state = 'complete' WHERE loop_id = %s AND number = %s
+                    """, (loop_id, experiment))
             return updated
 
     def transition(self, owner: str, loop_id: str, from_statuses: tuple[str, ...], to_status: str,

@@ -15,7 +15,7 @@ Every route sits under `/evalve`, so one hostname can serve Kitaru and Evalve.
 | `POST /evalve/v1/loops/{loop_id}/task/poll` | Secret of the Loop task | The Assignments of the open Run of the Loop, for the Supervisor in the Loop task. See [The secret of a Loop task](#the-secret-of-a-loop-task). |
 | `POST /evalve/v1/agent-images/push-credential` | Kitaru credential or dashboard session | A short-lived ECR credential that can push to the one agent image repository, for `evalve build`. See [The push credential for agent images](#the-push-credential-for-agent-images). |
 
-The [Loop API contract](openapi/evalve-backend.json) covers start, list, status, Run evidence, Experiment proposals, cancellation, and the final report. Signed-in accounts can read all Loops. The list is newest first and supports an optional `owner_account_id` filter. Only the Loop owner (the account that started a Loop) can propose, cancel, drive or refresh it. A status call with a Bearer credential of the Loop owner drives the Loop: it records a finished Run and starts the next Run. A status call with a dashboard session of the Loop owner refreshes the Loop: it records a finished Run and applies an end state, and it starts no Run. A status read by another account returns stored results.
+The [Loop API contract](openapi/evalve-backend.json) covers start, list, status, Run evidence, Experiment proposals, the target, cancellation, and the final report. Signed-in accounts can read all Loops. The list is newest first and supports an optional `owner_account_id` filter. Only the Loop owner (the account that started a Loop) can propose, set the target, cancel, drive or refresh it. A status call with a Bearer credential of the Loop owner drives the Loop: it records a finished Run and starts the next Run. A status call with a dashboard session of the Loop owner refreshes the Loop: it records a finished Run and applies an end state, and it starts no Run. A status read by another account returns stored results.
 
 A Loop moves forward only when its owner calls: a start, a status call, a change, or a cancel. Each call takes the Loop's lock, does at most one step in Kitaru with the caller's own key, and returns. The backend has no Kitaru key and no background task, and it never stores or logs the caller's key. When Kitaru can't answer, the call returns `503` and the next call tries again. When another call holds the Loop's lock, a status call returns the stored state.
 
@@ -26,7 +26,7 @@ Each selected evaluator sets the verdict. The backend holds no threshold and rea
 - **An evaluation with no verdict is an N/A.** An evaluator can write several results for one session. Each result with a verdict must be a pass, and a result with no verdict is ignored. The evaluation is an N/A only when no result has a verdict.
 - **The Control Experiment decides where an evaluator applies.** When a Run of the Control Experiment gives an N/A for a session, the result of that evaluator for that session does not count in that Run and in each later Run. Each Run still replays each session, and each evaluator still runs on it. The evidence of a Run marks a result that does not count with `"counts": false`. A session with no result that counts also gets `"counts": false`, and it is neither passed nor failed. An incomplete Run decides nothing.
 - **Where an evaluator applies, an N/A after the Control Experiment is a fail.**
-- **An evaluator that applies to no session leaves the settings of the Loop** when the Control Experiment ends and the Loop waits for a change, so it does not run in later Experiments. The Control Experiment in the status lists it in `removed_evaluators`, with the reason. When no evaluator applies to any session, the Loop ends as `failed` / `error`, with the next action `stop_no_evaluator` and the reason in words.
+- **An evaluator that applies to no session leaves the settings of the Loop** when the Control Experiment ends and the Loop waits for a target or a change, so it does not run in later Experiments. The Control Experiment in the status lists it in `removed_evaluators`, with the reason. When no evaluator applies to any session, the Loop ends as `failed` / `error`, with the next action `stop_no_evaluator` and the reason in words.
 - **A missing result is not an N/A.** When an evaluator has no result for a session after an error, the Run is `incomplete` and gets a retry. Its `run_error` names the session and the evaluator, unless Kitaru gave an error for the run.
 - **The backend reads no evaluation of the original sessions.** A cohort with no evaluation is accepted.
 
@@ -67,12 +67,57 @@ Start retries keep the same `Idempotency-Key` and settings. A retry with omitted
 value and original projection without another preflight. Adding an explicit `n` to that retry changes
 the input and gets `409`, even if it matches the value that preflight chose.
 
-This is SC-609 of the Loop-rules epic, released together with its follow-up stories. Mean pass^k
-scoring (SC-611), waiting for a Target (SC-612), Confirmation (SC-613), and the revised incomplete-Run
-rules (SC-616) are not implemented here. Until those changes land, the execution code retains its
-existing green-Run pass rule using `n`. The new settings and outcome need a fresh database; this
-change does not convert saved Loops from the previous rules. Migration 6 starts the epic's one
+This is SC-609 of the Loop-rules epic, released together with its follow-up stories. SC-611 gives
+[each Experiment its `n` Runs](#each-experiment-gets-n-runs-and-a-mean-passk) and SC-612 adds
+[the wait for a target](#the-wait-for-a-target). Confirmation (SC-613) and the revised incomplete-Run
+rules (SC-616) are not implemented yet. The new settings and outcome need a fresh database; this
+change does not convert saved Loops from the previous rules. Migration 6 is the epic's one
 unreleased schema migration; later stories extend it before the shared release.
+
+### Each Experiment gets n Runs and a mean pass^k
+
+Each Experiment, the Control Experiment included, gets `n` complete Runs (ADR 0010 points 1, 3 and 8).
+A session that fails does not end an Experiment, and an Experiment does not end early because the
+target is out of reach. An incomplete Run gets a retry and is not one of the `n` Runs.
+
+- **A Run has no colour.** Its `outcome` is `complete` or `incomplete`. A complete Run reports `passed`
+  of `passed` + `failed` sessions passed; a session to which no evaluator applies is in neither count.
+  The status has no `green_streak`.
+- **A session passes in a Run** when each evaluator that applies to it gives a pass. With `c` passes in
+  `n` Runs, its pass^k is C(c, k) / C(n, k). The mean pass^k of an Experiment is the mean over the
+  sessions that count.
+- **What the Loop does after the `n` Runs.** The Control Experiment follows [the wait for a
+  target](#the-wait-for-a-target). A later Experiment whose mean reaches the target ends the Loop as
+  `passed`; Confirmation (SC-613) comes before that pass in a later story. Below the target, the Loop
+  stops at the limit on Experiments, or asks for the next change. Until SC-615, the `failed_cases` of
+  `needs` come from the latest complete Run of the Experiment in which a session failed.
+- **Each Experiment in the status** has `state` (`running`, or `complete` once it has its `n` complete
+  Runs), `mean` to four decimal places, and `sessions` in cohort order. Each session has `counts`
+  (false when no evaluator applies to it), `passes` and `runs` so far, and `pass_k` and `group`
+  (`consistent_pass`, `inconsistent` or `consistent_fail`). `mean`, `pass_k` and `group` are null until
+  the Experiment has its `n` complete Runs. The collect of the `n`-th complete Run stores the state in
+  the same write as the result.
+
+### The wait for a target
+
+A Loop with no `target` waits after its Control Experiment until the Loop owner sets one (ADR 0010
+points 4 and 7). When the Control Experiment has its `n` complete Runs, the next action is
+`needs_target`, and the Loop starts no Experiment. `POST /evalve/v1/loops/{loop_id}/target` with
+`{"target": "0.8"}` sets the target and returns the Loop detail. A Bearer credential and a dashboard
+session of the Loop owner can call it, because it starts no Run. Another account gets `404`.
+
+- The target must be higher than the mean pass^k of the Control Experiment. A lower or equal target gets
+  `422`, and the reason gives the mean.
+- The target is fixed when it is set. A second call, and a call when the Loop does not wait for a target
+  (for example when it had a target from the start), get `409`.
+- While the Loop waits, the status has `needs_target`: `control_mean` to four decimal places, each session
+  of the cohort in cohort order with its `group` (`consistent_pass`, `inconsistent`, `consistent_fail`,
+  or `null` when no evaluator applies to the session, which is then not in the mean), and `idle_deadline`.
+- The wait for the target and the wait for the first change share one wait limit of 24 hours, from the
+  collect of the last Run of the Control Experiment. Setting the target does not move `idle_deadline`. At
+  the limit the Loop ends as `stopped_idle`, and a call to set the target gets `409` with the reason.
+- The Loop ends as `already_passing` with no wait when the mean of the Control Experiment is 1.00, or when
+  a target from the start is not higher than that mean.
 
 ## Evalve MCP
 
@@ -198,7 +243,7 @@ Authorization: EvalveLoopTask <secret>
 - **One Run can use three Loop tasks.** The initial task and two replacements count, including replacements that fail to start. After the third becomes unavailable, the backend cancels the Run and records it as `incomplete`. Each Run pins its initial task attempt in the database, including a reused task. If a lost or failed submission settles without creating a Kitaru Run after this allowance is exhausted, the Loop ends as `failed` / `error` with the task-limit reason.
 - **Incomplete Runs have claim-based budget accounting.** Zero is charged to the Loop budget only when every agent task is proven unclaimed using Kitaru’s `attempt` field. Requeued tasks still count as claimed. Claimed or unknown history is charged at least the estimate; recorded provider cost remains visible. An incomplete Run is outside the complete-Run projection and still counts toward the two-incomplete limit. This accounting does not waive AWS or provider charges.
 - **Status includes `loop_task`** with the saved state, consecutive failed starts, limit, and retry message; it is null with the `kitaru` executor. A driving call inspects a task in ECS at most once when its poll is stale. Temporary ECS status failures defer replacement without changing counters or extending the Run deadline. Dashboard reads do not launch, inspect, or replace tasks.
-- **The collect checks which worker ran each task (the `worker_id` check).** With the executor setting `fargate`, a Run that the score made green or red is checked before its result is stored. The backend reads the jobs of the Run and the tasks of each job from Kitaru. A task with the kind `agent` or `evaluator` and the status `completed` must have the worker that the backend registered for its job. If one task does not, the Run is `incomplete`, and its result has `foreign_tasks` (the number of such tasks) and a `run_error` that tells the Loop owner which workers to stop. If Kitaru cannot answer, the call answers 503 and stores no result, and the next call collects the Run. If Kitaru refuses the task list, the Loop ends as `failed`. A task shows only the worker of its last attempt.
+- **The collect checks which worker ran each task (the `worker_id` check).** With the executor setting `fargate`, each complete Run is checked before its result is stored, whether a session failed in it or not. The backend reads the jobs of the Run and the tasks of each job from Kitaru. A task with the kind `agent` or `evaluator` and the status `completed` must have the worker that the backend registered for its job. If one task does not, the Run is `incomplete`, and its result has `foreign_tasks` (the number of such tasks) and a `run_error` that tells the Loop owner which workers to stop. If Kitaru cannot answer, the call answers 503 and stores no result, and the next call collects the Run. If Kitaru refuses the task list, the Loop ends as `failed`. A task shows only the worker of its last attempt.
 - **The call that collects a Run erases its worker tokens and then deletes its workers in Kitaru.** When Kitaru cannot delete a worker, each later call from the Loop owner tries again. The call that ends a Loop cancels a Run that is still open and deletes each worker that is left. The backend never logs a worker token.
 - **A live task's poll with `"last": true` ends its secret.** A task awaiting failure cleanup retains authentication until cancellation or replacement settles.
 - **A contract version that the backend does not support gets `409`,** and the Loop task becomes a failed start. The backend supports the versions from `MIN_CONTRACT_VERSION` to `MAX_CONTRACT_VERSION` (1 and 1).

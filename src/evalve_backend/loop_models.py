@@ -8,11 +8,13 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, Strict
 
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
 LoopOutcome = Literal["passed", "already_passing", "max_experiments", "budget_reached", "stopped_idle", "stopped_by_user", "error"]
-NextAction = Literal["start_control", "resume_start", "collect", "replay", "retry", "needs_change",
+NextAction = Literal["start_control", "resume_start", "collect", "replay", "retry", "needs_target", "needs_change",
                      "stop_success", "stop_attempt_cap", "stop_budget", "stop_idle", "stop_incomplete",
                      "stop_no_evaluator"]
 ChangeType = Literal["system_prompt", "model"]
-RunOutcome = Literal["red", "green", "incomplete"]
+SessionGroup = Literal["consistent_pass", "inconsistent", "consistent_fail"]
+RunOutcome = Literal["complete", "incomplete"]
+ExperimentState = Literal["running", "complete"]
 Nonempty = Annotated[str, Field(min_length=1)]
 Money = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 PositiveCount = Annotated[StrictInt, Field(ge=1)]
@@ -98,6 +100,11 @@ class BaselineInspection(BaseModel):
     candidates: list[BaselineCandidate]
 
 
+class SetTarget(Input):
+    target: Target = Field(description="The target for mean pass^k. It must be higher than the mean of the Control "
+                                       "Experiment, and it is fixed when it is set.")
+
+
 class ApiError(BaseModel):
     detail: str
 
@@ -124,7 +131,10 @@ class RunResult(BaseModel):
     claimed_agent_tasks: Annotated[StrictInt, Field(ge=0)] | None = Field(
         default=None, description="Agent tasks ever claimed, including requeued tasks. Null when history is unknown or absent.",
     )
-    outcome: RunOutcome
+    outcome: RunOutcome = Field(description=(
+        "A Run has no colour. A `complete` Run reports `passed` of `passed` + `failed` sessions passed; a session "
+        "to which no evaluator applies is in neither count. An `incomplete` Run decides nothing and gets a retry."
+    ))
     passed: int
     failed: int
     unscored: int
@@ -188,12 +198,33 @@ class RemovedEvaluator(BaseModel):
     reason: str
 
 
+class ExperimentSession(BaseModel):
+    """One session of the cohort in one Experiment."""
+
+    session_id: str
+    counts: bool = Field(description="False when no evaluator applies to the session. The session is then not in "
+                                     "the mean, and it has no passes, pass^k or group.")
+    passes: int | None = Field(description="The complete Runs of the Experiment in which the session passed.")
+    runs: int = Field(description="The complete Runs of the Experiment so far.")
+    pass_k: Decimal | None = Field(description=(
+        "C(passes, k) / C(n, k), to four decimal places. Null until the Experiment has its n complete Runs."
+    ))
+    group: SessionGroup | None = Field(description="Null until the Experiment has its n complete Runs, and for a "
+                                                   "session that does not count.")
+
+
 class ExperimentSummary(BaseModel):
     number: int
     name: str
     experiment_id: str | None
     override: dict[ChangeType, str]
     change: str
+    state: ExperimentState = Field(description="`complete` once the Experiment has its n complete Runs.")
+    mean: Decimal | None = Field(description=(
+        "The mean pass^k over the sessions that count, to four decimal places. Null until the Experiment has its "
+        "n complete Runs."
+    ))
+    sessions: list[ExperimentSession] = Field(description="Each session of the cohort, in cohort order.")
     runs: list[RunSummary]
     removed_evaluators: list[RemovedEvaluator] = Field(default_factory=list, description=(
         "Only for the Control Experiment: each evaluator that applies to no session. The Loop removed it from "
@@ -228,7 +259,6 @@ class LoopNext(BaseModel):
     runs: int
     recorded_cost_usd: Decimal
     accounted_cost_usd: Decimal
-    green_streak: int
     experiment: int | None = None
     run_id: str | None = None
     reason: str | None = None
@@ -241,6 +271,25 @@ class NeedsChange(BaseModel):
     overrides_tried: list[dict[ChangeType, str]]
     failed_cases: list[CaseEvidence]
     idle_deadline: datetime | None
+
+
+class SessionScore(BaseModel):
+    session_id: str
+    group: SessionGroup | None = Field(description="Null when no evaluator applies to the session. The session is "
+                                                   "then not in the mean.")
+
+
+class NeedsTarget(BaseModel):
+    """What a Loop with no target shows while it waits for one after the Control Experiment."""
+
+    control_mean: Decimal = Field(description="The mean pass^k of the Control Experiment, to four decimal places. "
+                                              "A target must be higher.")
+    sessions: list[SessionScore] = Field(description="Each session of the cohort, in cohort order, with its group in "
+                                                     "the Control Experiment.")
+    idle_deadline: datetime | None = Field(description=(
+        "When the Loop ends as `stopped_idle`. The wait for the target and the wait for the first change share "
+        "this one deadline: setting the target does not move it."
+    ))
 
 
 class LoopListItem(LoopSummary):
@@ -271,6 +320,7 @@ class LoopDetail(LoopSummary):
     setup: StartLoop = Field(description="Loop settings. Once resolved, the control fields report the recorded baseline.")
     next: LoopNext | None
     needs: NeedsChange | None
+    needs_target: NeedsTarget | None = None
     spend: Spend
     runs: RunCount
     experiments: list[ExperimentSummary]

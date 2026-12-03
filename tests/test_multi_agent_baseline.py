@@ -54,9 +54,9 @@ class MultiAgentBaselineTest(steps.StepsTest):
         self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"].clear()
 
     def start_multi_agent(self, **selectors):
-        return self.started(control_prompt=None, **selectors)
+        return self.started(**({"control_prompt": None, "n": 1, "k": 1, "target": "0.9"} | selectors))
 
-    def finish_multi_agent(self, outcome="red"):
+    def finish_multi_agent(self, outcome="fail"):
         self.finish(outcome)
         run = self.kitaru.runs[self.latest_run()]
         override = self.kitaru.experiments[run["experiment_id"]].get("override")
@@ -102,7 +102,7 @@ class MultiAgentBaselineTest(steps.StepsTest):
         self.assertEqual(tutor["selectors"], {"control_prompt": TUTOR_PROMPT})
         self.assertEqual(self.store.list_loops(None), [])
         self.assertTrue(all(request.method == "GET" for request in self.kitaru.requests))
-        loop_id = self.started(**tutor["selectors"])
+        loop_id = self.start_multi_agent(**tutor["selectors"])
         self.finish_multi_agent()
         self.assert_baseline(self.status(loop_id))
 
@@ -115,7 +115,7 @@ class MultiAgentBaselineTest(steps.StepsTest):
         self.agent.router_model = TUTOR_MODEL
         tutor = next(candidate for candidate in self.preview()["candidates"] if candidate["components"] == ["tutor"])
         self.assertEqual(tutor["selectors"], {"control_prompt": TUTOR_PROMPT})
-        loop_id = self.started(control_prompt=f" \n{TUTOR_PROMPT}\t ")
+        loop_id = self.start_multi_agent(control_prompt=f" \n{TUTOR_PROMPT}\t ")
         self.finish_multi_agent()
         self.assert_baseline(self.status(loop_id))
 
@@ -135,7 +135,7 @@ class MultiAgentBaselineTest(steps.StepsTest):
 
     def test_a_shared_prompt_does_not_disambiguate_two_models(self):
         self.agent.router_prompt = TUTOR_PROMPT
-        loop_id = self.started(control_prompt=TUTOR_PROMPT)
+        loop_id = self.start_multi_agent(control_prompt=TUTOR_PROMPT)
         self.finish_multi_agent()
         self.assert_baseline_error(self.status(loop_id), "The Control baseline is ambiguous.")
 
@@ -153,21 +153,21 @@ class MultiAgentBaselineTest(steps.StepsTest):
         tutor = next(candidate for candidate in self.read_preview()["candidates"]
                      if (candidate["system_prompt"], candidate["requested_model"]) == (TUTOR_PROMPT, TUTOR_MODEL))
         self.assertEqual(tutor["selectors"], {"control_prompt": TUTOR_PROMPT, "control_model": TUTOR_MODEL})
-        loop_id = self.started(**tutor["selectors"])
+        loop_id = self.start_multi_agent(**tutor["selectors"])
         self.finish_multi_agent()
         for replay in self.kitaru.replays.values():
             add_another_tutor_model(self.kitaru.session_nodes[replay["result_session_id"]])
         self.assert_baseline(self.status(loop_id))
 
     def test_ambiguity_in_an_earlier_control_run_is_not_hidden_by_the_last_run(self):
-        loop_id = self.start_multi_agent()
-        self.finish_multi_agent("green")
+        loop_id = self.start_multi_agent(n=2, k=2)
+        self.finish_multi_agent("pass")
         detail = self.status(loop_id)
         self.assertEqual(detail["next"]["action"], "collect")
         self.assertIsNone(detail["setup"]["control_prompt"])
         self.assertIsNone(detail["setup"]["control_model"])
         self.agent.router_prompt = ""
-        self.finish_multi_agent("red")
+        self.finish_multi_agent("fail")
         detail = self.status(loop_id)
         self.assertEqual((detail["status"], detail["outcome"]), ("failed", "error"))
         self.assertIn("The Control baseline is ambiguous.", detail["reason"])
@@ -182,7 +182,7 @@ class MultiAgentBaselineTest(steps.StepsTest):
         self.assertTrue(all(request.method == "GET" for request in self.kitaru.requests))
 
     def test_a_prompt_and_model_from_separate_components_cannot_be_combined(self):
-        loop_id = self.started(control_prompt=TUTOR_PROMPT, control_model=ROUTER_MODEL)
+        loop_id = self.start_multi_agent(control_prompt=TUTOR_PROMPT, control_model=ROUTER_MODEL)
         self.finish_multi_agent()
         self.assert_baseline_error(self.status(loop_id), "No recorded Control pair matches the selection.")
 
@@ -214,7 +214,7 @@ class MultiAgentBaselineTest(steps.StepsTest):
         self.assert_baseline(self.status(loop_id))
 
     def test_missing_recorded_prompts_are_not_supplied_by_the_selection(self):
-        loop_id = self.started(control_prompt=TUTOR_PROMPT)
+        loop_id = self.start_multi_agent(control_prompt=TUTOR_PROMPT)
         self.finish_multi_agent()
         for nodes in self.kitaru.session_nodes.values():
             for node in nodes:
@@ -230,7 +230,7 @@ class MultiAgentBaselineTest(steps.StepsTest):
 
     def test_the_selection_is_checked_again_when_replays_differ_from_the_preview(self):
         tutor = next(candidate for candidate in self.preview()["candidates"] if candidate["components"] == ["tutor"])
-        loop_id = self.started(**tutor["selectors"])
+        loop_id = self.start_multi_agent(**tutor["selectors"])
         self.agent.tutor_prompt = "A different prompt at replay time."
         self.finish_multi_agent()
         detail = self.status(loop_id)
@@ -238,7 +238,7 @@ class MultiAgentBaselineTest(steps.StepsTest):
         self.assertIn(self.agent.tutor_prompt, detail["reason"])
 
     def test_a_prompt_candidate_keeps_the_recorded_tutor_model_and_the_router(self):
-        loop_id = self.started(control_prompt=TUTOR_PROMPT)
+        loop_id = self.start_multi_agent(control_prompt=TUTOR_PROMPT)
         self.finish_multi_agent()
         self.assert_baseline(self.status(loop_id))
         changed_prompt = "Teach with an example, then ask the student to explain it."
@@ -247,22 +247,20 @@ class MultiAgentBaselineTest(steps.StepsTest):
         experiment = self.kitaru.experiments[response.json()["experiment_id"]]
         self.assertEqual(experiment["override"]["system_prompt"], changed_prompt)
         self.assertEqual(experiment["override"]["model"], TUTOR_MODEL)
-        self.finish_multi_agent("green")
+        self.finish_multi_agent("pass")
         run_id = self.latest_run()
         for replay in self.kitaru.replays.values():
             if replay["experiment_run_id"] == run_id:
                 router, tutor = self.kitaru.session_nodes[replay["result_session_id"]]
                 self.assertEqual((router["inputs"]["instructions"], router["requested_model"]), (ROUTER_PROMPT, ROUTER_MODEL))
                 self.assertEqual((tutor["inputs"]["instructions"], tutor["requested_model"]), (changed_prompt, TUTOR_MODEL))
-        self.status(loop_id)
-        self.finish_multi_agent("green")
         detail = self.status(loop_id)
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
         published = self.published(loop_id)
         self.assertEqual((published["baseline_prompt"], published["baseline_model"]), (TUTOR_PROMPT, TUTOR_MODEL))
 
     def test_a_model_candidate_keeps_the_tutor_prompt_and_needs_a_new_estimate(self):
-        loop_id = self.started(control_prompt=TUTOR_PROMPT)
+        loop_id = self.start_multi_agent(control_prompt=TUTOR_PROMPT)
         self.finish_multi_agent()
         self.assert_baseline(self.status(loop_id))
         change = {"experiment": 1, "change": "Try a larger tutor model", "model": "gpt-large"}
@@ -274,7 +272,7 @@ class MultiAgentBaselineTest(steps.StepsTest):
         experiment = self.kitaru.experiments[response.json()["experiment_id"]]
         self.assertEqual(experiment["override"]["system_prompt"], TUTOR_PROMPT)
         self.assertEqual(experiment["override"]["model"], "gpt-large")
-        self.finish_multi_agent("green")
+        self.finish_multi_agent("pass")
         for replay in self.kitaru.replays.values():
             if replay["experiment_run_id"] == self.latest_run():
                 router, tutor = self.kitaru.session_nodes[replay["result_session_id"]]
@@ -282,7 +280,7 @@ class MultiAgentBaselineTest(steps.StepsTest):
                 self.assertEqual((tutor["inputs"]["instructions"], tutor["requested_model"]), (TUTOR_PROMPT, "gpt-large"))
 
     def test_a_prompt_candidate_cannot_repeat_the_resolved_tutor_prompt(self):
-        loop_id = self.started(control_prompt=f" {TUTOR_PROMPT} ")
+        loop_id = self.start_multi_agent(control_prompt=f" {TUTOR_PROMPT} ")
         self.finish_multi_agent()
         self.assert_baseline(self.status(loop_id))
         response = self.propose(loop_id, {"experiment": 1, "change": "No actual change", "system_prompt": f"\n{TUTOR_PROMPT} "})
@@ -290,14 +288,14 @@ class MultiAgentBaselineTest(steps.StepsTest):
         self.assertEqual(len(self.kitaru.experiments), 1)
 
     def test_later_experiments_do_not_read_nodes_or_replace_the_control_pair(self):
-        loop_id = self.started(control_prompt=TUTOR_PROMPT)
+        loop_id = self.start_multi_agent(control_prompt=TUTOR_PROMPT)
         self.finish_multi_agent()
         self.assert_baseline(self.status(loop_id))
         baseline = copy.deepcopy(self.stored(loop_id)["preflight"])
         response = self.propose(loop_id, {"experiment": 1, "change": "Explain the example", "system_prompt": "Explain the example."})
         self.assertEqual(response.status_code, 201, response.text)
         mark = len(self.kitaru.requests)
-        self.finish_multi_agent("red")
+        self.finish_multi_agent("fail")
         self.status(loop_id)
         self.assertEqual(self.stored(loop_id)["preflight"], baseline)
         self.assertFalse(any(request.url.path.endswith("/nodes") for request in self.kitaru.requests[mark:]))
