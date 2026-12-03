@@ -1094,6 +1094,34 @@ class SafetyLimitTest(StepsTest):
         self.assertEqual(detail["reason"], "Two Runs in a row could not be scored.")
         self.assertEqual(len(self.kitaru.runs), 2)
 
+    def test_two_incomplete_runs_end_a_later_experiment_and_two_such_experiments_end_the_loop(self):
+        loop_id = self.waiting_for_a_change(budget_usd="5.00")
+        for number, prompt in ((1, "Cite the refund rule."), (2, "Cite the refund rule and the date.")):
+            reply = self.propose(loop_id, CHANGE | {"experiment": number, "system_prompt": prompt})
+            self.assertEqual(reply.status_code, 201, reply.text)
+            self.finish("incomplete")
+            self.status(loop_id)
+            self.finish("incomplete")
+            detail = self.status(loop_id)
+            self.assertEqual(detail["experiments"][number]["state"], "incomplete")
+            if number == 1:
+                self.assertEqual((detail["next"]["action"], detail["next"]["experiment"]), ("needs_change", 2))
+                self.assertIsNotNone(self.stored(loop_id)["waiting_since"])
+        self.assertEqual((detail["status"], detail["outcome"]), ("failed", "error"))
+        self.assertEqual(detail["reason"], loop_rules.TWO_EXPERIMENTS_INCOMPLETE)
+        self.assertEqual(len(self.kitaru.runs), 6)
+
+    def test_the_change_of_an_experiment_that_incomplete_runs_ended_cannot_be_tried_again(self):
+        loop_id = self.waiting_for_a_change()
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        self.finish("incomplete")
+        self.status(loop_id)
+        self.finish("incomplete")
+        self.status(loop_id)
+        reply = self.propose(loop_id, CHANGE | {"experiment": 2})
+        self.assertEqual(reply.status_code, 422, reply.text)
+        self.assertIn("already been tried", reply.text)
+
     def test_a_run_that_would_exceed_the_budget_does_not_start(self):
         loop_id = self.started(budget_usd="0.15")
         self.finish("pass")
