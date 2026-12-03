@@ -76,6 +76,13 @@ class Backend:
                 f"Install the correct version: {INSTALL.format(version=theirs)}"
             )
 
+    async def baseline_preview(self, cohort_version_id: str, agent_version: str | None) -> str:
+        params = {"cohort_version_id": cohort_version_id}
+        if agent_version is not None:
+            params["agent_version"] = agent_version
+        return await self._call("GET", "/v1/loops/baseline-preview", params=params, timeout=SLOW_SECONDS,
+                                retry_hint="Retry evalve_loop_baseline_preview before starting the Loop.")
+
     async def start_loop(self, setup: dict) -> str:
         # One key for each tool call. The repeats of this call send the same key, so they make one Loop.
         headers = {"Idempotency-Key": str(uuid4())}
@@ -120,6 +127,7 @@ class Backend:
     async def _send(
         self, method: str, path: str, *, body: dict | None = None, params: dict | None = None,
         headers: dict | None = None, timeout: float | None = None, hints: dict[int, str] | None = None,
+        retry_hint: str = NOT_LOST,
     ) -> httpx.Response:
         if self._key is None:
             raise BackendError(NO_KEY)
@@ -135,13 +143,13 @@ class Backend:
                     )
             except (httpx.TransportError, TimeoutError):
                 failure = (
-                    f"The backend at {self.server_url} did not answer. {NOT_LOST} If the server URL changed, "
+                    f"The backend at {self.server_url} did not answer. {retry_hint} If the server URL changed, "
                     "tell the Teammate to run: evalve-mcp setup --server <URL>"
                 )
             else:
                 if response.status_code != 503:
                     return _accepted(response, hints or {})
-                failure = f"The backend cannot answer now (503). {NOT_LOST}"
+                failure = f"The backend cannot answer now (503). {retry_hint}"
             if delay is not None:
                 await self._sleep(delay)
         raise BackendError(failure)

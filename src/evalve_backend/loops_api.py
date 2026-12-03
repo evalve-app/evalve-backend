@@ -22,7 +22,9 @@ from fastapi.routing import APIRoute
 
 from evalve_backend import loop_models as models, loop_rules
 from evalve_backend.auth import Account, Credential, request_credential, require_account, verify_account
+from evalve_backend.kitaru_api import KitaruApi, KitaruRejected, KitaruTransient
 from evalve_backend.loop_steps import LoopSteps, PreflightRejected, StepUnavailable
+from evalve_backend.preflight import inspect_baseline
 from evalve_backend.store import LoopStart, RunPlan, Store
 from evalve_backend.task_failures import task_summary
 
@@ -341,6 +343,22 @@ async def start_loop(
         **await _detail(store, loop, request),
         "worst_case": loop_rules.worst_case(loop["config"], loop_rules.dollars(loop["preflight"]["control_estimate_usd"])),
     }
+
+
+@router.get("/baseline-preview", response_model=models.BaselineInspection, response_model_exclude_none=True)
+async def preview_baseline(
+    request: Request, caller: SignedIn, cohort_version_id: UUID, agent_version: models.Nonempty | None = None,
+):
+    """Suggest baseline selectors from the selected version's recorded cohort sessions before starting a Loop."""
+    try:
+        api = KitaruApi(request.app.state.kitaru, caller.credential)
+        return await inspect_baseline(api, str(cohort_version_id), agent_version)
+    except (PreflightRejected, loop_rules.ConfigError) as error:
+        raise HTTPException(422, str(error)) from None
+    except KitaruRejected as error:
+        raise HTTPException(422, f"Kitaru refused a baseline preview read ({error.describe()}).") from None
+    except KitaruTransient:
+        raise HTTPException(503, "Kitaru could not finish the baseline preview. Try again.") from None
 
 
 @router.get("", response_model=models.LoopList)

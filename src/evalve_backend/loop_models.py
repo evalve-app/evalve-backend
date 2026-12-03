@@ -79,6 +79,25 @@ class ProposeExperiment(Input):
     control_model: Nonempty | None = None
 
 
+class BaselineSelectors(BaseModel):
+    control_prompt: str | None = None
+    control_model: str | None = None
+
+
+class BaselineCandidate(BaseModel):
+    system_prompt: str
+    requested_model: str
+    components: list[str]
+    selectors: BaselineSelectors
+
+
+class BaselineInspection(BaseModel):
+    agent_version: str
+    cohort_size: int
+    sessions_with_pairs: int
+    candidates: list[BaselineCandidate]
+
+
 class ApiError(BaseModel):
     detail: str
 

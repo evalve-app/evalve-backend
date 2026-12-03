@@ -118,6 +118,52 @@ class DriveAndRefreshTest(StepsTest):
     def kitaru_calls_since(self, mark: int) -> set[str]:
         return {request.url.path for request in self.kitaru.requests[mark:]}
 
+    def test_baseline_preview_suggests_minimal_selectors_without_starting_a_loop(self):
+        def call(prompt, model, component):
+            return {
+                "node_type": "llm_call", "inputs": {"instructions": prompt}, "system_prompt_selector": "/instructions",
+                "requested_model": model, "attributes": {"gen_ai.agent.name": component},
+            }
+
+        self.kitaru.session_nodes.update({
+            "recorded-1": [call(" Prompt A ", "model-1", "tutor"), call("Prompt B", "model-1", "classifier")],
+            "recorded-2": [call("Prompt A", "model-1", "tutor"), call("Prompt A", "model-2", "tutor")],
+        })
+        response = self.api.get(f"{LOOPS}/baseline-preview", headers=OWNER,
+                                params={"cohort_version_id": COHORT_VERSION_ID})
+        self.assertEqual(response.status_code, 200, response.text)
+        detail = response.json()
+        self.assertEqual(detail["sessions_with_pairs"], 2)
+        self.assertEqual(detail["candidates"], [
+            {"system_prompt": "Prompt A", "requested_model": "model-1", "components": ["tutor"],
+             "selectors": {"control_prompt": "Prompt A", "control_model": "model-1"}},
+            {"system_prompt": "Prompt A", "requested_model": "model-2", "components": ["tutor"],
+             "selectors": {"control_model": "model-2"}},
+            {"system_prompt": "Prompt B", "requested_model": "model-1", "components": ["classifier"],
+             "selectors": {"control_prompt": "Prompt B"}},
+        ])
+        self.assertEqual(self.store.list_loops(None), [])
+        self.assertTrue(all(request.method == "GET" for request in self.kitaru.requests))
+
+    def test_baseline_preview_ignores_cohort_sessions_from_another_agent_version(self):
+        recorded = self.kitaru.sessions["recorded-1"]
+        recorded["agent_version_id"] = "older-version"
+        version = self.kitaru.agent_versions[self.kitaru.sessions["recorded-2"]["agent_version_id"]]
+        self.kitaru.session_nodes["recorded-2"] = [{
+            "node_type": "llm_call", "inputs": {"instructions": "Prompt A"}, "system_prompt_selector": "/instructions",
+            "requested_model": "model-1",
+        }]
+        response = self.api.get(f"{LOOPS}/baseline-preview", headers=OWNER, params={
+            "cohort_version_id": COHORT_VERSION_ID, "agent_version": f"{version['agent_id']}@{version['version']}",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["sessions_with_pairs"], 1)
+        self.assertEqual(response.json()["candidates"][0]["selectors"], {})
+        self.assertEqual(
+            self.kitaru_calls_since(0) & {f"/api/v1/sessions/{session}/nodes" for session in self.kitaru.members},
+            {"/api/v1/sessions/recorded-2/nodes"},
+        )
+
     def test_control_baseline_comes_from_the_recorded_chat_call(self):
         body = {key: value for key, value in START.items() if key not in {"control_prompt", "control_model"}}
         reply = self.api.post(LOOPS, headers=OWNER | {"Idempotency-Key": "start"}, json=body)

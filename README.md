@@ -125,6 +125,7 @@ The server URL must use HTTPS unless the host is localhost. When the server URL 
 
 | Tool | Route | What it does |
 | --- | --- | --- |
+| `evalve_loop_baseline_preview` | `GET /v1/loops/baseline-preview` | Reads recorded cohort sessions for the chosen agent version and suggests selectors before starting a Loop. |
 | `evalve_loop_start` | `POST /v1/loops` | Starts a Loop and returns it at once. |
 | `evalve_loop_status` | `GET /v1/loops/{loop_id}` | Returns the status, outcome, next action, and each Experiment with its Kitaru experiment ID. With the Loop owner's Bearer credential, it can record a finished Run and start the next one. |
 | `evalve_loop_list` | `GET /v1/loops` | The Loops of the caller, with an optional status filter and a cursor. It reads the caller's account ID from `GET /v1/me` one time. |

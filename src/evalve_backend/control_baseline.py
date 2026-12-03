@@ -30,18 +30,30 @@ def _recorded_prompt(node: dict) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def recorded_calls(nodes: Iterable[dict]) -> Iterable[tuple[str, str | None, str | None]]:
+    """Read the prompt, requested model and optional component label from each eligible call."""
+    for node in nodes:
+        if node.get("node_type") != "llm_call" or not (prompt := _recorded_prompt(node)):
+            continue
+        model = node.get("requested_model")
+        attributes = node.get("attributes")
+        component = attributes.get("gen_ai.agent.name") if isinstance(attributes, dict) else None
+        yield (
+            prompt,
+            model if isinstance(model, str) and model.strip() else None,
+            component if isinstance(component, str) and component.strip() else None,
+        )
+
+
 def resolve_control_baseline(
     nodes: Iterable[dict], *, control_prompt: str | None = None, control_model: str | None = None,
 ) -> tuple[str, str]:
     """Return the unique recorded (system prompt, requested model) matching the start selectors."""
     observed_prompts: set[str] = set()
     pairs: set[tuple[str, str]] = set()
-    for node in nodes:
-        if node.get("node_type") != "llm_call" or not (prompt := _recorded_prompt(node)):
-            continue
+    for prompt, model, _component in recorded_calls(nodes):
         observed_prompts.add(prompt)
-        model = node.get("requested_model")
-        if isinstance(model, str) and model.strip():
+        if model is not None:
             pairs.add((prompt, model))
 
     if not observed_prompts:

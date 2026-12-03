@@ -114,6 +114,12 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         for name, field in tool.items():
             self.assertEqual(field, shape(query[name], CONTRACT), name)
 
+    def test_the_baseline_preview_uses_the_query_parameters_of_the_preview_route(self):
+        query = parameters(operation("GET", "/evalve/v1/loops/baseline-preview"), "query")
+        preview = self.tool_shape("evalve_loop_baseline_preview")
+        self.assertEqual(preview["fields"], {name: shape(schema, CONTRACT) for name, schema in query.items()})
+        self.assertEqual(preview["required"], ["cohort_version_id"])
+
     def test_the_path_parameters_have_the_types_of_the_contract(self):
         route = operation("GET", "/evalve/v1/loops/loop-1/experiments/0/runs/1")
         path = {name: shape(schema, CONTRACT) for name, schema in parameters(route, "path").items()}
