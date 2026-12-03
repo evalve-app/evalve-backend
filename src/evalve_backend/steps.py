@@ -514,7 +514,6 @@ class _Step:
         after["experiments"][-1]["runs"][-1]["result"] = result
         decision = loop_rules.decide(self.config, after)
         next_action = decision["action"]
-        complete = loop_rules.experiment_complete(self.config, after, experiment["number"])
         control_resolution = None
         if experiment["number"] == 0 and next_action not in {"stop_incomplete", "stop_no_evaluator"}:
             control_finished = next_action not in {"replay", "retry"}
@@ -529,7 +528,8 @@ class _Step:
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
                                result, self.now, needs_change=next_action in ("needs_target", "needs_change"),
                                removed_evaluators=loop_rules.removed_evaluators(after, next_action),
-                               experiment_complete=complete, control_resolution=control_resolution)
+                               experiment_state=loop_rules.experiment_state(self.config, after, experiment["number"]),
+                               control_resolution=control_resolution)
 
     async def control_baseline(self, experiment: dict, result: dict) -> dict:
         rows = list(result["rows"])

@@ -205,9 +205,11 @@ def _winner(loop: dict) -> dict | None:
     if loop["outcome"] != "passed":
         return None
     experiment = loop["experiments"][-1]
+    report = loop_rules.experiment_report(loop["config"], loop, experiment["number"])
     return {
         "experiment": experiment["number"], "experiment_id": experiment["experiment_id"],
         "override": experiment["override"], "change": experiment["change"],
+        "mean": report["mean"], "confirmation_mean": report["confirmation_mean"],
     }
 
 

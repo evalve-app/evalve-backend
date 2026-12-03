@@ -69,8 +69,8 @@ the input and gets `409`, even if it matches the value that preflight chose.
 
 This is SC-609 of the Loop-rules epic, released together with its follow-up stories. SC-611 gives
 [each Experiment its `n` Runs](#each-experiment-gets-n-runs-and-a-mean-passk) and SC-612 adds
-[the wait for a target](#the-wait-for-a-target). Confirmation (SC-613) and the revised incomplete-Run
-rules (SC-616) are not implemented yet. The new settings and outcome need a fresh database; this
+[the wait for a target](#the-wait-for-a-target). SC-613 adds [confirmation](#confirmation-before-a-pass),
+and SC-616 gives [how a Loop stops](#how-a-loop-stops). The new settings and outcome need a fresh database; this
 change does not convert saved Loops from the previous rules. Migration 6 is the epic's one
 unreleased schema migration; later stories extend it before the shared release.
 
@@ -87,16 +87,40 @@ target is out of reach. An incomplete Run gets a retry and is not one of the `n`
   `n` Runs, its pass^k is C(c, k) / C(n, k). The mean pass^k of an Experiment is the mean over the
   sessions that count.
 - **What the Loop does after the `n` Runs.** The Control Experiment follows [the wait for a
-  target](#the-wait-for-a-target). A later Experiment whose mean reaches the target ends the Loop as
-  `passed`; Confirmation (SC-613) comes before that pass in a later story. Below the target, the Loop
-  stops at the limit on Experiments, or asks for the next change. Until SC-615, the `failed_cases` of
+  target](#the-wait-for-a-target). A later Experiment whose mean reaches the target gets
+  [confirmation](#confirmation-before-a-pass) before it can pass. Below the target, the Loop stops at
+  the limit on Experiments, or asks for the next change. Until SC-615, the `failed_cases` of
   `needs` come from the latest complete Run of the Experiment in which a session failed.
-- **Each Experiment in the status** has `state` (`running`, or `complete` once it has its `n` complete
-  Runs), `mean` to four decimal places, and `sessions` in cohort order. Each session has `counts`
+- **Each Experiment in the status** has `state` (see [confirmation](#confirmation-before-a-pass) and
+  [how a Loop stops](#how-a-loop-stops)), `mean` to four decimal places, and `sessions` in cohort order.
+  Each session has `counts`
   (false when no evaluator applies to it), `passes` and `runs` so far, and `pass_k` and `group`
   (`consistent_pass`, `inconsistent` or `consistent_fail`). `mean`, `pass_k` and `group` are null until
-  the Experiment has its `n` complete Runs. The collect of the `n`-th complete Run stores the state in
-  the same write as the result.
+  the Experiment has its `n` complete Runs. The collect of the Run that changes the state stores the
+  state in the same write as the result.
+
+### Confirmation before a pass
+
+A later Experiment whose mean reaches the target on its first `n` complete Runs does not pass yet. It
+gets `n` more complete Runs, the confirmation Runs, and it passes only when the mean of those Runs alone
+also reaches the target (ADR 0010 points 5, 6 and 28). One good mean can be luck, so the Runs that
+chose the Experiment are not also its proof. The Control Experiment gets no confirmation.
+
+- **Which Run is in which set.** The first `n` complete Runs are the first set, and the next `n`
+  complete Runs are the confirmation set, in the order of the Runs. An incomplete Run is in neither set.
+- **`state`** is `running` until the first `n` complete Runs, then `complete` (no confirmation: the
+  Control Experiment, or a mean below the target) or `confirming`. After the confirmation Runs it is
+  `passed`, and the Loop ends as `passed`, or `not_passed`, and the Loop asks for the next change.
+- **Only the mean decides.** An Experiment passes even when a session did worse than in the Control
+  Experiment.
+- **During confirmation** the next action is `replay` or `retry`, as for any Run. The budget can end the
+  Loop as `budget_reached`, and the Experiment then stays `confirming`. Two incomplete confirmation Runs
+  in a row end the Experiment as `incomplete`, as [in its first Runs](#how-a-loop-stops). The limit on Experiments and the
+  wait limit do not stop the confirmation Runs: the Experiment is already counted, and the Loop waits for
+  no person.
+- **The two means stay apart.** `mean` and `sessions` come from the first `n` complete Runs.
+  `confirmation_mean` is the mean of the confirmation Runs alone, null until they are all complete. The
+  `winner` of a passed Loop has both, as `mean` and `confirmation_mean`.
 
 ### The wait for a target
 
@@ -118,6 +142,23 @@ session of the Loop owner can call it, because it starts no Run. Another account
   the limit the Loop ends as `stopped_idle`, and a call to set the target gets `409` with the reason.
 - The Loop ends as `already_passing` with no wait when the mean of the Control Experiment is 1.00, or when
   a target from the start is not higher than that mean.
+
+### How a Loop stops
+
+ADR 0010 points 24 and 25.
+
+- **Two incomplete Runs in a row** in the Control Experiment end the Loop as `failed` / `error`. In a later
+  Experiment they end that Experiment, which gets the `state` `incomplete`. It counts for the limit on
+  Experiments, its change cannot be tried again, and the Loop asks for the next change (or stops at the
+  limit). Two Experiments in a row that end in this way end the Loop as `failed` / `error` with a reason.
+  An incomplete Run counts for no other limit. Its cost against the budget is unchanged: its estimate, or
+  $0 when no worker claimed an agent task of it.
+- **A failed start of a Loop task** is not an incomplete Run, and it does not end an Experiment. In each
+  Experiment, the Loop ends as `failed` / `error` after three failed starts in a row, after a 4xx refusal
+  from AWS that is not throttling, and after a failed start that cannot succeed in a new attempt.
+- **The outcomes and their status.** `completed`: `passed`, `already_passing`, `budget_reached` and
+  `max_experiments` (the Loop finished and has a result). `cancelled`: `stopped_by_user`, and
+  `stopped_idle` at the wait limit for a target or a change. `failed`: `error`.
 
 ## Evalve MCP
 
@@ -180,7 +221,7 @@ The server URL must use HTTPS unless the host is localhost. When the server URL 
 
 Each tool takes the fields of the API body as typed parameters and returns the backend JSON with no change, after the version line when there is one. No tool waits for a Loop to end. After starting a Loop, call `evalve_loop_status` with the same `loop_id` about once a minute while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call with the Loop owner's Bearer credential. The dashboard can refresh the Loop.
 
-When the next action is `needs_change`, read the failed Replays in `failed_cases` and propose an Experiment. The status includes the wait deadline in `needs.idle_deadline`. If the Loop waits more than 24 hours for a change, it ends as `stopped_idle`. If the outcome is `already_passing`, the agent passed without a change. When a change passes, `winner` shows the change.
+When the next action is `needs_change`, read the failed Replays in `failed_cases` and propose an Experiment. The status includes the wait deadline in `needs.idle_deadline`. If the Loop waits more than 24 hours for a change, it ends as `stopped_idle`. If the outcome is `already_passing`, the agent passed without a change. When a change passes, `winner` shows the change, with the mean of its first `n` Runs and the mean of its `n` confirmation Runs.
 
 - **Repeats.** On a `503`, a connection error or a time limit, the server repeats the call after 2 seconds and then after 5 seconds. Then the tool returns a message that says the Loop is not lost. The time limit is 60 seconds for a start and a proposal, and 15 seconds for each other call.
 - **One Loop for each start call.** The repeats of one `evalve_loop_start` call send the same `Idempotency-Key`. A second tool call sends a new key, and the backend then answers `409` because the name is in use.

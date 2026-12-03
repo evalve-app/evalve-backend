@@ -302,12 +302,13 @@ class DriveAndRefreshTest(StepsTest):
     def test_a_refresh_ends_a_loop_whose_last_result_makes_it_pass(self):
         loop_id = self.waiting_for_a_change()
         self.assertEqual(self.propose(loop_id).status_code, 201)
-        self.finish("pass")
-        self.status(loop_id)
+        for _ in range(3):
+            self.finish("pass")
+            self.status(loop_id)
         self.finish("pass")
         detail = self.status(loop_id, SESSION)
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
-        self.assertEqual(self.outcomes(loop_id), [["complete", "complete"], ["complete", "complete"]])
+        self.assertEqual(self.outcomes(loop_id), [["complete", "complete"], ["complete"] * 4])
         self.assertEqual(self.published(loop_id)["status"], "stop_success")
 
     def test_a_refresh_does_not_send_a_start_that_never_reached_kitaru(self):
@@ -338,7 +339,7 @@ class DriveAndRefreshTest(StepsTest):
         self.assertEqual(self.status(loop_id, SESSION)["next"]["action"], "needs_change")
         self.store._loops[loop_id]["waiting_since"] -= timedelta(hours=25)
         detail = self.status(loop_id, SESSION)
-        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "stopped_idle"))
+        self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_idle"))
 
     def test_a_dashboard_session_cancels_a_loop_and_its_run(self):
         loop_id = self.started()
@@ -396,15 +397,49 @@ class PassingTest(StepsTest):
             "system_prompt": CHANGE["system_prompt"], "model": baseline_model,
         })
         self.assertIsNone(self.stored(loop_id)["waiting_since"])
-        self.finish("pass")
-        self.status(loop_id)
+        for _ in range(3):
+            self.finish("pass")
+            self.status(loop_id)
         self.finish("pass")
         detail = self.status(loop_id)
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
         self.assertEqual(detail["winner"]["experiment"], 1)
-        self.assertEqual(self.outcomes(loop_id), [["complete", "complete"], ["complete", "complete"]])
+        self.assertEqual(self.outcomes(loop_id), [["complete", "complete"], ["complete"] * 4])
         published = self.published(loop_id)
         self.assertEqual((published["baseline_prompt"], published["baseline_model"]), (START["control_prompt"], baseline_model))
+
+    def test_an_experiment_at_the_target_runs_its_confirmation_runs_and_the_winner_has_two_means(self):
+        loop_id = self.waiting_for_a_change()
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        for _ in range(2):
+            self.finish("pass")
+            self.status(loop_id)
+        detail = self.status(loop_id)
+        experiment = detail["experiments"][1]
+        self.assertEqual((detail["status"], experiment["state"]), ("running", "confirming"))
+        self.assertEqual((experiment["mean"], experiment["confirmation_mean"]), ("1.0000", None))
+        self.assertEqual(len(self.kitaru.runs), 5)
+        for _ in range(2):
+            self.finish("pass")
+            self.status(loop_id)
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
+        self.assertEqual((detail["experiments"][1]["state"], detail["experiments"][1]["confirmation_mean"]),
+                         ("passed", "1.0000"))
+        report = self.api.get(f"{LOOPS}/{loop_id}/report", headers=OWNER).json()
+        self.assertEqual((report["winner"]["mean"], report["winner"]["confirmation_mean"]), ("1.0000", "1.0000"))
+
+    def test_an_experiment_that_misses_the_target_on_its_confirmation_runs_does_not_pass(self):
+        loop_id = self.waiting_for_a_change()
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        for outcome in ("pass", "pass", "pass", "fail"):
+            self.finish(outcome)
+            self.status(loop_id)
+        detail = self.status(loop_id)
+        self.assertEqual((detail["status"], detail["next"]["action"]), ("running", "needs_change"))
+        self.assertEqual((detail["experiments"][1]["state"], detail["experiments"][1]["mean"],
+                          detail["experiments"][1]["confirmation_mean"]), ("not_passed", "1.0000", "0.5000"))
+        self.assertIsNone(detail["winner"])
 
     def test_model_candidate_uses_the_recorded_prompt_and_requires_an_estimate_for_the_new_model(self):
         loop_id = self.started(control_prompt=None, n=1, k=1, target="0.9")
@@ -479,7 +514,8 @@ class WhereAnEvaluatorAppliesTest(StepsTest):
 
     def test_an_n_a_in_the_control_experiment_stops_that_result_from_counting_in_each_later_run(self):
         loop_id = self.waiting_for_experiment_1(policy_1=[False], tone_1=[None])
-        for run in (1, 2):
+        # Runs 3 and 4 are the confirmation Runs.
+        for run in (1, 2, 3, 4):
             self.finish_with(tone_1=[False])
             self.status(loop_id)
             case_1 = self.evidence(loop_id, 1, run)[0]
@@ -910,7 +946,7 @@ class FargateLaunchTest(StepsTest):
                     self.assertEqual(reply.status_code, 409, reply.text)
                     self.assertEqual(reply.json()["detail"], self.stored(loop_id)["reason"])
                 stub.assert_no_pending_responses()
-                self.assertEqual(self.end(loop_id), ("completed", "stopped_idle"))
+                self.assertEqual(self.end(loop_id), ("cancelled", "stopped_idle"))
                 self.assertFalse(self.store.accepts_loop_task(loop_id, secret))
                 self.assertEqual(self.store.latest_loop_task(loop_id)["state"], "stopped")
                 self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), launches)
@@ -1085,12 +1121,12 @@ class IdleLimitTest(StepsTest):
 
     def test_a_status_call_after_24_hours_stops_the_loop(self):
         detail = self.status(self.waiting(25))
-        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "stopped_idle"))
+        self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_idle"))
 
     def test_a_change_after_the_limit_is_refused_and_starts_no_run(self):
         loop_id = self.waiting(25)
         self.assertEqual(self.propose(loop_id).status_code, 409)
-        self.assertEqual(self.end(loop_id), ("completed", "stopped_idle"))
+        self.assertEqual(self.end(loop_id), ("cancelled", "stopped_idle"))
         self.assertEqual(len(self.kitaru.runs), 2)
         self.assertEqual(len(self.kitaru.experiments), 1)
 
@@ -1208,7 +1244,7 @@ class TargetWaitTest(StepsTest):
         loop_id = self.control("pass", "fail")
         self.older(loop_id, 25)
         detail = self.status(loop_id)
-        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "stopped_idle"))
+        self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_idle"))
         self.assertEqual(detail["reason"], "The Loop waited more than 24 hours for a target.")
 
     def test_a_target_after_the_wait_limit_is_refused_and_the_loop_ends(self):
@@ -1218,7 +1254,7 @@ class TargetWaitTest(StepsTest):
         self.assertEqual((reply.status_code, reply.json()), (409, {
             "detail": "The Loop waited more than 24 hours for a target.",
         }))
-        self.assertEqual(self.end(loop_id), ("completed", "stopped_idle"))
+        self.assertEqual(self.end(loop_id), ("cancelled", "stopped_idle"))
 
     def test_a_target_after_23_hours_leaves_one_hour_for_the_first_change(self):
         loop_id = self.control("pass", "fail")
@@ -1228,7 +1264,7 @@ class TargetWaitTest(StepsTest):
         self.assertEqual(self.stored(loop_id)["waiting_since"], waiting_since)
         self.older(loop_id, 1.5)
         detail = self.status(loop_id)
-        self.assertEqual((detail["status"], detail["outcome"]), ("completed", "stopped_idle"))
+        self.assertEqual((detail["status"], detail["outcome"]), ("cancelled", "stopped_idle"))
         self.assertEqual(detail["reason"], "The Loop waited more than 24 hours for a change.")
 
     def test_a_control_experiment_that_reaches_the_target_from_the_start_is_already_passing(self):
@@ -1252,6 +1288,51 @@ class SafetyLimitTest(StepsTest):
         self.assertEqual((detail["status"], detail["outcome"]), ("failed", "error"))
         self.assertEqual(detail["reason"], "Two Runs in a row could not be scored.")
         self.assertEqual(len(self.kitaru.runs), 2)
+
+    def test_two_incomplete_runs_end_a_later_experiment_and_two_such_experiments_end_the_loop(self):
+        loop_id = self.waiting_for_a_change(budget_usd="5.00")
+        for number, prompt in ((1, "Cite the refund rule."), (2, "Cite the refund rule and the date.")):
+            reply = self.propose(loop_id, CHANGE | {"experiment": number, "system_prompt": prompt})
+            self.assertEqual(reply.status_code, 201, reply.text)
+            self.finish("incomplete")
+            self.status(loop_id)
+            self.finish("incomplete")
+            detail = self.status(loop_id)
+            self.assertEqual(detail["experiments"][number]["state"], "incomplete")
+            if number == 1:
+                self.assertEqual((detail["next"]["action"], detail["next"]["experiment"]), ("needs_change", 2))
+                self.assertIsNotNone(self.stored(loop_id)["waiting_since"])
+        self.assertEqual((detail["status"], detail["outcome"]), ("failed", "error"))
+        self.assertEqual(detail["reason"], loop_rules.TWO_EXPERIMENTS_INCOMPLETE)
+        self.assertEqual(len(self.kitaru.runs), 6)
+
+    def test_two_incomplete_confirmation_runs_end_the_experiment_and_not_the_loop(self):
+        loop_id = self.waiting_for_a_change()
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        for outcome in ("pass", "pass"):
+            self.finish(outcome)
+            self.status(loop_id)
+        self.assertEqual(self.status(loop_id)["experiments"][1]["state"], "confirming")
+        self.finish("incomplete")
+        self.status(loop_id)
+        self.finish("incomplete")
+        detail = self.status(loop_id)
+        self.assertEqual(detail["status"], "running")
+        self.assertEqual((detail["next"]["action"], detail["next"]["experiment"]), ("needs_change", 2))
+        self.assertEqual(detail["experiments"][1]["state"], "incomplete")
+        self.assertEqual(self.stored(loop_id)["experiments"][1]["state"], "incomplete")
+        self.assertEqual(len(self.kitaru.runs), 6)
+
+    def test_the_change_of_an_experiment_that_incomplete_runs_ended_cannot_be_tried_again(self):
+        loop_id = self.waiting_for_a_change()
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        self.finish("incomplete")
+        self.status(loop_id)
+        self.finish("incomplete")
+        self.status(loop_id)
+        reply = self.propose(loop_id, CHANGE | {"experiment": 2})
+        self.assertEqual(reply.status_code, 422, reply.text)
+        self.assertIn("already been tried", reply.text)
 
     def test_a_run_that_would_exceed_the_budget_does_not_start(self):
         loop_id = self.started(budget_usd="0.15")

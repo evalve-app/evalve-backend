@@ -254,6 +254,8 @@ class MultiAgentBaselineTest(steps.StepsTest):
                 router, tutor = self.kitaru.session_nodes[replay["result_session_id"]]
                 self.assertEqual((router["inputs"]["instructions"], router["requested_model"]), (ROUTER_PROMPT, ROUTER_MODEL))
                 self.assertEqual((tutor["inputs"]["instructions"], tutor["requested_model"]), (changed_prompt, TUTOR_MODEL))
+        self.assertEqual(self.status(loop_id)["experiments"][1]["state"], "confirming")
+        self.finish_multi_agent("pass")
         detail = self.status(loop_id)
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "passed"))
         published = self.published(loop_id)

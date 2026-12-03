@@ -235,6 +235,13 @@ class ResolveCandidateTest(unittest.TestCase):
         self.assertEqual(candidate["base_experiment"], 0)
         self.assertEqual(candidate["override"], {"system_prompt": "Be brief.", "model": "model-b"})
 
+    def test_base_selection_includes_complete_confirmation_runs(self):
+        add_experiment(self.state, {"system_prompt": "Be kind."}, "pass", "pass", "fail", "fail")
+        add_experiment(self.state, {"system_prompt": "Be clear."}, "pass", "pass", "fail", "pass")
+        candidate = self.resolve({"model": "model-b"})
+        self.assertEqual(candidate["base_experiment"], 2)
+        self.assertEqual(candidate["override"], {"system_prompt": "Be clear.", "model": "model-b"})
+
     def test_duplicate_comparison_uses_the_model_and_trimmed_prompt(self):
         add_experiment(self.state, {"system_prompt": "Be kind.", "model": "model-b"}, "fail", "fail")
         with self.assertRaisesRegex(loop_rules.CandidateError, "match the Control"):
@@ -549,8 +556,10 @@ class DescriptionTest(LoopFixture):
         self.assertEqual(meta["laps"], loop_rules.experiment_summaries(self.state))
 
     def test_a_win_reports_the_winning_lap(self):
+        # The first n Runs and the n confirmation Runs.
         self.state["experiments"][1]["runs"] = [
-            {"number": n, "run_id": f"run-c{n}", "estimated_cost_usd": "0.10", "result": result("pass")} for n in (1, 2)
+            {"number": n, "run_id": f"run-c{n}", "estimated_cost_usd": "0.10", "result": result("pass")}
+            for n in range(1, 2 * self.cfg["n"] + 1)
         ]
         self.cfg["target"] = "0.9"
         meta = loop_rules.result_metadata(self.cfg, self.state)
@@ -586,10 +595,10 @@ class NeedsChangeTest(unittest.TestCase):
         step = loop_rules.decide(cfg, state)
         self.assertEqual((step["action"], step["experiment"]), ("needs_change", 2))
 
-    def test_an_experiment_whose_mean_reaches_the_target_passes(self):
+    def test_an_experiment_whose_mean_reaches_the_target_on_both_sets_of_runs_passes(self):
         cfg, state = config(target="0.9"), new_state()
         add_run(state, "fail")
-        add_experiment(state, {"model": "model-b"}, "pass", "pass")
+        add_experiment(state, {"model": "model-b"}, "pass", "pass", "pass", "pass")
         step = loop_rules.decide(cfg, state)
         self.assertEqual((step["action"], step["experiment"]), ("stop_success", 1))
 
@@ -692,6 +701,65 @@ class IncompleteLimitTest(unittest.TestCase):
         self.assertEqual((step["action"], step["reason"]), ("stop_incomplete", "Two Runs in a row could not be scored."))
         self.assertEqual(loop_rules.end_state(step["action"]), {"status": "failed", "outcome": "error"})
 
+    def test_two_incomplete_runs_in_a_row_in_experiment_2_end_experiment_2_and_ask_for_a_change(self):
+        cfg, state = config(target="0.9"), new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, "fail", "fail")
+        add_experiment(state, {"model": "model-c"}, "pass", "incomplete")
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "retry")
+        add_run(state, "incomplete")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["experiment"]), ("needs_change", 3))
+
+    def test_two_experiments_in_a_row_that_incomplete_runs_end_end_the_loop_with_an_error(self):
+        cfg, state = config(target="0.9", budget_usd="5.00"), new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, "fail", "fail")
+        add_experiment(state, {"model": "model-c"}, "incomplete", "incomplete")
+        add_experiment(state, {"system_prompt": "Be brief."}, "incomplete", "pass", "incomplete")
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "retry")
+        add_run(state, "incomplete")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["reason"]), (
+            "stop_incomplete", "Two Experiments in a row ended because two Runs in a row could not be scored."))
+        self.assertEqual(loop_rules.end_state(step["action"]), {"status": "failed", "outcome": "error"})
+
+    def test_an_experiment_that_incomplete_runs_end_counts_for_the_limit_on_experiments(self):
+        cfg, state = config(target="0.9", max_experiments=1), new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, "incomplete", "incomplete")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["reason"]), ("stop_attempt_cap", "The limit on Experiments was reached."))
+        self.assertEqual(loop_rules.end_state(step["action"]), {"status": "completed", "outcome": "max_experiments"})
+
+    def test_a_complete_experiment_between_two_ended_experiments_resets_the_count(self):
+        cfg, state = config(target="0.9"), new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, "incomplete", "incomplete")
+        add_experiment(state, {"model": "model-c"}, "fail", "fail")
+        add_experiment(state, {"system_prompt": "Be brief."}, "incomplete", "incomplete")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["experiment"]), ("needs_change", 4))
+
+    def test_an_experiment_that_incomplete_runs_end_has_the_state_incomplete(self):
+        cfg, state = config(target="0.9"), new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, "incomplete")
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "running")
+        add_run(state, "incomplete")
+        self.assertEqual([loop_rules.experiment_state(cfg, state, n) for n in (0, 1)], ["complete", "incomplete"])
+
+    def test_a_control_experiment_that_incomplete_runs_end_is_still_running_when_the_loop_ends(self):
+        cfg, state = config(), new_state()
+        add_run(state, "incomplete")
+        add_run(state, "incomplete")
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 0), "running")
+
     def test_a_complete_run_between_two_incomplete_runs_resets_the_count(self):
         cfg, state = config(), new_state()
         for outcome in ("incomplete", "pass", "incomplete"):
@@ -728,7 +796,7 @@ class IdleLimitTest(unittest.TestCase):
         step = self.decide(self.state, hours=24.5)
         self.assertEqual(step["action"], "stop_idle")
         self.assertIn("24 hours", step["reason"])
-        self.assertEqual(loop_rules.end_state(step["action"]), {"status": "completed", "outcome": "stopped_idle"})
+        self.assertEqual(loop_rules.end_state(step["action"]), {"status": "cancelled", "outcome": "stopped_idle"})
 
     def test_a_loop_whose_change_arrived_is_not_idle(self):
         add_experiment(self.state, {"model": "model-b"})
@@ -757,6 +825,126 @@ class IdleLimitTest(unittest.TestCase):
         add_run(state, "pass")
         add_run(state, "pass")
         self.assertEqual(self.decide(state, hours=100)["action"], "stop_success")
+
+
+class ConfirmationTest(unittest.TestCase):
+    """An Experiment that reaches the target gets n confirmation Runs, and passes only when they reach it too (sc-613).
+
+    With n = 2 and k = 2, a set of two passing Runs has a mean of 1.0. A set in which Case 2 fails one Run has a
+    mean of 0.5, because the pass^2 of Case 2 is then 0.
+    """
+
+    def experiment_1(self, *outcomes: str) -> dict:
+        state = new_state()
+        add_run(state, "fail")
+        add_run(state, "fail")
+        add_experiment(state, {"model": "model-b"}, *outcomes)
+        return state
+
+    def test_an_experiment_at_the_target_after_n_runs_gets_n_more_runs_and_does_not_pass_before_them(self):
+        cfg = config(target="0.9")
+        state = self.experiment_1("pass", "pass")
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "confirming")
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "replay")
+        add_run(state, "pass")
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "replay")
+        add_run(state, "pass")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["experiment"]), ("stop_success", 1))
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "passed")
+
+    def test_an_experiment_that_misses_the_target_on_the_confirmation_runs_does_not_pass_and_a_change_is_next(self):
+        # The mean of all four Runs is 0.75 and reaches the target, but the confirmation Runs alone have a mean
+        # of 0.5. The Experiment must not pass, so the decision cannot mix the two sets of Runs.
+        cfg = config(target="0.75")
+        state = self.experiment_1("pass", "pass", "pass", "fail")
+        self.assertEqual(loop_rules.experiment_scores(state, 1, 2)["mean"], Fraction(3, 4))
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["experiment"]), ("needs_change", 2))
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "not_passed")
+
+    def test_an_experiment_below_the_target_gets_no_confirmation_runs(self):
+        cfg = config(target="0.9")
+        state = self.experiment_1("pass", "fail")
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "complete")
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "needs_change")
+
+    def test_the_control_experiment_gets_no_confirmation_runs(self):
+        cfg, state = config(target="0.9"), new_state()
+        add_run(state, "pass")
+        add_run(state, "pass")
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 0), "complete")
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "stop_success")
+
+    def test_a_session_that_goes_from_consistent_pass_to_consistent_fail_does_not_stop_a_pass(self):
+        # Four sessions. In the Control Experiment only Case 1 passes. In Experiment 1 Case 1 fails each Run,
+        # and the three others pass each Run, so each set of Runs has a mean of 0.75.
+        cfg, state = config(target="0.75"), new_state()
+        sessions = [f"recorded-{n}" for n in range(1, 5)]
+        state["preflight"]["members"] = {session: f"Case {n}" for n, session in enumerate(sessions, start=1)}
+
+        def run(passing: set[str]) -> None:
+            add_run(state, "fail")["result"]["verdicts"] = {
+                session: PASSING if session in passing else FAILING for session in sessions}
+
+        for _ in range(2):
+            run({"recorded-1"})
+        state["experiments"].append({"number": 1, "override": {"model": "model-b"}, "change": "Change 1", "runs": []})
+        for _ in range(4):
+            run({"recorded-2", "recorded-3", "recorded-4"})
+        self.assertEqual(loop_rules.experiment_scores(state, 0, 2)["sessions"]["recorded-1"]["group"], "consistent_pass")
+        self.assertEqual(loop_rules.experiment_scores(state, 1, 2)["sessions"]["recorded-1"]["group"], "consistent_fail")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["experiment"]), ("stop_success", 1))
+
+    def test_the_sets_of_runs_follow_the_order_of_the_complete_runs_and_skip_an_incomplete_run(self):
+        cfg = config(target="0.9")
+        state = self.experiment_1("pass", "incomplete", "pass")
+        first, confirmation = loop_rules.run_sets(cfg, state, 1)
+        self.assertEqual((len(first), len(confirmation)), (2, 0))
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "confirming")
+        add_run(state, "pass")
+        add_run(state, "incomplete")
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "retry")
+        add_run(state, "pass")
+        first, confirmation = loop_rules.run_sets(cfg, state, 1)
+        self.assertEqual((len(first), len(confirmation)), (2, 2))
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "stop_success")
+
+    def test_the_budget_can_end_the_loop_during_the_confirmation_runs(self):
+        state = self.experiment_1("pass", "pass", "pass")
+        step = loop_rules.decide(config(target="0.9", budget_usd="0.50"), state)
+        self.assertEqual(step["action"], "stop_budget")
+        state["budget_stop"] = "The next replay was estimated at $0.10 and would exceed the budget."
+        self.assertEqual(loop_rules.decide(config(target="0.9"), state)["action"], "stop_budget")
+        self.assertEqual(loop_rules.experiment_state(config(target="0.9"), state, 1), "confirming")
+
+    def test_two_incomplete_confirmation_runs_in_a_row_end_the_experiment_and_a_change_is_next(self):
+        cfg = config(target="0.9")
+        state = self.experiment_1("pass", "pass", "incomplete", "incomplete")
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "incomplete")
+        step = loop_rules.decide(cfg, state)
+        self.assertEqual((step["action"], step["experiment"]), ("needs_change", 2))
+
+    def test_the_limit_on_experiments_does_not_stop_the_confirmation_runs(self):
+        state = self.experiment_1("pass", "pass")
+        self.assertEqual(loop_rules.decide(config(target="0.9", max_experiments=1), state)["action"], "replay")
+
+    def test_the_idle_limit_does_not_stop_the_confirmation_runs(self):
+        state = self.experiment_1("pass", "pass")
+        since = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        step = loop_rules.decide(config(target="0.9"), state, since + timedelta(days=3), since)
+        self.assertEqual(step["action"], "replay")
+
+    def test_the_report_keeps_the_mean_of_the_first_runs_and_the_mean_of_the_confirmation_runs_apart(self):
+        state = self.experiment_1("pass", "pass", "pass", "fail")
+        report = loop_rules.experiment_report(config(target="0.9"), state, 1)
+        self.assertEqual((report["mean"], report["confirmation_mean"]), ("1.0000", "0.5000"))
+        self.assertEqual({(s["passes"], s["runs"]) for s in report["sessions"]}, {(2, 2)})
+
+    def test_an_experiment_with_no_confirmation_runs_has_no_confirmation_mean(self):
+        report = loop_rules.experiment_report(config(target="0.9"), self.experiment_1("pass", "pass", "pass"), 1)
+        self.assertEqual((report["mean"], report["confirmation_mean"]), ("1.0000", None))
 
 
 class ControlMeanTest(unittest.TestCase):
@@ -822,6 +1010,7 @@ class ControlMeanTest(unittest.TestCase):
         self.assertEqual(loop_rules.decide(config(), state)["action"], "needs_target")
         late = loop_rules.decide(config(), state, self.WAITING_SINCE + timedelta(hours=24.5), self.WAITING_SINCE)
         self.assertEqual((late["action"], late["reason"]), ("stop_idle", "The Loop waited more than 24 hours for a target."))
+        self.assertEqual(loop_rules.end_state(late["action"]), {"status": "cancelled", "outcome": "stopped_idle"})
 
     def test_a_target_ends_the_wait_and_the_loop_asks_for_the_first_change(self):
         step = loop_rules.decide(config(target="0.9"), self.mixed())
@@ -841,7 +1030,7 @@ class ControlMeanTest(unittest.TestCase):
     def test_the_control_experiment_is_not_complete_before_its_n_runs(self):
         state = self.control({"recorded-1": {"policy@1": True, "tone@1": True},
                               "recorded-2": {"policy@1": True, "tone@1": True}})
-        self.assertFalse(loop_rules.experiment_complete(config(), state, 0))
+        self.assertEqual(loop_rules.experiment_state(config(), state, 0), "running")
         self.assertEqual(loop_rules.decide(config(), state)["action"], "replay")
 
     def test_a_target_must_be_higher_than_the_mean_of_the_control_experiment(self):
@@ -911,7 +1100,7 @@ class EndStateTest(LoopFixture):
         expected = {
             "stop_attempt_cap": ("completed", "max_experiments"),
             "stop_budget": ("completed", "budget_reached"),
-            "stop_idle": ("completed", "stopped_idle"),
+            "stop_idle": ("cancelled", "stopped_idle"),
             "stop_incomplete": ("failed", "error"),
             "cancelled": ("cancelled", "stopped_by_user"),
             "error": ("failed", "error"),
@@ -941,7 +1130,7 @@ class EndStateTest(LoopFixture):
 
         candidate = new_state()
         add_run(candidate, "fail")
-        add_experiment(candidate, {"model": "model-b"}, "pass", "pass")
+        add_experiment(candidate, {"model": "model-b"}, "pass", "pass", "pass", "pass")
         step = loop_rules.decide(config(target="0.9"), candidate)
         self.assertEqual((step["action"], step["experiment"]), ("stop_success", 1))
         self.assertEqual(loop_rules.end_state(step["action"], step["experiment"])["outcome"], "passed")

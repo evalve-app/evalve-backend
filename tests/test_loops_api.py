@@ -489,7 +489,7 @@ class LoopApiTest(unittest.TestCase):
         reply = self.api.post(f"{LOOPS}/{loop_id}/experiments", headers=AUTH, json=PROPOSAL)
         self.assertEqual(reply.status_code, 409)
         saved = self.store.get_loop(None, loop_id)
-        self.assertEqual((saved["status"], saved["outcome"]), ("completed", "stopped_idle"))
+        self.assertEqual((saved["status"], saved["outcome"]), ("cancelled", "stopped_idle"))
         self.assertEqual(len(saved["experiments"]), 1)
         self.assertEqual([call[0] for call in self.steps.calls].count("submit"), 1)
 
