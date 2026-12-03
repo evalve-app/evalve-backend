@@ -60,6 +60,95 @@
         "title": "Assignment",
         "type": "object"
       },
+      "BaselineCandidate": {
+        "properties": {
+          "components": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Components",
+            "type": "array"
+          },
+          "requested_model": {
+            "title": "Requested Model",
+            "type": "string"
+          },
+          "selectors": {
+            "$ref": "#/components/schemas/BaselineSelectors"
+          },
+          "system_prompt": {
+            "title": "System Prompt",
+            "type": "string"
+          }
+        },
+        "required": [
+          "system_prompt",
+          "requested_model",
+          "components",
+          "selectors"
+        ],
+        "title": "BaselineCandidate",
+        "type": "object"
+      },
+      "BaselineInspection": {
+        "properties": {
+          "agent_version": {
+            "title": "Agent Version",
+            "type": "string"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/BaselineCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "cohort_size": {
+            "title": "Cohort Size",
+            "type": "integer"
+          },
+          "sessions_with_pairs": {
+            "title": "Sessions With Pairs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent_version",
+          "cohort_size",
+          "sessions_with_pairs",
+          "candidates"
+        ],
+        "title": "BaselineInspection",
+        "type": "object"
+      },
+      "BaselineSelectors": {
+        "properties": {
+          "control_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Model"
+          },
+          "control_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Prompt"
+          }
+        },
+        "title": "BaselineSelectors",
+        "type": "object"
+      },
       "CaseEvidence": {
         "properties": {
           "baseline_session_id": {
@@ -544,7 +633,8 @@
             "$ref": "#/components/schemas/RunCount"
           },
           "setup": {
-            "$ref": "#/components/schemas/StartLoop-Output"
+            "$ref": "#/components/schemas/StartLoop-Output",
+            "description": "Loop settings. Once resolved, the control fields report the recorded baseline."
           },
           "slug": {
             "title": "Slug",
@@ -1058,7 +1148,8 @@
             "$ref": "#/components/schemas/RunCount"
           },
           "setup": {
-            "$ref": "#/components/schemas/StartLoop-Output"
+            "$ref": "#/components/schemas/StartLoop-Output",
+            "description": "Loop settings. Once resolved, the control fields report the recorded baseline."
           },
           "slug": {
             "title": "Slug",
@@ -1879,6 +1970,7 @@
                 "type": "null"
               }
             ],
+            "description": "Optional requested-model selector. Verified against recorded Control Replay calls.",
             "title": "Control Model"
           },
           "control_prompt": {
@@ -1890,6 +1982,7 @@
                 "type": "null"
               }
             ],
+            "description": "Optional system prompt selector. Verified against recorded Control Replay calls.",
             "title": "Control Prompt"
           },
           "evaluators": {
@@ -2044,6 +2137,7 @@
                 "type": "null"
               }
             ],
+            "description": "Optional requested-model selector. Verified against recorded Control Replay calls.",
             "title": "Control Model"
           },
           "control_prompt": {
@@ -2055,6 +2149,7 @@
                 "type": "null"
               }
             ],
+            "description": "Optional system prompt selector. Verified against recorded Control Replay calls.",
             "title": "Control Prompt"
           },
           "evaluators": {
@@ -2638,6 +2733,96 @@
           }
         ],
         "summary": "Start Loop",
+        "tags": [
+          "Loops"
+        ]
+      }
+    },
+    "/evalve/v1/loops/baseline-preview": {
+      "get": {
+        "description": "Suggest baseline selectors from the selected version's recorded cohort sessions before starting a Loop.",
+        "operationId": "preview_baseline_evalve_v1_loops_baseline_preview_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cohort_version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Cohort Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent_version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BaselineInspection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "CsrfToken": [],
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Preview Baseline",
         "tags": [
           "Loops"
         ]

@@ -265,3 +265,7 @@ class KitaruApi:
         """One paged call for every result session of the run, with `cost`. Baseline sessions stay out.
         A session list leaves out `inputs` and `outputs` unless asked, and `outputs` is the reply."""
         return await self._list("/api/v1/sessions", condition("experiment_run_id", run_id), include_payloads="true")
+
+    async def list_session_nodes(self, session_id: str) -> list[dict]:
+        """List recorded nodes with the inputs needed to read system prompts."""
+        return await self._list(f"/api/v1/sessions/{session_id}/nodes", include_payloads="true")

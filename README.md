@@ -170,6 +170,7 @@ The server URL must use HTTPS unless the host is localhost. When the server URL 
 
 | Tool | Route | What it does |
 | --- | --- | --- |
+| `evalve_loop_baseline_preview` | `GET /v1/loops/baseline-preview` | Reads recorded cohort sessions for the chosen agent version and suggests selectors before starting a Loop. |
 | `evalve_loop_start` | `POST /v1/loops` | Starts a Loop and returns it at once. |
 | `evalve_loop_status` | `GET /v1/loops/{loop_id}` | Returns the status, outcome, next action, and each Experiment with its Kitaru experiment ID. With the Loop owner's Bearer credential, it can record a finished Run and start the next one. |
 | `evalve_loop_list` | `GET /v1/loops` | The Loops of the caller, with an optional status filter and a cursor. It reads the caller's account ID from `GET /v1/me` one time. |
@@ -367,6 +368,19 @@ apply only to releases with the earlier green-Run rules, as their version-scope 
 ```
 
 The tests use a fake Kitaru server and a fake database connection, so they need neither. To also run the database tests against a real PostgreSQL, set `EVALVE_TEST_DB_HOST` (and `EVALVE_TEST_DB_PORT`, `EVALVE_TEST_DB_USER`, `EVALVE_TEST_DB_PWD` if they differ from `5432`, `postgres`, `postgres`). CI does this.
+
+The multi-agent baseline tests use a local router/tutor mock with separate prompts and requested
+models. Its adapter applies both replay overrides to the tutor. These tests drive the v1 routes
+with the real Loop steps, fake Kitaru, and the memory store; they make no provider calls. Run them
+alone with:
+
+```bash
+PYTHONPATH=tests .venv/bin/python -B -m unittest -v test_multi_agent_baseline
+```
+
+They cover preview selectors, ambiguous and mismatched pairs across Control Replays and Runs,
+missing prompts, embedding filtering, and prompt/model candidates that leave the router unchanged.
+They do not validate a production adapter's override scope or a live Kitaru deployment.
 
 Regenerate the checked-in OpenAPI contract when a route changes:
 

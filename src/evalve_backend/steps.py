@@ -34,6 +34,7 @@ import httpx
 from evalve_backend import loop_rules
 from evalve_backend.agent_images import AgentImageRepository
 from evalve_backend.auth import Account, Credential
+from evalve_backend.control_baseline import ControlBaselineError, resolve_control_baseline
 from evalve_backend.executor import (
     START_SETTLES_WITHIN, AmbiguousRun, ExecutionFailed, ExperimentSpec, KitaruExecutor, RunGone, RunSpec,
 )
@@ -228,13 +229,16 @@ class _Step:
             return None
         decision = self.decide()
         collected = False
-        if decision["action"] == "collect":
+        if decision["action"] == "collect" and not self.loop["preflight"].get("control_baseline_error"):
             # Ask Kitaru one time. A Run that is still going is collected by a later call.
             collected = await self.collect()
             if collected:
                 if not await self.load():
                     return None
                 decision = self.decide()
+        if reason := self.loop["preflight"].get("control_baseline_error"):
+            await self.end("error", reason)
+            return None
         if decision["action"].startswith("stop_"):
             await self.end(decision["action"], decision.get("reason"), decision.get("experiment"))
             return None
@@ -437,9 +441,11 @@ class _Step:
         return version
 
     def experiment_spec(self, experiment: dict) -> ExperimentSpec:
+        state = self.state()
         return ExperimentSpec(
             name=experiment["name"], idempotency_key=experiment["name"], agent_id=self.loop["agent_id"],
-            description=loop_rules.description(self.config, self.state(), experiment), override=experiment["override"],
+            description=loop_rules.description(self.config, state, experiment),
+            override=loop_rules.candidate_overrides(state, experiment["override"]),
             tool_policy=self.config["tool_policy"], evaluators=self.loop["preflight"]["evaluator_specs"],
             experiment_id=experiment["experiment_id"],
         )
@@ -505,13 +511,41 @@ class _Step:
                                              else await self.claimed_agent_tasks(run))
         after = copy.deepcopy(state)
         after["experiments"][-1]["runs"][-1]["result"] = result
-        next_action = loop_rules.decide(self.config, after)["action"]
+        decision = loop_rules.decide(self.config, after)
+        next_action = decision["action"]
         complete = loop_rules.experiment_complete(self.config, after, experiment["number"])
+        control_resolution = None
+        if experiment["number"] == 0 and next_action not in {"stop_incomplete", "stop_no_evaluator"}:
+            control_finished = next_action not in {"replay", "retry"}
+            if not control_finished:
+                estimate = loop_rules.estimate_run(after, experiment["override"])
+                control_finished = "budget_stop" in loop_rules.plan_submission(self.config, after, decision, estimate)
+            if control_finished:
+                control_resolution = await self.control_baseline(experiment, result)
+                if "control_baseline_error" in control_resolution:
+                    next_action = "collect"
         # The evaluators leave with the result, before the next Experiment is created in Kitaru.
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
                                result, self.now, needs_change=next_action in ("needs_target", "needs_change"),
                                removed_evaluators=loop_rules.removed_evaluators(after, next_action),
-                               experiment_complete=complete)
+                               experiment_complete=complete, control_resolution=control_resolution)
+
+    async def control_baseline(self, experiment: dict, result: dict) -> dict:
+        rows = list(result["rows"])
+        for run in experiment["runs"][:-1]:
+            saved = await to_thread(self.store.get_run, self.owner, self.loop_id, experiment["number"], run["number"])
+            rows.extend(saved["evidence"])
+        session_ids = dict.fromkeys(row["result_session_id"] for row in rows if row["result_session_id"])
+        nodes = []
+        for session_id in session_ids:
+            nodes.extend(await self.api.list_session_nodes(session_id))
+        try:
+            prompt, model = resolve_control_baseline(
+                nodes, control_prompt=self.config.get("control_prompt"), control_model=self.config.get("control_model"),
+            )
+        except ControlBaselineError as error:
+            return {"control_baseline_error": str(error)}
+        return {"control_prompt": prompt, "control_model": model, "control_baseline_resolved": True}
 
     async def interrupt_task_run(self, reason: str) -> bool:
         """Persist the cause before cancel/collect. False only when no Kitaru Run was submitted."""

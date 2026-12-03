@@ -85,6 +85,20 @@ class KitaruApiTest(unittest.IsolatedAsyncioTestCase):
                          {"field": "experiment_run_id", "op": "eq", "value": "run-1"})
         self.assertEqual(self.requests[1].url.params["cursor"], "next")
 
+    async def test_session_nodes_include_payloads_on_every_page(self):
+        chat = {"id": "chat", "inputs": {"instructions": "Answer the customer."}}
+        pages = {
+            None: {"items": [{"id": "embedding"}], "next_cursor": "next"},
+            "next": {"items": [chat], "next_cursor": None},
+        }
+        api = self.use(lambda request: httpx.Response(200, json=pages[request.url.params.get("cursor")]))
+
+        self.assertEqual(await api.list_session_nodes("session-1"), [{"id": "embedding"}, chat])
+        self.assertEqual(
+            [(request.method, request.url.path, request.url.params["include_payloads"]) for request in self.requests],
+            [("GET", "/api/v1/sessions/session-1/nodes", "true")] * 2,
+        )
+
     async def test_the_tasks_of_a_job_are_listed_page_by_page_with_a_filter_on_the_job(self):
         pages = {None: {"items": [{"id": "t1"}], "next_cursor": "next"}, "next": {"items": [{"id": "t2"}], "next_cursor": None}}
         api = self.use(lambda request: httpx.Response(200, json=pages[request.url.params.get("cursor")]))

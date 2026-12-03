@@ -138,7 +138,7 @@ class Store(Protocol):
 
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
                     collected_at: datetime, *, needs_change: bool, removed_evaluators: list[dict] = (),
-                    experiment_complete: bool = False) -> bool:
+                    experiment_complete: bool = False, control_resolution: dict | None = None) -> bool:
         """Store the result of a Run and erase the worker tokens of the Run, in one transaction.
 
         `removed_evaluators` (`{"evaluator": "name@version", "reason": ...}`) go from the settings of the
@@ -148,6 +148,7 @@ class Store(Protocol):
         the first change: the collect time becomes `waiting_since`, from which the wait limit counts.
         `experiment_complete` is true when the Run is the n-th complete Run of its Experiment. The
         Experiment then gets the state `complete` in the same transaction, so the state and the Runs agree.
+        That same collect can record the resolved baseline or its error with the Run result.
         """
         ...
 
@@ -584,7 +585,7 @@ class PostgresStore:
 
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
                     collected_at: datetime, *, needs_change: bool, removed_evaluators: list[dict] = (),
-                    experiment_complete: bool = False) -> bool:
+                    experiment_complete: bool = False, control_resolution: dict | None = None) -> bool:
         with self._connect() as connection:
             if _lock_running_loop(connection, owner, loop_id) is None:
                 return False
@@ -598,8 +599,8 @@ class PostgresStore:
             ).rowcount == 1
             if updated:
                 connection.execute("""
-                    UPDATE loops SET waiting_since = %s, updated_at = now() WHERE id = %s
-                """, (collected_at if needs_change else None, loop_id))
+                    UPDATE loops SET waiting_since = %s, preflight = preflight || %s, updated_at = now() WHERE id = %s
+                """, (collected_at if needs_change else None, _jsonb(control_resolution or {}), loop_id))
                 connection.execute("""
                     UPDATE run_workers SET worker_token = NULL
                     WHERE loop_id = %s AND experiment_number = %s AND run_number = %s

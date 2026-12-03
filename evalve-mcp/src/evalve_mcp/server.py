@@ -28,7 +28,6 @@ POLL = (
     "there is nothing to propose."
 )
 
-
 class Evaluator(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -95,8 +94,20 @@ def build_server(backend: Backend) -> FastMCP:
         return server.tool(description=description, structured_output=False)
 
     @tool(
+        "Preview baseline pairs and suggested selectors from recorded cohort sessions before starting a Loop. "
+        "Use the component labels with the adapter code to identify the intended call. Check the scope of "
+        "both prompt and model overrides, since a candidate sends both. Ask the user before starting if the "
+        "target is still unclear or either override affects an unintended component."
+    )
+    async def evalve_loop_baseline_preview(cohort_version_id: str, agent_version: str | None = None) -> str:
+        return await backend.baseline_preview(cohort_version_id, agent_version)
+
+    @tool(
         "Start a Loop on the Evalve backend and return it at once. The backend checks the setup "
-        "and starts the Control Experiment. Call this tool one time for each Loop. " + POLL
+        "and starts the Control Experiment. Call this tool one time for each Loop. Before starting, "
+        "call evalve_loop_baseline_preview once and use its suggested selectors for the intended pair. "
+        "If no pair is available, the selectors can be omitted. The backend verifies them against the Control Replays. "
+        + POLL
     )
     async def evalve_loop_start(
         name: Annotated[str, Field(description="The Loop name. It must be unique for the agent.")],
@@ -111,8 +122,12 @@ def build_server(backend: Backend) -> FastMCP:
         k: Annotated[StrictInt, Field(ge=1, description="The k of mean pass^k. Must not exceed n.")] = 3,
         target: Annotated[StrictFloat | str | None, Field(description="Optional Target for mean pass^k, between 0 and 1 inclusive.")] = None,
         agent_version: str | None = None,
-        control_model: str | None = None,
-        control_prompt: str | None = None,
+        control_model: Annotated[str | None, Field(
+            description="Optional requested model of the target call. Supply it if needed to select the baseline pair.",
+        )] = None,
+        control_prompt: Annotated[str | None, Field(
+            description="Optional system prompt of the target call. Supply it if needed to select the baseline pair.",
+        )] = None,
         control_estimate_usd: Money | None = None,
         hypothesis: str | None = None,
         allow_live_tools: bool = False,

@@ -23,7 +23,9 @@ from fastapi.routing import APIRoute
 
 from evalve_backend import loop_models as models, loop_rules
 from evalve_backend.auth import Account, Credential, request_credential, require_account, verify_account
+from evalve_backend.kitaru_api import KitaruApi, KitaruRejected, KitaruTransient
 from evalve_backend.loop_steps import LoopSteps, PreflightRejected, StepUnavailable
+from evalve_backend.preflight import inspect_baseline
 from evalve_backend.store import LoopStart, RunPlan, Store
 from evalve_backend.task_failures import task_summary
 
@@ -261,7 +263,11 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
         | ({"removed_evaluators": removed} if experiment["number"] == 0 else {})
         for experiment in loop["experiments"]
     ]
-    return {**loop, **_totals(loop), "experiments": experiments, "setup": loop["config"], "next": decision,
+    setup = loop["config"]
+    checked = loop["preflight"]
+    if checked.get("control_prompt") and checked.get("control_model"):
+        setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
+    return {**loop, **_totals(loop), "experiments": experiments, "setup": setup, "next": decision,
             "needs": needs, "needs_target": target_wait, "loop_task": summary}
 
 
@@ -357,6 +363,22 @@ async def start_loop(
     }
 
 
+@router.get("/baseline-preview", response_model=models.BaselineInspection, response_model_exclude_none=True)
+async def preview_baseline(
+    request: Request, caller: SignedIn, cohort_version_id: UUID, agent_version: models.Nonempty | None = None,
+):
+    """Suggest baseline selectors from the selected version's recorded cohort sessions before starting a Loop."""
+    try:
+        api = KitaruApi(request.app.state.kitaru, caller.credential)
+        return await inspect_baseline(api, str(cohort_version_id), agent_version)
+    except (PreflightRejected, loop_rules.ConfigError) as error:
+        raise HTTPException(422, str(error)) from None
+    except KitaruRejected as error:
+        raise HTTPException(422, f"Kitaru refused a baseline preview read ({error.describe()}).") from None
+    except KitaruTransient:
+        raise HTTPException(503, "Kitaru could not finish the baseline preview. Try again.") from None
+
+
 @router.get("", response_model=models.LoopList)
 async def list_loops(
     caller: SignedIn, store: LoopStore, status: models.LoopStatus | None = None,
@@ -431,7 +453,7 @@ def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: d
         candidate = loop_rules.validate_candidate(config, state, override, body.change, body.control_model)
     except loop_rules.CandidateError as error:
         raise HTTPException(422, str(error)) from None
-    estimate = loop_rules.estimate_run(state, override)
+    estimate = loop_rules.estimate_run(state, loop_rules.candidate_overrides(state, override))
     if estimate is None and body.estimate_usd is None:
         raise HTTPException(422, "Provide an estimate for this proposed Experiment.")
     estimate = max(value for value in (estimate, body.estimate_usd) if value is not None)

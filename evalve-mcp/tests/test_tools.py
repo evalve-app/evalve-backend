@@ -60,6 +60,17 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.isError)
         self.assertEqual(fake.bodies(), [body | {"k": 3, "allow_live_tools": False}])
 
+    async def test_start_can_forward_only_the_selector_needed_to_identify_the_pair(self):
+        fake = FakeBackend(answer(201), answer(201), answer(201))
+        async with session(fake) as client:
+            for selectors in ({}, {"control_prompt": "Tutor instructions."}, {"control_model": "gpt-4o"}):
+                result = await client.call_tool("evalve_loop_start", START | selectors)
+                self.assertFalse(result.isError)
+        self.assertEqual(
+            [{key: body[key] for key in ("control_prompt", "control_model") if key in body} for body in fake.bodies()],
+            [{}, {"control_prompt": "Tutor instructions."}, {"control_model": "gpt-4o"}],
+        )
+
     async def test_start_forwards_an_exact_target_and_returns_the_projection_without_change(self):
         projection = LOOP | {"worst_case": {"runs": 65, "estimated_cost_usd": "6.50"}}
         fake = FakeBackend(answer(201, projection))
@@ -156,12 +167,13 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
             await client.call_tool("evalve_loop_status", {"loop_id": "../me?x=1"})
         self.assertEqual(fake.requests[0].url.raw_path, b"/evalve/v1/loops/..%2Fme%3Fx%3D1")
 
-    async def test_the_tools_are_the_six_loop_tools_and_the_descriptions_give_the_poll_rule(self):
+    async def test_the_loop_tools_and_the_descriptions_give_the_poll_rule(self):
         async with session(FakeBackend()) as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         self.assertEqual(set(tools), {
             "evalve_loop_start", "evalve_loop_status", "evalve_loop_list",
             "evalve_loop_propose_experiment", "evalve_loop_cancel", "evalve_loop_run_evidence",
+            "evalve_loop_baseline_preview",
         })
         for name in ("evalve_loop_start", "evalve_loop_status", "evalve_loop_propose_experiment"):
             with self.subTest(tool=name):
@@ -189,6 +201,31 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
                 for phrase in ("idle limit", "moves a running loop forward"):
                     self.assertNotIn(phrase, description)
                 self.assertNotRegex(description, r"\bcases?\b")
+
+    async def test_start_advertises_the_pre_start_baseline_check_to_the_coding_agent(self):
+        async with session(FakeBackend()) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        start = tools["evalve_loop_start"]
+        self.assertIn("call evalve_loop_baseline_preview once", start.description)
+        preview = tools["evalve_loop_baseline_preview"].description
+        self.assertIn("adapter code", preview)
+        self.assertIn("both prompt and model overrides", preview)
+        self.assertIn("Ask the user before starting", preview)
+        properties = start.inputSchema["properties"]
+        for selector in ("control_model", "control_prompt"):
+            self.assertIn("target call", properties[selector]["description"])
+            self.assertNotIn(selector, start.inputSchema["required"])
+
+    async def test_baseline_preview_reads_from_backend_without_starting_a_loop(self):
+        baseline = {"agent_version": "agent@2", "candidates": []}
+        fake = FakeBackend(answer(200, baseline))
+        args = {"cohort_version_id": "cohort-1", "agent_version": "agent@2"}
+        async with session(fake) as client:
+            result = await client.call_tool("evalve_loop_baseline_preview", args)
+        self.assertEqual(json.loads(text(result)), baseline)
+        (request,) = fake.requests
+        self.assertEqual((request.method, request.url.path), ("GET", "/evalve/v1/loops/baseline-preview"))
+        self.assertEqual(dict(request.url.params), args)
 
     async def test_the_start_schema_gives_the_tool_policies_that_a_loop_permits(self):
         async with session(FakeBackend()) as client:
