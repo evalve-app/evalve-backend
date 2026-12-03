@@ -753,8 +753,11 @@ class ConfirmationTest(unittest.TestCase):
         self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "passed")
 
     def test_an_experiment_that_misses_the_target_on_the_confirmation_runs_does_not_pass_and_a_change_is_next(self):
-        cfg = config(target="0.9")
+        # The mean of all four Runs is 0.75 and reaches the target, but the confirmation Runs alone have a mean
+        # of 0.5. The Experiment must not pass, so the decision cannot mix the two sets of Runs.
+        cfg = config(target="0.75")
         state = self.experiment_1("pass", "pass", "pass", "fail")
+        self.assertEqual(loop_rules.experiment_scores(state, 1, 2)["mean"], Fraction(3, 4))
         step = loop_rules.decide(cfg, state)
         self.assertEqual((step["action"], step["experiment"]), ("needs_change", 2))
         self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "not_passed")
