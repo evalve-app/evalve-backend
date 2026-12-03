@@ -190,7 +190,8 @@ class LoopTaskPollTest(unittest.TestCase):
         requests = [
             ("GET", "/evalve/v1/me", {}), ("GET", LOOPS, {}), ("GET", detail, {}), ("GET", f"{detail}/report", {}),
             ("GET", f"{detail}/experiments/0/runs/1", {}), ("POST", LOOPS, {"json": {}}),
-            ("POST", f"{detail}/experiments", {"json": {}}), ("POST", f"{detail}/cancel", {}),
+            ("POST", f"{detail}/experiments", {"json": {}}), ("POST", f"{detail}/target", {"json": {}}),
+            ("POST", f"{detail}/cancel", {}),
             ("POST", "/evalve/v1/agent-images/push-credential", {}),
         ]
         paths = {path for path, operations in self.api.app.openapi()["paths"].items() if path != "/evalve/health"}

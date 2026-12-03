@@ -12,7 +12,7 @@ each job of a Run and stores it, and the Loop task reads the workers as its Assi
 deadline, and the call that collects a Run deletes its workers. A worker token is never logged.
 Before it stores a green or red result, the collect checks that the workers of the Run ran each task
 that gave the Run its score (the `worker_id` check). A Run that fails the check is `incomplete`. When the
-collect ends the Control Experiment and the Loop waits for a change, the evaluators that apply to no session
+collect ends the Control Experiment and the Loop waits for a target or a change, the evaluators that apply to no session
 leave the settings of the Loop in the same write as the result, so no later Experiment runs them. Before
 collecting an incomplete result, agent-task attempts are checked for budget accounting; unknown claim
 history retains the conservative charge. Failed-task cancellation settles before task authentication
@@ -507,7 +507,7 @@ class _Step:
         next_action = loop_rules.decide(self.config, after)["action"]
         # The evaluators leave with the result, before the next Experiment is created in Kitaru.
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
-                               result, self.now, needs_change=next_action == "needs_change",
+                               result, self.now, needs_change=next_action in ("needs_target", "needs_change"),
                                removed_evaluators=loop_rules.removed_evaluators(after, next_action))
 
     async def interrupt_task_run(self, reason: str) -> bool:
