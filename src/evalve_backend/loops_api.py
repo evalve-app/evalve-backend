@@ -240,7 +240,11 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
     if settings.executor == "fargate" and settings.fargate is not None:
         tasks = await to_thread(store.list_loop_tasks, loop["loop_id"])
         summary = task_summary(tasks, datetime.now(timezone.utc), settings.fargate.liveness_window_seconds)
-    return {**loop, **_totals(loop), "setup": loop["config"], "next": decision, "needs": needs, "loop_task": summary}
+    removed = loop["preflight"].get("removed_evaluators", [])
+    experiments = [experiment | {"removed_evaluators": removed} if experiment["number"] == 0 else experiment
+                   for experiment in loop["experiments"]]
+    return {**loop, **_totals(loop), "experiments": experiments, "setup": loop["config"], "next": decision,
+            "needs": needs, "loop_task": summary}
 
 
 def _list_item(loop: dict) -> dict:

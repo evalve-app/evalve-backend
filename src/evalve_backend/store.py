@@ -129,8 +129,13 @@ class Store(Protocol):
         ...
 
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
-                    collected_at: datetime, *, needs_change: bool) -> bool:
-        """Store the result of a Run and erase the worker tokens of the Run, in one transaction."""
+                    collected_at: datetime, *, needs_change: bool, removed_evaluators: list[dict] = ()) -> bool:
+        """Store the result of a Run and erase the worker tokens of the Run, in one transaction.
+
+        `removed_evaluators` (`{"evaluator": "name@version", "reason": ...}`) go from the settings of the
+        Loop in the same transaction, and the preflight records them as `removed_evaluators`. The
+        collect that ends the Control Experiment gives them, so no later Experiment runs them.
+        """
         ...
 
     def transition(self, owner: str, loop_id: str, from_statuses: tuple[str, ...], to_status: str,
@@ -279,6 +284,37 @@ def _newest_task(connection, loop_id, *, lock: bool) -> tuple[dict | None, str |
         SELECT * FROM loop_tasks WHERE loop_id = %s ORDER BY attempt DESC LIMIT 1
     """ + ("FOR UPDATE" if lock else ""), (loop_id,)).fetchone()
     return task, loop["status"]
+
+
+def _remove_evaluators(connection, loop_id: str, removed: list[dict]) -> None:
+    """Remove evaluators from the config and from the preflight, and record them as `removed_evaluators`.
+
+    The steps read the evaluators of a later Experiment from the preflight, and the status shows the
+    config as the setup, so the two must agree. Each list keeps its order.
+    """
+    connection.execute("""
+        UPDATE loops SET
+            config = jsonb_set(config, '{evaluators}', COALESCE((
+                SELECT jsonb_agg(item ORDER BY position)
+                FROM jsonb_array_elements(config -> 'evaluators') WITH ORDINALITY AS listed(item, position)
+                WHERE NOT (item ->> 'ref') = ANY(%(refs)s)
+            ), '[]'::jsonb)),
+            preflight = preflight || jsonb_build_object(
+                'evaluators', COALESCE((
+                    SELECT jsonb_agg(item ORDER BY position)
+                    FROM jsonb_array_elements_text(preflight -> 'evaluators') WITH ORDINALITY AS listed(item, position)
+                    WHERE NOT item = ANY(%(refs)s)
+                ), '[]'::jsonb),
+                'evaluator_specs', COALESCE((
+                    SELECT jsonb_agg(item ORDER BY position)
+                    FROM jsonb_array_elements(preflight -> 'evaluator_specs') WITH ORDINALITY AS listed(item, position)
+                    WHERE NOT ((item ->> 'evaluator') || '@' || (item ->> 'version')) = ANY(%(refs)s)
+                ), '[]'::jsonb),
+                'removed_evaluators', %(removed)s::jsonb
+            ),
+            updated_at = now()
+        WHERE id = %(loop_id)s
+    """, {"refs": [item["evaluator"] for item in removed], "removed": _jsonb(removed), "loop_id": loop_id})
 
 
 def loop_lock_key(loop_id: str) -> int:
@@ -526,7 +562,7 @@ class PostgresStore:
             return False
 
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
-                    collected_at: datetime, *, needs_change: bool) -> bool:
+                    collected_at: datetime, *, needs_change: bool, removed_evaluators: list[dict] = ()) -> bool:
         with self._connect() as connection:
             if _lock_running_loop(connection, owner, loop_id) is None:
                 return False
@@ -546,6 +582,8 @@ class PostgresStore:
                     UPDATE run_workers SET worker_token = NULL
                     WHERE loop_id = %s AND experiment_number = %s AND run_number = %s
                 """, (loop_id, experiment, run))
+                if removed_evaluators:
+                    _remove_evaluators(connection, loop_id, list(removed_evaluators))
             return updated
 
     def transition(self, owner: str, loop_id: str, from_statuses: tuple[str, ...], to_status: str,
