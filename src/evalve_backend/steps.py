@@ -445,7 +445,8 @@ class _Step:
         return ExperimentSpec(
             name=experiment["name"], idempotency_key=experiment["name"], agent_id=self.loop["agent_id"],
             description=loop_rules.description(self.config, state, experiment),
-            override=loop_rules.candidate_overrides(state, experiment["override"]),
+            override=(experiment["override"] if experiment.get("base_experiment") is not None
+                      else loop_rules.candidate_overrides(state, experiment["override"])),
             tool_policy=self.config["tool_policy"], evaluators=self.loop["preflight"]["evaluator_specs"],
             experiment_id=experiment["experiment_id"],
         )

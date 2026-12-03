@@ -349,15 +349,64 @@
       },
       "ExperimentAccepted": {
         "properties": {
+          "base_experiment": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The base's Loop-local Experiment number. Zero refers to Control.",
+            "title": "Base Experiment"
+          },
           "experiment_id": {
             "title": "Experiment Id",
+            "type": "string"
+          },
+          "notice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExperimentRetryNotice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present when a repeated proposal supplies a different summary or estimate."
+          }
+        },
+        "required": [
+          "experiment_id",
+          "base_experiment"
+        ],
+        "title": "ExperimentAccepted",
+        "type": "object"
+      },
+      "ExperimentRetryNotice": {
+        "properties": {
+          "differing_fields": {
+            "items": {
+              "enum": [
+                "change",
+                "estimate_usd"
+              ],
+              "type": "string"
+            },
+            "title": "Differing Fields",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
             "type": "string"
           }
         },
         "required": [
-          "experiment_id"
+          "differing_fields",
+          "message"
         ],
-        "title": "ExperimentAccepted",
+        "title": "ExperimentRetryNotice",
         "type": "object"
       },
       "ExperimentSession": {
@@ -432,6 +481,18 @@
       },
       "ExperimentSummary": {
         "properties": {
+          "base_experiment": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The base's Loop-local Experiment number. Zero refers to Control, which has no base.",
+            "title": "Base Experiment"
+          },
           "change": {
             "title": "Change",
             "type": "string"

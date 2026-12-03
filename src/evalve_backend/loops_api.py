@@ -240,7 +240,7 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
         needs = {
             "experiment": decision["experiment"], "allowed_changes": loop["config"]["allowed_changes"],
             "allowed_models": loop["config"]["allowed_models"],
-            "overrides_tried": [e["override"] for e in loop["experiments"] if e["number"] > 0],
+            "overrides_tried": [e.get("proposed_edit") or e["override"] for e in loop["experiments"] if e["number"] > 0],
             "failed_cases": _failed_cases(evidence), "idle_deadline": since + loop_rules.IDLE_LIMIT if since else None,
         }
     target_wait = None
@@ -450,10 +450,10 @@ def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: d
         "control_prompt": preflight.get("control_prompt", config.get("control_prompt")),
     }
     try:
-        candidate = loop_rules.validate_candidate(config, state, override, body.change, body.control_model)
+        candidate = loop_rules.resolve_candidate(config, state, override, body.change, body.control_model)
     except loop_rules.CandidateError as error:
         raise HTTPException(422, str(error)) from None
-    estimate = loop_rules.estimate_run(state, loop_rules.candidate_overrides(state, override))
+    estimate = loop_rules.estimate_run(state, candidate["override"])
     if estimate is None and body.estimate_usd is None:
         raise HTTPException(422, "Provide an estimate for this proposed Experiment.")
     estimate = max(value for value in (estimate, body.estimate_usd) if value is not None)
@@ -463,7 +463,7 @@ def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: d
 
 def _existing_experiment(loop: dict, number: int, override: dict) -> dict | None:
     existing = next((item for item in loop["experiments"] if item["number"] == number), None)
-    if existing and existing["override"] != override:
+    if existing and (existing.get("proposed_edit") or existing["override"]) != override:
         raise HTTPException(409, "This Experiment number already has a different change.")
     return existing
 
@@ -507,8 +507,9 @@ async def propose_experiment(
                         and (decision["action"], decision.get("experiment")) == ("needs_change", body.experiment)):
                     candidate, plan = _proposal(loop, body, override, now)
                     await to_thread(
-                        store.add_experiment, caller.id, loop_id, body.experiment, override, candidate["change"], plan,
-                        control_model=candidate["control_model"],
+                        store.add_experiment, caller.id, loop_id, body.experiment, candidate["override"], candidate["change"], plan,
+                        control_model=candidate["control_model"], base_experiment=candidate["base_experiment"],
+                        proposed_edit=override, proposed_estimate_usd=body.estimate_usd,
                     )
             finally:
                 await to_thread(lock.release)
@@ -522,10 +523,25 @@ async def propose_experiment(
         if existing is None:
             raise HTTPException(409, "The Loop is not waiting for this Experiment.")
     loop = await _submit_first(store, steps, caller, loop, existing)
-    experiment_id = loop["experiments"][body.experiment]["experiment_id"]
+    accepted = loop["experiments"][body.experiment]
+    experiment_id = accepted["experiment_id"]
     if experiment_id is None:
         raise HTTPException(409, "This Experiment did not start because the Loop ended.")
-    return {"experiment_id": experiment_id}
+    differing_fields = []
+    if body.change.strip() != accepted["change"]:
+        differing_fields.append("change")
+    if body.estimate_usd != accepted.get("proposed_estimate_usd"):
+        differing_fields.append("estimate_usd")
+    notice = None
+    if differing_fields:
+        notice = {
+            "differing_fields": differing_fields,
+            "message": (
+                f"Experiment {body.experiment} was already accepted. The original summary and estimate still apply. "
+                "To try a different prompt/model pair, propose a new Experiment."
+            ),
+        }
+    return {"experiment_id": experiment_id, "base_experiment": accepted.get("base_experiment"), "notice": notice}
 
 
 @router.post("/{loop_id}/target", response_model=models.LoopDetail, responses=errors(404, 409))

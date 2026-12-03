@@ -217,6 +217,9 @@ class ExperimentSummary(BaseModel):
     number: int
     name: str
     experiment_id: str | None
+    base_experiment: int | None = Field(
+        default=None, description="The base's Loop-local Experiment number. Zero refers to Control, which has no base.",
+    )
     override: dict[ChangeType, str]
     change: str
     state: ExperimentState = Field(description="`complete` once the Experiment has its n complete Runs.")
@@ -232,8 +235,17 @@ class ExperimentSummary(BaseModel):
     ))
 
 
+class ExperimentRetryNotice(BaseModel):
+    differing_fields: list[Literal["change", "estimate_usd"]]
+    message: str
+
+
 class ExperimentAccepted(BaseModel):
     experiment_id: str
+    base_experiment: int | None = Field(description="The base's Loop-local Experiment number. Zero refers to Control.")
+    notice: ExperimentRetryNotice | None = Field(
+        default=None, description="Present when a repeated proposal supplies a different summary or estimate.",
+    )
 
 
 class WinningChange(BaseModel):

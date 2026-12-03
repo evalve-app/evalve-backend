@@ -161,6 +161,15 @@ MIGRATIONS = (
         ALTER TABLE experiments ADD COLUMN state text NOT NULL DEFAULT 'running'
             CHECK (state IN ('running', 'complete'));
     """),
+    (7, """
+        ALTER TABLE experiments ADD COLUMN base_experiment integer;
+        ALTER TABLE experiments ADD COLUMN proposed_edit jsonb;
+        ALTER TABLE experiments ADD COLUMN proposed_estimate_usd numeric;
+        ALTER TABLE experiments ADD CONSTRAINT experiments_earlier_base
+            CHECK (base_experiment >= 0 AND base_experiment < number);
+        ALTER TABLE experiments ADD CONSTRAINT experiments_base
+            FOREIGN KEY (loop_id, base_experiment) REFERENCES experiments (loop_id, number);
+    """),
 )
 
 

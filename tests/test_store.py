@@ -167,14 +167,22 @@ class StoreContract:
                                                needs_change=False))
         self.assertEqual(self.store.get_loop(OWNER, loop_id)["waiting_since"], COLLECTED)
 
-        override = {"system_prompt": "Ask one question."}
+        edit = {"system_prompt": "Ask one question."}
+        override = edit | {"model": "control-model"}
         self.assertFalse(self.store.add_experiment(OWNER, loop_id, 2, override, "Wrong number", PLAN))
-        self.assertTrue(self.store.add_experiment(OWNER, loop_id, 1, override, "One question", PLAN))
+        self.assertTrue(self.store.add_experiment(
+            OWNER, loop_id, 1, override, "One question", PLAN, base_experiment=0,
+            proposed_edit=edit, proposed_estimate_usd=Decimal("0.03"),
+        ))
         self.assertFalse(self.store.add_experiment(OWNER, loop_id, 1, override, "Repeated", PLAN))
         loop = self.store.get_loop(OWNER, loop_id)
         self.assertIsNone(loop["waiting_since"])
         self.assertEqual([(item["number"], item["override"]) for item in loop["experiments"]],
                          [(0, {}), (1, override)])
+        self.assertIsNone(loop["experiments"][0]["base_experiment"])
+        self.assertEqual(loop["experiments"][1]["base_experiment"], 0)
+        self.assertEqual(loop["experiments"][1]["proposed_edit"], edit)
+        self.assertEqual(loop["experiments"][1]["proposed_estimate_usd"], Decimal("0.03"))
         self.assertEqual(loop["experiments"][1]["runs"][0]["number"], 1)
         self.assertEqual(loop_rules.decide(loop["config"], loop)["action"], "resume_start")
 
@@ -631,10 +639,10 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
             connection.execute("CREATE TABLE evalve_loops (slug text PRIMARY KEY)")
             connection.execute("INSERT INTO evalve_loops VALUES ('pilot')")
         results = race(lambda: migrations.migrate(self.settings), lambda: migrations.migrate(self.settings))
-        self.assertCountEqual(results, [(1, 2, 3, 4, 5, 6), ()])
+        self.assertCountEqual(results, [(1, 2, 3, 4, 5, 6, 7), ()])
         with self.connect() as connection:
             versions = connection.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
-            self.assertEqual(versions, [(1,), (2,), (3,), (4,), (5,), (6,)])
+            self.assertEqual(versions, [(1,), (2,), (3,), (4,), (5,), (6,), (7,)])
             self.assertEqual(connection.execute("SELECT slug FROM evalve_loops").fetchone(), ("pilot",))
 
     def test_upgrade_indexes_existing_loops_across_owners(self):
@@ -646,7 +654,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         other = self.store.start_loop(
             replace(START, owner_account_id="account-2", slug="other"), PLAN,
         )
-        self.assertEqual(migrations.migrate(self.settings), (2, 3, 4, 5, 6))
+        self.assertEqual(migrations.migrate(self.settings), (2, 3, 4, 5, 6, 7))
         self.assertEqual(migrations.migrate(self.settings), ())
         with self.connect() as connection:
             index, = connection.execute("SELECT pg_get_indexdef('loops_created'::regclass)").fetchone()
@@ -662,7 +670,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:3]):
             self.assertEqual(migrations.migrate(self.settings), (1, 2, 3))
         loop_id = self.start()
-        self.assertEqual(migrations.migrate(self.settings), (4, 5, 6))
+        self.assertEqual(migrations.migrate(self.settings), (4, 5, 6, 7))
         # The store reads and writes the new tables, so it reads the Loop only after the migration.
         self.assertIsNone(self.store.get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["deadline_at"])
         self.collect_control(loop_id)
@@ -682,7 +690,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         self.store.record_run_id(OWNER, loop_id, 0, 1, "existing-kitaru-run")
         self.store.add_loop_task(OWNER, loop_id, "b" * 64, experiment=0, run=1)
         self.store.add_loop_task(OWNER, loop_id, "c" * 64, experiment=0, run=1)
-        self.assertEqual(migrations.migrate(self.settings), (5, 6))
+        self.assertEqual(migrations.migrate(self.settings), (5, 6, 7))
         reopened = PostgresStore(self.settings)
         self.assertEqual(reopened.get_run(OWNER, loop_id, 0, 1)["loop_task_start_attempt"], 1)
         self.assertEqual(len(reopened.list_loop_tasks(loop_id)), 3)
