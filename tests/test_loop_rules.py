@@ -324,6 +324,14 @@ class ScoreRunTest(unittest.TestCase):
         self.sessions["result-2"]["cost"] = None
         self.assertEqual(self.score()["costs"], {"recorded-1": "0.10", "recorded-2": None})
 
+    def test_the_cost_of_a_session_adds_up_each_of_its_replays(self):
+        self.replays.append({"id": "replay-3", "baseline_session_id": "recorded-1", "result_session_id": "result-3",
+                             "status": "completed"})
+        self.sessions["result-3"] = {"status": "completed", "cost": "0.30"}
+        scored = self.score()
+        self.assertEqual((scored["recorded_cost_usd"], scored["costs"]),
+                         ("0.50", {"recorded-1": "0.40", "recorded-2": "0.10"}))
+
     def test_the_result_lists_each_session_that_the_run_could_not_score(self):
         self.replays[1] |= {"status": "failed", "result_session_id": None}
         self.assertEqual(self.score()["unscored_session_ids"], ["recorded-2"])

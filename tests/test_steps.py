@@ -522,6 +522,19 @@ class WhereAnEvaluatorAppliesTest(StepsTest):
         tone = case["evaluations"]["tone@1"]
         self.assertEqual((case["case"], tone["passed"], tone["n_a"], tone["counts"]), ("Case 2", None, True, True))
 
+    def test_a_later_n_a_in_the_control_experiment_also_changes_the_totals_and_failed_cases_of_an_earlier_run(self):
+        loop_id = self.started(**TWO_EVALUATORS, target="0.9")
+        self.finish_with(tone_1=[False])
+        self.status(loop_id)
+        self.finish_with(tone_1=[None])
+        result = self.status(loop_id)["experiments"][0]["runs"][0]["result"]
+        self.assertEqual((result["passed"], result["failed"]), (2, 0))
+        self.assertEqual([session["result"] for session in result["sessions"]], ["pass", "pass"])
+        reply = self.api.get(f"{LOOPS}/{loop_id}/experiments/0/runs/1", headers=OWNER).json()
+        self.assertEqual(((reply["result"]["passed"], reply["result"]["failed"]), reply["failed_cases"]), ((2, 0), []))
+        case_1 = reply["evidence"][0]
+        self.assertEqual((case_1["passed"], case_1["evaluations"]["tone@1"]["counts"]), (True, False))
+
     def test_two_results_from_one_evaluator_one_pass_and_one_fail_give_a_fail(self):
         loop_id = self.control_with(policy_2=[True, False], tone_2=[True, None])
         detail = self.status(loop_id)

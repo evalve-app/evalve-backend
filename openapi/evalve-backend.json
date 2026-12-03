@@ -1878,6 +1878,7 @@
             "type": "boolean"
           },
           "failed": {
+            "description": "The sessions in `sessions` with the result `fail`.",
             "title": "Failed",
             "type": "integer"
           },
@@ -1909,6 +1910,7 @@
             "type": "string"
           },
           "passed": {
+            "description": "The sessions in `sessions` with the result `pass`.",
             "title": "Passed",
             "type": "integer"
           },

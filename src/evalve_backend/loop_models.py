@@ -161,8 +161,8 @@ class RunResult(BaseModel):
         "A Run has no colour. A `complete` Run reports `passed` of `passed` + `failed` sessions passed; a session "
         "to which no evaluator applies is in neither count. An `incomplete` Run decides nothing and gets a retry."
     ))
-    passed: int
-    failed: int
+    passed: int = Field(description="The sessions in `sessions` with the result `pass`.")
+    failed: int = Field(description="The sessions in `sessions` with the result `fail`.")
     unscored: int
     missing_session_ids: list[str]
     recorded_cost_usd: Decimal
