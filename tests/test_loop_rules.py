@@ -211,6 +211,48 @@ class ValidateConfigTest(unittest.TestCase):
                     loop_rules.validate_config(bad)
 
 
+class ResolveCandidateTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = config(allowed_changes=["system_prompt", "model"], allowed_models=["model-b", "model-c"])
+        self.state = new_state() | {"control_prompt": "Be brief."}
+        add_run(self.state, "fail")
+        add_run(self.state, "fail")
+
+    def resolve(self, edit):
+        return loop_rules.resolve_candidate(self.cfg, self.state, edit, "Try something", None)
+
+    def test_a_model_edit_inherits_the_earliest_winning_prompt(self):
+        add_experiment(self.state, {"system_prompt": " Be kind. ", "model": CONTROL_MODEL}, "pass", "pass")
+        add_experiment(self.state, {"system_prompt": "Be clear.", "model": CONTROL_MODEL}, "pass", "pass")
+        candidate = self.resolve({"model": "model-b"})
+        self.assertEqual(candidate["base_experiment"], 1)
+        self.assertEqual(candidate["override"], {"system_prompt": " Be kind. ", "model": "model-b"})
+
+    def test_control_stays_the_base_when_no_complete_experiment_beats_it(self):
+        add_experiment(self.state, {"system_prompt": "Be kind."}, "pass")
+        add_experiment(self.state, {"system_prompt": "Be clear."}, "fail", "fail")
+        candidate = self.resolve({"model": "model-b"})
+        self.assertEqual(candidate["base_experiment"], 0)
+        self.assertEqual(candidate["override"], {"system_prompt": "Be brief.", "model": "model-b"})
+
+    def test_base_selection_includes_complete_confirmation_runs(self):
+        add_experiment(self.state, {"system_prompt": "Be kind."}, "pass", "pass", "fail", "fail")
+        add_experiment(self.state, {"system_prompt": "Be clear."}, "pass", "pass", "fail", "pass")
+        candidate = self.resolve({"model": "model-b"})
+        self.assertEqual(candidate["base_experiment"], 2)
+        self.assertEqual(candidate["override"], {"system_prompt": "Be clear.", "model": "model-b"})
+
+    def test_duplicate_comparison_uses_the_model_and_trimmed_prompt(self):
+        add_experiment(self.state, {"system_prompt": "Be kind.", "model": "model-b"}, "fail", "fail")
+        with self.assertRaisesRegex(loop_rules.CandidateError, "match the Control"):
+            self.resolve({"system_prompt": " Be brief. "})
+        candidate = self.resolve({"system_prompt": " Be kind. "})
+        self.assertEqual(candidate["override"], {"system_prompt": " Be kind. ", "model": CONTROL_MODEL})
+        add_experiment(self.state, {"model": "model-b"}, "pass", "pass")
+        with self.assertRaisesRegex(loop_rules.CandidateError, "already been tried"):
+            self.resolve({"system_prompt": " Be kind. "})
+
+
 class ValidateCandidateTest(unittest.TestCase):
     def setUp(self):
         self.cfg = loop_rules.validate_config(form(allowed_changes=["system_prompt", "model"], allowed_models=["model-b", "model-c"]))

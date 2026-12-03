@@ -393,7 +393,9 @@ class PassingTest(StepsTest):
         self.assertEqual(experiment["name"], f"evalve-{loop_id}-exp-1")
         self.assertEqual(experiment["override"]["system_prompt"], CHANGE["system_prompt"])
         self.assertEqual(experiment["override"]["model"], baseline_model)
-        self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {"system_prompt": CHANGE["system_prompt"]})
+        self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {
+            "system_prompt": CHANGE["system_prompt"], "model": baseline_model,
+        })
         self.assertIsNone(self.stored(loop_id)["waiting_since"])
         for _ in range(3):
             self.finish("pass")
@@ -457,7 +459,9 @@ class PassingTest(StepsTest):
         experiment = self.kitaru.experiments[reply.json()["experiment_id"]]
         self.assertEqual(experiment["override"]["system_prompt"], "Recorded prompt.")
         self.assertEqual(experiment["override"]["model"], "gpt-large")
-        self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {"model": "gpt-large"})
+        self.assertEqual(self.stored(loop_id)["experiments"][1]["override"], {
+            "system_prompt": "Recorded prompt.", "model": "gpt-large",
+        })
 
     def test_an_incomplete_run_is_retried_and_does_not_count_toward_the_n_runs(self):
         loop_id = self.started()

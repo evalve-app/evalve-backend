@@ -459,14 +459,31 @@ class LoopApiTest(unittest.TestCase):
         self.assertEqual(self.api.post(path, headers=AUTH, json=no_estimate).status_code, 422)
         first = self.api.post(path, headers=AUTH, json=PROPOSAL)
         self.assertEqual(first.status_code, 201, first.text)
+        self.assertEqual(first.json()["base_experiment"], 0)
+        self.assertIsNone(first.json()["notice"])
         same = self.api.post(path, headers=AUTH, json=PROPOSAL)
         self.assertEqual((same.status_code, same.json()), (201, first.json()))
+        retry = self.api.post(path, headers=AUTH, json=PROPOSAL | {"change": "Reworded", "estimate_usd": "0.33"})
+        self.assertEqual(retry.status_code, 201, retry.text)
+        self.assertEqual(retry.json()["experiment_id"], first.json()["experiment_id"])
+        self.assertEqual(retry.json()["base_experiment"], 0)
+        self.assertEqual(retry.json()["notice"]["differing_fields"], ["change", "estimate_usd"])
+        detail = self.api.get(f"{LOOPS}/{loop_id}", headers=TEAM_AUTH).json()
+        control, candidate = detail["experiments"]
+        self.assertIsNone(control["base_experiment"])
+        self.assertIsNone(control["proposed_edit"])
+        self.assertEqual(candidate["base_experiment"], 0)
+        self.assertEqual(candidate["proposed_edit"], {"system_prompt": PROPOSAL["system_prompt"]})
+        self.assertEqual(candidate["override"], {"system_prompt": PROPOSAL["system_prompt"], "model": START["control_model"]})
+        self.assertEqual(candidate["change"], PROPOSAL["change"])
         self.assertEqual(self.api.post(path, headers=AUTH, json=PROPOSAL | {"system_prompt": "Different."}).status_code, 409)
         self.assertEqual([call[0] for call in self.steps.calls].count("submit"), 2)
         self.store.transition(ACCOUNT["id"], loop_id, ("running",), "completed", "passed")
         report = self.api.get(f"{LOOPS}/{loop_id}/report", headers=TEAM_AUTH).json()
         self.assertEqual(report["outcome"], "passed")
-        self.assertEqual(report["winner"]["override"], {"system_prompt": PROPOSAL["system_prompt"]})
+        self.assertEqual(report["winner"]["override"], {
+            "system_prompt": PROPOSAL["system_prompt"], "model": START["control_model"],
+        })
         self.assertEqual(report["winner"]["experiment_id"], first.json()["experiment_id"])
 
     def test_late_proposal_expires_the_wait_without_starting_an_experiment(self):

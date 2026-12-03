@@ -331,12 +331,7 @@ def two_incomplete_in_a_row(runs: list[dict]) -> bool:
     return len(runs) >= 2 and all((run["result"] or {}).get("outcome") == "incomplete" for run in runs[-2:])
 
 
-def validate_candidate(cfg: dict, state: dict, override: dict, change: str, control_model: str | None) -> dict:
-    """Check one proposed Experiment. Raises CandidateError.
-
-    `override` is {"model": id} or {"system_prompt": text}; the caller reads any prompt file.
-    Returns the override, the trimmed change summary and the control model to pin for the Loop.
-    """
+def _validate_edit(cfg: dict, state: dict, override: dict, change: str, control_model: str | None) -> str | None:
     if not isinstance(change, str) or not change.strip():
         raise CandidateError("Start a candidate with one of a model or a system prompt and a change summary.")
     if not isinstance(override, dict) or set(override) not in ({"model"}, {"system_prompt"}):
@@ -351,19 +346,49 @@ def validate_candidate(cfg: dict, state: dict, override: dict, change: str, cont
             raise CandidateError("Resolve the inherited model and supply the control model before trying a model candidate.")
         if control_model and control_model != pinned:
             raise CandidateError("The inherited model is already pinned for this loop.")
-        if model == pinned:
-            raise CandidateError("Choose a model that differs from the control.")
     else:
         if control_model is not None:
             raise CandidateError("Supply the control model only with a model candidate.")
         if "system_prompt" not in cfg["allowed_changes"]:
             raise CandidateError("The form must enable system prompt changes.")
         prompt = override["system_prompt"]
-        if not isinstance(prompt, str) or not prompt.strip() or prompt.strip() == (state["control_prompt"] or "").strip():
-            raise CandidateError("Provide a nonempty system prompt that changes the control prompt.")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise CandidateError("Provide a nonempty system prompt.")
+    return pinned
+
+
+def validate_candidate(cfg: dict, state: dict, override: dict, change: str, control_model: str | None) -> dict:
+    """Validate a proposal for the current sparse-override submission path."""
+    pinned = _validate_edit(cfg, state, override, change, control_model)
+    if "model" in override and override["model"] == pinned:
+        raise CandidateError("Choose a model that differs from the control.")
+    if "system_prompt" in override and override["system_prompt"].strip() == (state["control_prompt"] or "").strip():
+        raise CandidateError("Provide a nonempty system prompt that changes the control prompt.")
     if any(experiment["override"] == override for experiment in state["experiments"]):
         raise CandidateError("This override has already been tried. Choose a change based on the failed cases.")
     return {"override": override, "change": change.strip(), "control_model": pinned}
+
+
+def resolve_candidate(cfg: dict, state: dict, edit: dict, change: str, control_model: str | None) -> dict:
+    """Resolve one edit against the best completed Experiment and reject previously tried pairs."""
+    pinned = _validate_edit(cfg, state, edit, change, control_model)
+    if state["control_prompt"] is None or pinned is None:
+        raise CandidateError("Resolve the Control prompt and model before proposing an Experiment.")
+    control = {"system_prompt": state["control_prompt"], "model": pinned}
+    base_number = experiment_base(cfg, state)
+    base = control if base_number == 0 else control | state["experiments"][base_number]["override"]
+    override = base | edit
+    pair = _prompt_model_pair(override)
+    if pair == _prompt_model_pair(control):
+        raise CandidateError("This prompt and model match the Control Experiment.")
+    if any(pair == _prompt_model_pair(control | experiment["override"]) for experiment in state["experiments"][1:]):
+        raise CandidateError("This prompt and model have already been tried.")
+    return {"base_experiment": base_number, "override": override, "change": change.strip(), "control_model": pinned}
+
+
+def _prompt_model_pair(override: dict) -> tuple[str | None, str | None]:
+    prompt = override["system_prompt"]
+    return (prompt.strip() if prompt is not None else None, override["model"])
 
 
 def evaluator_ref(spec: dict) -> str:
@@ -471,6 +496,25 @@ def experiment_scores(state: dict, number: int, k: int, results: list[dict] | No
         sessions[session] = {"group": group}
         scores.append(pass_k(passes, runs, k))
     return {"mean": sum(scores, Fraction(0)) / len(scores) if scores else None, "sessions": sessions}
+
+
+def experiment_base(cfg: dict, state: dict) -> int:
+    """Return the base Experiment number according to ADR 0010 point 27."""
+    control = complete_results(state, 0)
+    if len(control) < cfg["n"]:
+        return 0
+    best_mean = experiment_scores(state, 0, cfg["k"], control)["mean"]
+    if best_mean is None:
+        return 0
+    best_number = 0
+    for experiment in state["experiments"][1:]:
+        number = experiment["number"]
+        results = complete_results(state, number)
+        if len(results) >= cfg["n"]:
+            mean = experiment_scores(state, number, cfg["k"], results)["mean"]
+            if mean is not None and mean > best_mean:
+                best_number, best_mean = number, mean
+    return best_number
 
 
 def experiment_report(cfg: dict, state: dict, number: int) -> dict:
