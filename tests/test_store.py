@@ -629,7 +629,8 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
     def test_database_rejects_invalid_pairs_even_without_store(self):
         loop_id = self.start()
         for status, outcome in (("running", "passed"), ("completed", None), ("running-ish", None),
-                                ("failed", "passed"), ("completed", "not-an-outcome")):
+                                ("failed", "passed"), ("completed", "not-an-outcome"),
+                                ("completed", "max_runs"), ("completed", "stopped_idle")):
             with self.subTest(status=status, outcome=outcome):
                 with self.assertRaises(CheckViolation), self.connect() as connection:
                     connection.execute("UPDATE loops SET status = %s, outcome = %s WHERE id = %s",
@@ -684,10 +685,10 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
             connection.execute("CREATE TABLE evalve_loops (slug text PRIMARY KEY)")
             connection.execute("INSERT INTO evalve_loops VALUES ('pilot')")
         results = race(lambda: migrations.migrate(self.settings), lambda: migrations.migrate(self.settings))
-        self.assertCountEqual(results, [(1, 2, 3, 4, 5, 6, 7, 8), ()])
+        self.assertCountEqual(results, [(1, 2, 3, 4, 5, 6), ()])
         with self.connect() as connection:
             versions = connection.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
-            self.assertEqual(versions, [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,)])
+            self.assertEqual(versions, [(1,), (2,), (3,), (4,), (5,), (6,)])
             self.assertEqual(connection.execute("SELECT slug FROM evalve_loops").fetchone(), ("pilot",))
 
     def test_upgrade_indexes_existing_loops_across_owners(self):
@@ -699,7 +700,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         other = self.store.start_loop(
             replace(START, owner_account_id="account-2", slug="other"), PLAN,
         )
-        self.assertEqual(migrations.migrate(self.settings), (2, 3, 4, 5, 6, 7, 8))
+        self.assertEqual(migrations.migrate(self.settings), (2, 3, 4, 5, 6))
         self.assertEqual(migrations.migrate(self.settings), ())
         with self.connect() as connection:
             index, = connection.execute("SELECT pg_get_indexdef('loops_created'::regclass)").fetchone()
@@ -715,7 +716,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:3]):
             self.assertEqual(migrations.migrate(self.settings), (1, 2, 3))
         loop_id = self.start()
-        self.assertEqual(migrations.migrate(self.settings), (4, 5, 6, 7, 8))
+        self.assertEqual(migrations.migrate(self.settings), (4, 5, 6))
         # The store reads and writes the new tables, so it reads the Loop only after the migration.
         self.assertIsNone(self.store.get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["deadline_at"])
         self.collect_control(loop_id)
@@ -735,45 +736,10 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         self.store.record_run_id(OWNER, loop_id, 0, 1, "existing-kitaru-run")
         self.store.add_loop_task(OWNER, loop_id, "b" * 64, experiment=0, run=1)
         self.store.add_loop_task(OWNER, loop_id, "c" * 64, experiment=0, run=1)
-        self.assertEqual(migrations.migrate(self.settings), (5, 6, 7, 8))
+        self.assertEqual(migrations.migrate(self.settings), (5, 6))
         reopened = PostgresStore(self.settings)
         self.assertEqual(reopened.get_run(OWNER, loop_id, 0, 1)["loop_task_start_attempt"], 1)
         self.assertEqual(len(reopened.list_loop_tasks(loop_id)), 3)
-
-    def test_upgrade_gives_a_run_collected_before_sc_617_its_unscored_sessions_and_its_costs(self):
-        # Case 2 has two replays, one of which errored with a verdict. Case 3 has no result from its evaluator.
-        # Case 4 has no replay. The second row of Case 1 repeats the first replay.
-        self.drop_database()
-        create_database(self.settings)
-        with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:7]):
-            migrations.migrate(self.settings)
-        loop_id = self.start()
-
-        def row(case, result_id, cost, replay_status="completed", error=None, evaluation_id="evaluation"):
-            return {"baseline_session_id": case, "result_session_id": result_id, "cost_usd": cost,
-                    "replay_status": replay_status, "result_status": "completed", "error": error,
-                    "passed": None, "evaluations": {"policy@1": {"id": evaluation_id, "passed": True}}}
-
-        rows = [row("case-1", "result-1", "0.10"), row("case-1", "result-1", "0.10"),
-                row("case-2", "result-2", "0.10", "failed", "The replay failed."), row("case-2", "result-3", "0.30"),
-                row("case-3", "result-4", None, evaluation_id=None)]
-        collected = {**FAILED, "outcome": "incomplete", "missing_session_ids": ["case-4"], "rows": rows}
-        self.collect_control(loop_id, collected)
-        self.assertEqual(migrations.migrate(self.settings), (8,))
-        result = PostgresStore(self.settings).get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["result"]
-        self.assertEqual(result["unscored_session_ids"], ["case-1", "case-2", "case-3", "case-4"])
-        self.assertEqual(result["costs"], {"case-1": "0.10", "case-2": "0.40", "case-3": None})
-
-    def test_upgrade_keeps_a_run_collected_with_sc_617(self):
-        self.drop_database()
-        create_database(self.settings)
-        with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:7]):
-            migrations.migrate(self.settings)
-        loop_id = self.start()
-        self.collect_control(loop_id, {**FAILED, "unscored_session_ids": [], "costs": {"case-1": "0.02"}})
-        before = self.store.get_loop(OWNER, loop_id)
-        self.assertEqual(migrations.migrate(self.settings), (8,))
-        self.assertEqual(PostgresStore(self.settings).get_loop(OWNER, loop_id), before)
 
     def test_migration_failure_rolls_back_schema_and_stops_startup(self):
         self.drop_database()
