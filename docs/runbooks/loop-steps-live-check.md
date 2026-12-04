@@ -15,7 +15,7 @@ The tests cover everything else with a fake Kitaru. Use your own Kitaru key. The
 - `KITARU_URL`: the AWS Kitaru server, for example `https://kitaru.example.com`, with no trailing slash.
 - `KITARU_API_KEY`: your own Kitaru API key (`KITKEY_...`).
 - A Kitaru worker connected to that server, so that runs actually execute.
-- A cohort version on which the agent already passes its evaluators, on each session in each Run. The Loop has no `target` in its start call, so the backend uses 100% (`1.0`). When the Control Experiment reaches it, the Loop ends with no change and no confirmation. You need:
+- A cohort version on which the agent already passes its evaluators, on each session in each Run. The Loop has no `target` in its start call, so the backend uses 100% (`"1"`). When the Control Experiment reaches it, the Loop ends with no change and no confirmation. You need:
   - the cohort version ID (a UUID),
   - one evaluator reference (`name@version`) that passes on it,
   - your project's replay tool policy. It must not use `passthrough`, because v1 refuses live tools. The Evalve backend permits only the type `static`, and the type `history` with the scope `baseline`.
@@ -103,9 +103,9 @@ echo "$LOOP" | jq '{loop_id, status, next: .next.action, target: .setup.target, 
 LOOP_ID=$(echo "$LOOP" | jq -r .loop_id)
 ```
 
-You should see `status: running`, `next: collect` and `target: "1.0"`. `worst_case.runs` is `3`: the Control Run, and one Run and one confirmation Run for the one allowed Experiment. A `422` explains what to fix, for example "Provide control_estimate_usd" when the cohort has no recorded cost. Add `"control_estimate_usd": "0.50"` in that case.
+You should see `status: running`, `next: collect` and `target: "1"`. `worst_case.runs` is `3`: the Control Run, and one Run and one confirmation Run for the one allowed Experiment. A `422` explains what to fix, for example "Provide control_estimate_usd" when the cohort has no recorded cost. Add `"control_estimate_usd": "0.50"` in that case.
 
-**C2. Poll until the Loop ends.** Each status call moves the Loop one step:
+**C2. Poll until the Loop ends.** Each status call does one step of the Loop: it collects a finished Run or starts the next Run:
 
 ```bash
 while :; do
@@ -122,7 +122,7 @@ If a session fails in the Control Run, the mean is below 100%, and the Loop asks
 
 **C3. The dashboard still shows it.** The dashboard reads the Loop from the backend that it is connected to, so this step needs the released backend on the AWS deployment. Run C1 and C2 against `https://<host>/evalve/v1/loops` instead of the local backend, or skip C3 and write "not checked". Open the Evalve dashboard and find the Loop by its name. **Pass:** the Loop page shows its settings with the target of 100%, the Control Experiment with its mean, and the outcome `already_passing`.
 
-You can also look at the experiment's description in Kitaru. It is one line, `Round 0: <change>`. The backend writes no `Evalve loop:` or `Evalve result:` line:
+You can also look at the experiment's description in Kitaru. It is one line: the literal text `Round 0: ` and the change. The backend writes no `Evalve loop:` or `Evalve result:` line:
 
 ```bash
 EXP_ID=$(curl -sS -H "Authorization: Bearer $KITARU_API_KEY" "$E/$LOOP_ID" | jq -r '.experiments[0].experiment_id')

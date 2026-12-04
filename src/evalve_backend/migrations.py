@@ -144,8 +144,8 @@ MIGRATIONS = (
             ) ORDER BY t.attempt DESC LIMIT 1
         ) WHERE r.run_id IS NOT NULL AND r.result IS NULL;
     """),
-    # The Loop rules of ADR 0010, released as one version (sc-632). It changes no stored Loop: no Loop of the
-    # earlier rules is carried over, because the deployment is built new after the release.
+    # The Loop rules of ADR 0010, released as one version (sc-632). It converts no stored Loop: the deployment
+    # is built new after the release. On a database with a Loop of the earlier rules, the new CHECK can fail.
     (6, """
         ALTER TABLE loops DROP CONSTRAINT loops_check;
         ALTER TABLE loops ADD CONSTRAINT loops_check CHECK (

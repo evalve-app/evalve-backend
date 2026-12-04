@@ -56,7 +56,7 @@ The check starts approximately fifteen Runs on the Kitaru worker. Tell the Teamm
 
 **The rules under test** (ADR 0010):
 
-- **The target is fixed at the start.** The start call can give `target`, a mean pass^k from 0 to 1. With no target, the backend uses `1.0` (100%). `setup.target` in the status shows it. No call sets or changes the target after the start.
+- **The target is fixed at the start.** The start call can give `target`, a mean pass^k from 0 to 1. With no target, the backend uses 100%. `setup.target` in the status shows it, as `"1"`. No call sets or changes the target after the start.
 - **Each Experiment gets `n` complete Runs.** A Run has no colour: its `outcome` is `complete` or `incomplete`. A failed session does not end an Experiment. After its `n` Runs, the mean pass^k of the Experiment decides. The target comparison rounds the mean and the target to two decimals.
 - **After the Control Experiment, the Loop does not wait for a person.** When the mean of the Control Experiment reaches the target, the Loop ends as `completed` / `already_passing`. Else `next.action` becomes `needs_change` at once, with `needs.experiment: 1` and `needs.idle_deadline` 24 hours after the last Control Run.
 - **An Experiment that reaches the target gets confirmation.** Its `state` becomes `confirming`, and it gets `n` new Runs. It passes only when the mean of the new Runs alone also reaches the target. Then `state` is `passed`, and the Loop ends as `completed` / `passed`. Else `state` is `not_passed`, and the Loop asks for the next change.
@@ -74,22 +74,22 @@ The check starts approximately fifteen Runs on the Kitaru worker. Tell the Teamm
 | `allowed_models` | `[]` |
 | `n` | `1` |
 | `k` | `1` |
-| `target` | Do not send it. The backend uses `1.0`. |
+| `target` | Do not send it. The backend uses 100% (`"1"`). |
 | `max_experiments` | `2` |
 | `budget_usd` | The Run estimate multiplied by 6 |
 
 With `n: 1`, each Experiment and each confirmation is one Run, so the check stays small. With these values, the stop under test ends the Loop, unless a Run costs much more than its Run estimate. The start result has `worst_case.runs: 5`: one Control Run, and one Run and one confirmation Run for each of the two Experiments.
 
-**The Run estimate.** The Evalve backend estimates the cost of each Run before it starts the Run. Read the Run estimate of a fixture set in `experiments[0].runs[0].estimated_cost_usd`, in the result of a start or of a status call. For the first Loop on a fixture set, you do not know the Run estimate. Ask the Teammate for a budget that is sufficient for four Runs.
+**The Run estimate.** The Evalve backend estimates the cost of each Run before it starts the Run. Read the Run estimate of a fixture set in `experiments[0].runs[0].estimated_cost_usd`, in the result of a start or of a status call. For the first Loop on a fixture set, you do not know the Run estimate. Ask the Teammate for a budget that is sufficient for six Runs.
 
 **If the start returns a refusal text:**
 
 - "No cost is recorded for this cohort on this agent version. Provide control_estimate_usd." Add `control_estimate_usd` with an estimate from the Teammate. Then start again.
-- "The next replay was estimated at $… and would exceed the budget." The budget is too small. The text gives the Run estimate. Start again with a larger budget and a sequence number. The Evalve backend keeps the Loop that it refused (see row 10).
+- "The next replay was estimated at $… and would exceed the budget." The budget is too small. The text gives the Run estimate. Start again with a larger budget and a sequence number. The Evalve backend keeps no Loop of a refused start (see row 10).
 
 **If a Loop other than Loop B ends with `budget_reached`.** The Runs cost more than the Run estimate, or retry Runs used the budget. Record the Loop as an observation. Start the Loop again with a larger budget and a sequence number.
 
-**The status call moves the Loop.** Each `evalve_loop_status` call from the Loop owner moves a `running` Loop one step forward. No tool waits. Call `evalve_loop_status` each minute until the result shows the expected values.
+**The status call drives the Loop.** Each `evalve_loop_status` call from the Loop owner does one step of a `running` Loop: it collects a finished Run or starts the next Run. No tool waits. Call `evalve_loop_status` each minute until the result shows the expected values.
 
 **Tool results.** A tool returns the JSON of the backend route. For a refusal, the tool returns the refusal text only, with no status code. The text identifies the refusal. If a result starts with a line about versions, install the correct version of the Evalve MCP.
 
@@ -118,7 +118,7 @@ Use the set that fails. Use the setup values of the table, with `max_experiments
 
 Each proposal in this Loop must be a system prompt that does not correct the failed cases. The two prompts must be different from each other.
 
-1. Call `evalve_loop_start` with the name `sc-345 A <date>`. **Expected:** `status` is `running`, `next.action` is `collect`, and `setup.target` is `1.0`. Record `loop_id`.
+1. Call `evalve_loop_start` with the name `sc-345 A <date>`. **Expected:** `status` is `running`, `next.action` is `collect`, and `setup.target` is `"1"`. Record `loop_id`.
 2. Record the Run estimate from `experiments[0].runs[0].estimated_cost_usd`. Loop B needs it.
 3. Call `evalve_loop_status` each minute. **Expected:** `status` stays `running`, and `next.action` becomes `needs_change` with `needs.experiment: 1`. `experiments[0].state` is `complete`, and `experiments[0].mean` rounds to less than `1.00`. `needs.idle_deadline` is set. No step between the Control Run and `needs_change` asks for a target.
 4. Call `evalve_loop_propose_experiment` with `experiment: 1`, a `change` sentence and the first `system_prompt`. **Expected:** the result has an `experiment_id`.
@@ -193,7 +193,7 @@ If a Run ended before your cancel, the status of the Kitaru run is `completed`. 
 
 Use the set that passes. Use the setup values of the table. Do not send `target`: this Loop shows that the default target of 100% applies.
 
-1. Call `evalve_loop_start` with the name `sc-345 D <date>`. **Expected:** `status` is `running`, `next.action` is `collect`, and `setup.target` is `1.0`. Record `loop_id`.
+1. Call `evalve_loop_start` with the name `sc-345 D <date>`. **Expected:** `status` is `running`, `next.action` is `collect`, and `setup.target` is `"1"`. Record `loop_id`.
 2. Call `evalve_loop_status` each minute. **Expected for row 5:** `status` is `completed`, `outcome` is `already_passing`, and `runs.used` is `1`. `experiments[0].mean` is `1` or rounds to `1.00`. The Control Experiment gets no confirmation, and the Loop has no Experiment 1.
 3. Do the three proofs.
 
@@ -232,7 +232,7 @@ Use the set that fails. Use the setup values of the table. You also need the sys
 1. Call `evalve_loop_start` with the name `sc-345 F <date>`. **Expected:** `status` is `running`, and `next.action` is `collect`. Record `loop_id`.
 2. Call `evalve_loop_status` each minute. **Expected:** `next.action` becomes `needs_change` with `needs.experiment: 1`.
 3. Call `evalve_loop_propose_experiment` with `experiment: 1`, a `change` sentence and the `system_prompt` that passes. **Expected:** the result has an `experiment_id`, and `base_experiment` is `0`.
-4. Call `evalve_loop_status` each minute. **Expected:** after the first Run of Experiment 1, `experiments[1].state` is `confirming`, and `next.action` is `replay` or `collect` with `experiment: 1`: the confirmation Run. The Loop is still `running`: one good Run does not pass.
+4. Call `evalve_loop_status` each minute. **Expected:** after the first Run of Experiment 1, `experiments[1].state` is `confirming`, and `next.action` is `replay` or `collect` with `experiment: 1`: the confirmation Run. The Loop is still `running`: a mean that reaches the target on the first Runs alone does not pass.
 5. Call `evalve_loop_status` each minute. **Expected for row 4:** `status` is `completed`, and `outcome` is `passed`. `experiments[1].state` is `passed`, and `experiments[1].runs` has two complete Runs. `winner.experiment` is `1`. `winner.mean` is the mean of the first Run, and `winner.confirmation_mean` is the mean of the confirmation Run alone. Both reach `setup.target`.
 6. Do the three proofs.
 
@@ -290,7 +290,7 @@ Do these three proofs for each Loop that shows one of rows 1 to 6. Do them only 
 
 2. **Expected:** `status` and `outcome` are the same as in the result of `evalve_loop_status`.
 
-Do not make this call on a `running` Loop. A call from the Loop owner moves the Loop.
+Do not make this call on a `running` Loop. A call from the Loop owner drives the Loop.
 
 ## Row 7: the wait limit
 
