@@ -1,15 +1,11 @@
 # Live check: one Loop on the AWS Kitaru server
 
-> **Version scope: releases before SC-609 and the Loop-rules epic.** This is a historical runbook for
-> the green-Run API and its dashboard description format. The start example uses the removed
-> `required_consecutive_greens` and `max_runs` settings. Use a matching released backend, Evalve MCP,
-> and dashboard from before the epic; do not run these steps against checkouts containing SC-609 or the
-> Loop-rules release. See [Loop start settings](../../README.md#loop-start-settings) for the current
-> contract. Its live check must use the completed scoring and dashboard behavior of the shared release.
+> **Version scope: backend 0.6.0 and later**, with the Loop rules of ADR 0010. For a release before
+> 0.6.0, use the version of this file at the tag of that release.
 
 This checks the last two acceptance criteria of sc-268, which need a real Kitaru server:
 
-1. With the backend run locally against the AWS Kitaru server, a one-green Loop ends in `completed`, and the dashboard still shows it.
+1. With the backend run locally against the AWS Kitaru server, a Loop whose Control Experiment reaches the default target ends in `completed`, and the dashboard still shows it.
 2. Kitaru behaves as the Loop steps assume. Part A lists each behaviour.
 
 The tests cover everything else with a fake Kitaru. Use your own Kitaru key. The backend never stores it, and it must not go into notes, tickets or screenshots.
@@ -19,7 +15,7 @@ The tests cover everything else with a fake Kitaru. Use your own Kitaru key. The
 - `KITARU_URL`: the AWS Kitaru server, for example `https://kitaru.example.com`, with no trailing slash.
 - `KITARU_API_KEY`: your own Kitaru API key (`KITKEY_...`).
 - A Kitaru worker connected to that server, so that runs actually execute.
-- A cohort version whose agent already passes its evaluators. This makes the Loop end after one green Run. You need:
+- A cohort version on which the agent already passes its evaluators, on each session in each Run. The Loop has no `target` in its start call, so the backend uses 100% (`1.0`). When the Control Experiment reaches it, the Loop ends with no change and no confirmation. You need:
   - the cohort version ID (a UUID),
   - one evaluator reference (`name@version`) that passes on it,
   - your project's replay tool policy. It must not use `passthrough`, because v1 refuses live tools. The Evalve backend permits only the type `static`, and the type `history` with the scope `baseline`.
@@ -66,7 +62,7 @@ A4 and A5 come after the Loop, because they need a finished run.
 
 ## Part B: run the backend locally against AWS
 
-From the `evalve-backend` checkout, on the branch `jack/sc-268/loop-steps`:
+From the `evalve-backend` checkout, at the tag of the release under test (for example `v0.6.0`):
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e .
@@ -90,7 +86,7 @@ curl -sS -H "Authorization: Bearer $KITARU_API_KEY" http://127.0.0.1:8100/evalve
 
 ## Part C: one Loop
 
-**C1. Start the Loop.** `required_consecutive_greens: 1` makes one green Run enough. Put your project's tool policy in `tool_policy`:
+**C1. Start the Loop.** `n: 1` and `k: 1` give the Control Experiment one Run. The body has no `target`, so the target is 100%, fixed at the start. Put your project's tool policy in `tool_policy`:
 
 ```bash
 E=http://127.0.0.1:8100/evalve/v1/loops
@@ -101,13 +97,13 @@ LOOP=$(curl -sS -X POST "$E" -H "Authorization: Bearer $KITARU_API_KEY" -H "Idem
     \"evaluators\": [{\"ref\": \"$EVALUATOR@$EVALUATOR_VERSION\"}],
     \"tool_policy\": {\"default\": {\"type\": \"history\", \"scope\": \"baseline\", \"on_miss\": \"fail\"}},
     \"allowed_changes\": [\"system_prompt\"], \"allowed_models\": [],
-    \"required_consecutive_greens\": 1, \"max_runs\": 3, \"budget_usd\": \"1.00\"
+    \"n\": 1, \"k\": 1, \"max_experiments\": 1, \"budget_usd\": \"1.00\"
   }")
-echo "$LOOP" | jq '{loop_id, status, next: .next.action, detail}'
+echo "$LOOP" | jq '{loop_id, status, next: .next.action, target: .setup.target, worst_case, detail}'
 LOOP_ID=$(echo "$LOOP" | jq -r .loop_id)
 ```
 
-You should see `status: running` and `next: collect`. A `422` explains what to fix, for example "Provide control_estimate_usd" when the cohort has no recorded cost. Add `"control_estimate_usd": "0.50"` in that case.
+You should see `status: running`, `next: collect` and `target: "1.0"`. `worst_case.runs` is `3`: the Control Run, and one Run and one confirmation Run for the one allowed Experiment. A `422` explains what to fix, for example "Provide control_estimate_usd" when the cohort has no recorded cost. Add `"control_estimate_usd": "0.50"` in that case.
 
 **C2. Poll until the Loop ends.** Each status call moves the Loop one step:
 
@@ -120,13 +116,13 @@ while :; do
 done
 ```
 
-**Pass:** the last line shows `"status":"completed","outcome":"already_passing"`.
+**Pass:** the last line shows `"status":"completed","outcome":"already_passing"`. The Loop did not wait for a person after the Control Experiment, and it ran no confirmation: the Control Experiment gets none.
 
-If the Run comes back red or incomplete instead, the Loop asks for a change. That still exercises the steps, but it isn't the one-green check. Pick a cohort and evaluator that pass, then start again.
+If a session fails in the Control Run, the mean is below 100%, and the Loop asks for the first change at once (`next: needs_change`). That still exercises the steps, but it isn't this check. Cancel the Loop, pick a cohort and evaluator that pass, then start again. An incomplete Run gets a retry.
 
-**C3. The dashboard still shows it.** Open the Evalve dashboard on the AWS deployment and find the agent's experiment named `evalve-<loop_id>-exp-0`. **Pass:** the dashboard lists the Loop with its settings and a finished result.
+**C3. The dashboard still shows it.** The dashboard reads the Loop from the backend that it is connected to, so this step needs the released backend on the AWS deployment. Run C1 and C2 against `https://<host>/evalve/v1/loops` instead of the local backend, or skip C3 and write "not checked". Open the Evalve dashboard and find the Loop by its name. **Pass:** the Loop page shows its settings with the target of 100%, the Control Experiment with its mean, and the outcome `already_passing`.
 
-You can also look at the experiment's description in Kitaru. It must end with an `Evalve result:` line whose `status` is `stop_success`:
+You can also look at the experiment's description in Kitaru. It is one line, `Round 0: <change>`. The backend writes no `Evalve loop:` or `Evalve result:` line:
 
 ```bash
 EXP_ID=$(curl -sS -H "Authorization: Bearer $KITARU_API_KEY" "$E/$LOOP_ID" | jq -r '.experiments[0].experiment_id')

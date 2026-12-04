@@ -67,12 +67,11 @@ Start retries keep the same `Idempotency-Key` and settings. A retry with omitted
 value and original projection without another preflight. Adding an explicit `n` to that retry changes
 the input and gets `409`, even if it matches the value that preflight chose.
 
-This is SC-609 of the Loop-rules epic, released together with its follow-up stories. SC-611 gives
-[each Experiment its `n` Runs](#each-experiment-gets-n-runs-and-a-mean-passk) and SC-646 fixes
-[the target at start](#the-fixed-start-time-target). SC-613 adds [confirmation](#confirmation-before-a-pass),
-and SC-616 gives [how a Loop stops](#how-a-loop-stops). The new settings and outcome need a fresh database; this
-change does not convert saved Loops from the previous rules. Migration 6 is the epic's one
-unreleased schema migration; later stories extend it before the shared release.
+Version 0.6.0 releases these Loop rules (ADR 0010) together with
+[each Experiment's `n` Runs](#each-experiment-gets-n-runs-and-a-mean-passk),
+[the target at start](#the-fixed-start-time-target), [confirmation](#confirmation-before-a-pass) and
+[how a Loop stops](#how-a-loop-stops). Its one schema migration, version 6, changes no stored Loop. The
+new settings and outcomes need a fresh database: a Loop of the earlier rules is not converted.
 
 ### Each Experiment gets n Runs and a mean pass^k
 
@@ -449,10 +448,10 @@ curl -H "Authorization: Bearer $KITARU_API_KEY" http://127.0.0.1:8100/evalve/v1/
 
 `evalve down` stops the server and takes a final snapshot of the PostgreSQL instance before destroying the infrastructure. The snapshot includes the separate `evalve` database alongside Kitaru's database. Restoring from that snapshot recovers the Loop state committed when the snapshot was taken. When the backend starts, it applies only schema versions missing from the restored database.
 
-That restore requires compatible Loop rules. The shared Loop-rules release requires a fresh database;
-do not restore a snapshot containing Loops from before that release into it. The historical
-[end state check](docs/runbooks/loop-ends-check.md) and [live check](docs/runbooks/loop-steps-live-check.md)
-apply only to releases with the earlier green-Run rules, as their version-scope notes explain.
+That restore requires compatible Loop rules. Version 0.6.0 (the Loop rules of ADR 0010) needs a fresh
+database: do not restore a snapshot from a release before 0.6.0 into it. The
+[end state check](docs/runbooks/loop-ends-check.md) and the [live check](docs/runbooks/loop-steps-live-check.md)
+apply to 0.6.0 and later.
 
 ## Tests
 
