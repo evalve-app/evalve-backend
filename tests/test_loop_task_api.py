@@ -211,7 +211,7 @@ class LoopTaskPollTest(unittest.TestCase):
         self.add_task()
         bodies = ('{"contract_version": ', "{}", '{"contract_version": "1"}', '{"contract_version": 1, "last": "no"}',
                   "[]", '{"contract_version": -1}',
-                  '{"contract_version": 1099511627776}')
+                  '{"contract_version": 1099511627776}', b'{"contract_version": 1, "last": "\xff"}')
         for body in bodies:
             with self.subTest(body=body):
                 headers = {"Content-Type": "application/json"}

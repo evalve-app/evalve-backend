@@ -21,6 +21,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from evalve_backend import loop_models as models, loop_rules
 from evalve_backend.auth import Account, Credential, request_credential, require_account, verify_account
@@ -45,6 +46,13 @@ class LoopRoute(APIRoute):
                 await self.check_caller(request, problem)
                 location = ".".join(str(part) for part in problem["loc"])
                 raise HTTPException(422, f"Invalid or missing input at {location}.") from None
+            except StarletteHTTPException as error:
+                if error.status_code != 400 or not isinstance(error.__cause__, UnicodeDecodeError):
+                    raise
+                # FastAPI gives a 400 of Starlette to a JSON body that is not UTF-8, before each dependency.
+                # The body is not JSON, so the caller gets the same checks and the same 422 as for `json_invalid`.
+                await self.check_caller(request, {"type": "json_invalid"})
+                raise HTTPException(422, "Invalid or missing input at body.") from None
             response.headers["Cache-Control"] = "no-store"
             return response
 

@@ -184,6 +184,22 @@ class DraftPrRecordTest(StepsTest):
         missing = f"{LOOPS}/00000000-0000-4000-8000-000000000000/draft-pr"
         self.assertEqual(self.api.put(missing, headers=OWNER | json_type, content=b'{').status_code, 404)
 
+    def test_a_json_body_that_is_not_utf8_gets_the_checks_of_a_body_that_is_not_json(self):
+        loop_id = self.passed()
+        url = f"{LOOPS}/{loop_id}/draft-pr"
+        json_type = {"Content-Type": "application/json"}
+        body = b'{"state": "failed", "reason": "\xff"}'
+        for headers in (TEAMMATE, SESSION):
+            with self.subTest(headers=headers):
+                reply = self.api.put(url, headers=headers | json_type, content=body)
+                self.assertEqual((reply.status_code, reply.json()), (403, ONLY_OWNER))
+        reply = self.api.put(url, headers=OWNER | json_type, content=body)
+        self.assertEqual((reply.status_code, reply.json()), (422, {"detail": "Invalid or missing input at body."}))
+        self.assertEqual(self.api.put(url, headers=json_type, content=body).status_code, 401)
+        missing = f"{LOOPS}/00000000-0000-4000-8000-000000000000/draft-pr"
+        self.assertEqual(self.api.put(missing, headers=OWNER | json_type, content=body).status_code, 404)
+        self.assertIsNone(self.status(loop_id)["draft_pr"])
+
     def test_a_passed_loop_that_was_stored_before_the_start_field_refuses_a_report(self):
         loop_id = self.passed()
         del self.store._loops[loop_id]["config"]["draft_pr"]
