@@ -153,6 +153,9 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(field, schemas["LoopSetup"]["properties"])
         self.assertIn("override", schemas["WinningChange"]["properties"])
         self.assertIn("session_id", schemas["ExperimentSession"]["properties"])
+        for field in ("proposed_edit", "base_experiment", "runs", "number", "change", "mean"):
+            self.assertIn(field, schemas["ExperimentSummary"]["properties"])
+        self.assertIn("agent_version_id", schemas["RunSummary"]["properties"])
         self.assertIn("state", schemas["DraftPrRecord"]["properties"])
         self.assertIn("reason", schemas["DraftPrRecord"]["properties"])
 

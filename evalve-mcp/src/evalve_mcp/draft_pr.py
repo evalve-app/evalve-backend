@@ -56,6 +56,8 @@ def draft_pr_instruction(status: dict) -> str:
     agent_name = status.get("agent_name") or status["agent_id"]
     override = winner.get("override") or {}
     model = override.get("model")
+    prompt_changed = _changed(status, "system_prompt", _control_prompt(setup, control))
+    model_changed = _changed(status, "model", setup.get("control_model"))
 
     parts = ["DRAFT PR INSTRUCTION", _intro(loop_id)]
     record = status.get("draft_pr")
@@ -63,21 +65,48 @@ def draft_pr_instruction(status: dict) -> str:
         parts.append(RETRY.format(reason=record.get("reason") or "none given"))
     parts.append(STEPS.format(branch=branch, source_commit=source_commit))
 
-    if "system_prompt" in override:
-        if model:
+    if prompt_changed:
+        if model_changed:
             parts.append(PROMPT_AND_MODEL.format(model=model))
     else:
-        parts.append(NO_PROMPT_CHANGE.format(model=f" (it changed the model to `{model}`)" if model else ""))
+        parts.append(NO_PROMPT_CHANGE.format(model=f" (it changed the model to `{model}`)" if model_changed else ""))
 
     parts.append(_prompt("CONTROL PROMPT", _control_prompt(setup, control)))
-    if "system_prompt" in override:
+    if prompt_changed:
         parts.append(_prompt("WINNING PROMPT", override["system_prompt"]))
 
     title = f"Evalve Loop: {agent_name}, {loop_id}"
     parts.append(f"PR title:\n{title}")
     parts.append("PR body (fill the values as written; you write only the two parts marked WRITE):\n"
-                 + _body(status, setup, winner, experiments, control, agent_name, model, "system_prompt" in override))
+                 + _body(status, setup, winner, experiments, control, agent_name, model if model_changed else None, prompt_changed))
     return "\n\n".join(parts)
+
+
+def _changed(status: dict, field: str, control_value: str | None) -> bool:
+    """Whether the Winner changed `system_prompt` or `model` from the Control.
+
+    The override of a Winner holds the full prompt and model pair, with the Control value in the field that
+    no edit changed, so the key alone says nothing. The edits along the chain of base Experiments say what was
+    changed. An Experiment from before the edits were recorded has a sparse override, where the key is the change.
+    """
+    winner = status["winner"]
+    value = (winner.get("override") or {}).get(field)
+    if value is None:
+        return False
+    by_number = {item["number"]: item for item in status.get("experiments") or []}
+    number, seen, changed = winner["experiment"], set(), None
+    while number not in (None, 0) and number in by_number and number not in seen:
+        seen.add(number)
+        edit = by_number[number].get("proposed_edit")
+        if edit is None:
+            changed = True
+            break
+        changed = changed or field in edit
+        number = by_number[number].get("base_experiment")
+    if changed is None:
+        changed = True
+    # An edit can put the Control value back. The Control value is not always in the status.
+    return changed and (control_value is None or value.strip() != control_value.strip())
 
 
 def _intro(loop_id: str) -> str:
@@ -100,13 +129,21 @@ def _prompt(label: str, prompt: str | None) -> str:
     return f"{label} (in full):\n-----BEGIN {label}-----\n{prompt}\n-----END {label}-----"
 
 
+def _agent_version_id(setup: dict, control: dict) -> str:
+    """The exact id that the Control Runs used. `setup.agent_version` is only the reference that the Teammate gave."""
+    for run in control.get("runs") or []:
+        if run.get("agent_version_id"):
+            return run["agent_version_id"]
+    return setup.get("agent_version") or "not recorded in the Loop status"
+
+
 def _body(status, setup, winner, experiments, control, agent_name, model, prompt_changed) -> str:
     sessions = [row["session_id"] for row in control.get("sessions") or []]
     evaluators = [item["ref"] for item in setup.get("evaluators") or []]
     lines = [
         f"**Loop:** {setup['name']} ({status['loop_id']})",
-        f"**Agent:** {agent_name} (id {status['agent_id']}), agent version id "
-        f"{setup.get('agent_version') or 'not recorded in the Loop status'}, built commit {status['source_commit']}",
+        f"**Agent:** {agent_name} (id {status['agent_id']}), agent version id {_agent_version_id(setup, control)}, "
+        f"built commit {status['source_commit']}",
         f"**Cohort:** cohort version id {setup['cohort_version_id']}, {len(sessions)} sessions. "
         "Put the session ids in a collapsed `<details>` list:",
         "  " + ", ".join(sessions),

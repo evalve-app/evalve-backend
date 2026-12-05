@@ -12,6 +12,9 @@ COMMIT = "a" * 40
 CONTROL_PROMPT = "You are a tutor. Answer in one line."
 WINNING_PROMPT = "You are a tutor. Answer in one line and cite the policy."
 
+CONTROL_MODEL = "gpt-4o-mini"
+WINNER_OVERRIDE = {"system_prompt": WINNING_PROMPT, "model": CONTROL_MODEL}
+
 PASSED = {
     "loop_id": "loop-1", "name": "Refund policy", "agent_id": "agent-1", "agent_name": "studybot",
     "status": "completed", "outcome": "passed", "owner_account_id": "account-1", "source_commit": COMMIT,
@@ -20,12 +23,17 @@ PASSED = {
         "name": "Refund policy", "draft_pr": True, "agent_version": "version-7", "cohort_version_id": "cohort-1",
         "control_prompt": CONTROL_PROMPT, "target": "1.0", "evaluators": [{"ref": "policy"}, {"ref": "tone"}],
     },
-    "winner": {"experiment": 2, "mean": "1.0000", "confirmation_mean": "1.0000", "override": {"system_prompt": WINNING_PROMPT}},
+    # The backend gives each new Experiment the full prompt and model pair: the edit and the Control value.
+    "winner": {"experiment": 2, "mean": "1.0000", "confirmation_mean": "1.0000", "override": WINNER_OVERRIDE},
     "experiments": [
         {"number": 0, "change": "Control", "mean": "0.5000", "override": {},
-         "sessions": [{"session_id": "s-1"}, {"session_id": "s-2"}]},
-        {"number": 1, "change": "Say the policy name.", "mean": "0.7500", "override": {}},
-        {"number": 2, "change": "Cite the policy.", "mean": "1.0000", "override": {"system_prompt": WINNING_PROMPT}},
+         "sessions": [{"session_id": "s-1"}, {"session_id": "s-2"}],
+         "runs": [{"number": 1, "agent_version_id": "version-id-7"}]},
+        {"number": 1, "change": "Say the policy name.", "mean": "0.7500", "base_experiment": 0,
+         "override": {"system_prompt": "Say the policy name.", "model": CONTROL_MODEL},
+         "proposed_edit": {"system_prompt": "Say the policy name."}},
+        {"number": 2, "change": "Cite the policy.", "mean": "1.0000", "base_experiment": 1,
+         "override": WINNER_OVERRIDE, "proposed_edit": {"system_prompt": WINNING_PROMPT}},
     ],
 }
 
@@ -49,7 +57,7 @@ class InstructionTest(unittest.IsolatedAsyncioTestCase):
         for fact in (
             "evalve-loop-loop-1", COMMIT, CONTROL_PROMPT, WINNING_PROMPT, "git worktree", "gh pr create --draft",
             "evalve_loop_record_draft_pr", "Evalve Loop: studybot, loop-1", "**Loop:** Refund policy (loop-1)",
-            "agent version id version-7", f"built commit {COMMIT}", "cohort version id cohort-1, 2 sessions",
+            "agent version id version-id-7", f"built commit {COMMIT}", "cohort version id cohort-1, 2 sessions",
             "s-1, s-2", "**Evaluators:** policy, tone", "Winner is Experiment 2", "Control Experiment 0.5000",
             "Winner 1.0000", "Target: 1.0", "WRITE a short summary", "Experiment 1: Say the policy name., mean pass^k 0.7500",
             "WRITE a few sentences", "`not_created`", "`failed`", "Do not make a second PR",
@@ -57,17 +65,44 @@ class InstructionTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(fact, instruction)
         self.assertEqual([request.url.path for request in fake.requests], ["/evalve/v1/loops/loop-1", "/evalve/v1/me"])
 
+    async def test_a_prompt_only_winner_with_the_full_pair_does_not_claim_a_model_change(self):
+        reply, _ = await status_text(answer(body=PASSED), answer(body=ACCOUNT))
+        for words in ("changed the model", "changes the prompt only", "also changed the model"):
+            self.assertNotIn(words, reply)
+        self.assertIn("WINNING PROMPT (in full)", reply)
+
     async def test_a_prompt_and_model_winner_says_the_pr_changes_the_prompt_only_and_names_the_model(self):
-        winner = PASSED["winner"] | {"override": {"system_prompt": WINNING_PROMPT, "model": "gpt-4o"}}
-        reply, _ = await status_text(answer(body=with_(winner=winner)), answer(body=ACCOUNT))
+        override = {"system_prompt": WINNING_PROMPT, "model": "gpt-4o"}
+        experiments = [
+            *PASSED["experiments"][:1],
+            {"number": 1, "change": "Use gpt-4o.", "mean": "0.7", "base_experiment": 0,
+             "override": {"system_prompt": CONTROL_PROMPT, "model": "gpt-4o"}, "proposed_edit": {"model": "gpt-4o"}},
+            {"number": 2, "change": "Cite the policy.", "mean": "1.0", "base_experiment": 1,
+             "override": override, "proposed_edit": {"system_prompt": WINNING_PROMPT}},
+        ]
+        winner = PASSED["winner"] | {"override": override}
+        reply, _ = await status_text(answer(body=with_(winner=winner, experiments=experiments)), answer(body=ACCOUNT))
         for words in ("changed the prompt and the model (`gpt-4o`)", "changes the prompt only", "body must name the model"):
             self.assertIn(words, reply)
 
-    async def test_a_model_only_winner_says_to_report_not_created(self):
-        winner = PASSED["winner"] | {"override": {"model": "gpt-4o"}}
-        reply, _ = await status_text(answer(body=with_(winner=winner)), answer(body=ACCOUNT))
+    async def test_a_model_only_winner_with_the_full_pair_says_to_report_not_created(self):
+        override = {"system_prompt": CONTROL_PROMPT, "model": "gpt-4o"}
+        experiments = [
+            PASSED["experiments"][0],
+            {"number": 1, "change": "Use gpt-4o.", "mean": "1.0", "base_experiment": 0,
+             "override": override, "proposed_edit": {"model": "gpt-4o"}},
+        ]
+        winner = PASSED["winner"] | {"experiment": 1, "override": override}
+        reply, _ = await status_text(answer(body=with_(winner=winner, experiments=experiments)), answer(body=ACCOUNT))
         self.assertIn("The Winner has no prompt change (it changed the model to `gpt-4o`)", reply)
         self.assertNotIn("WINNING PROMPT", reply)
+
+    async def test_a_winner_from_before_edits_were_recorded_has_a_sparse_override_where_the_key_is_the_change(self):
+        experiments = [PASSED["experiments"][0], {"number": 2, "change": "Cite.", "mean": "1.0", "override": {"system_prompt": WINNING_PROMPT}}]
+        winner = PASSED["winner"] | {"override": {"system_prompt": WINNING_PROMPT}}
+        reply, _ = await status_text(answer(body=with_(winner=winner, experiments=experiments)), answer(body=ACCOUNT))
+        self.assertIn("WINNING PROMPT (in full)", reply)
+        self.assertNotIn("also changed the model", reply)
 
     async def test_a_missing_control_prompt_falls_back_to_the_control_experiment_and_then_to_the_code(self):
         setup = PASSED["setup"] | {"control_prompt": None}
@@ -77,9 +112,14 @@ class InstructionTest(unittest.IsolatedAsyncioTestCase):
         reply, _ = await status_text(answer(body=with_(setup=setup)), answer(body=ACCOUNT))
         self.assertIn("CONTROL PROMPT: not given in the Loop. Find the current system prompt", reply)
 
-    async def test_a_missing_agent_version_is_not_invented(self):
-        setup = PASSED["setup"] | {"agent_version": None}
+    async def test_the_agent_version_id_comes_from_a_control_run_and_is_never_invented(self):
+        setup = PASSED["setup"] | {"agent_version": "studybot@7"}
         reply, _ = await status_text(answer(body=with_(setup=setup)), answer(body=ACCOUNT))
+        self.assertIn("agent version id version-id-7,", reply)
+        experiments = [PASSED["experiments"][0] | {"runs": []}, *PASSED["experiments"][1:]]
+        reply, _ = await status_text(answer(body=with_(setup=setup, experiments=experiments)), answer(body=ACCOUNT))
+        self.assertIn("agent version id studybot@7,", reply)
+        reply, _ = await status_text(answer(body=with_(setup=PASSED["setup"] | {"agent_version": None}, experiments=experiments)), answer(body=ACCOUNT))
         self.assertIn("agent version id not recorded in the Loop status", reply)
 
     async def test_a_failed_record_gives_the_instruction_again_with_its_reason(self):
