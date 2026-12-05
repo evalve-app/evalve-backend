@@ -229,17 +229,19 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     if capabilities.get("tool_policies") is False:
         # Live tools are refused before preflight, so every policy here needs tool policy support.
         raise PreflightRejected("The selected agent version cannot apply the configured tool policy.")
-    evaluators, parents = await _evaluators(api, cfg, agent_id)
-    estimate = _estimate(cfg, version, members)
     ref = f"{agent_id}@{version['version']}"
     # The refusals name the agent version as the setup names it, so the caller knows which agent to build.
     named = cfg.get("agent_version") or ref
     commit = loop_tasks.source_commit(version)
     if cfg.get("draft_pr") and commit is None:
-        # The draft PR starts at this commit, so a Loop that cannot get one must not spend on a Run.
+        # The draft PR starts at this commit, so a Loop that cannot get one must not spend on a Run. This
+        # check comes before the evaluators and the estimate: a new build makes a new agent version, so
+        # the caller must not first correct the setup for this one.
         raise PreflightRejected(
             f"The agent version `{named}` records no commit, so the Loop cannot get a draft PR. "
             "Build the agent version again with the tool `evalve_agent_build`.")
+    evaluators, parents = await _evaluators(api, cfg, agent_id)
+    estimate = _estimate(cfg, version, members)
     if agent_images is not None:
         await _loop_task_checks(api, agent_images, named, version, evaluators, parents)
 

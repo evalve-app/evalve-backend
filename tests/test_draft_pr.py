@@ -51,6 +51,12 @@ class DraftPrTest(StepsTest):
         self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
         self.assertEqual(self.kitaru.requests_to("POST", r"/api/v1/experiments"), [])
 
+    def test_the_missing_commit_is_reported_before_a_missing_estimate_or_evaluator(self):
+        self.kitaru.sessions["recorded-1"]["cost"] = None
+        setup = {"draft_pr": True, "control_estimate_usd": None, "evaluators": [{"ref": "policy@4"}]}
+        reply = self.start(setup)
+        self.assertEqual((reply.status_code, reply.json()), (422, {"detail": NO_COMMIT}))
+
     def test_the_refusal_names_the_agent_version_as_the_setup_names_it(self):
         reply = self.start({"draft_pr": True, "agent_version": f"{AGENT_NAME}@2"})
         self.assertEqual(reply.status_code, 422)
