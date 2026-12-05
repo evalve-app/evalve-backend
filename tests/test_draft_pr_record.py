@@ -205,6 +205,17 @@ class DraftPrRecordTest(StepsTest):
         self.assertEqual(self.refused(loop_id, FAILED | {"reason": "The push\x00 was refused."}), (422, {
             "detail": "Invalid or missing input at body.reason."}))
 
+    def test_a_reason_with_half_of_a_surrogate_pair_is_refused(self):
+        # PostgreSQL refuses such a text in jsonb. The body model refuses each string that is not valid Unicode.
+        loop_id = self.passed()
+        for reason in (rb"\ud800", rb"The push \udc00 was refused."):
+            with self.subTest(reason=reason):
+                reply = self.api.put(f"{LOOPS}/{loop_id}/draft-pr", headers=OWNER | {"Content-Type": "application/json"},
+                                     content=b'{"state": "failed", "reason": "' + reason + b'"}')
+                self.assertEqual((reply.status_code, reply.json()), (422, {
+                    "detail": "Invalid or missing input at body.reason."}))
+        self.assertIsNone(self.status(loop_id)["draft_pr"])
+
     def test_a_report_with_a_null_field_is_the_same_as_a_report_without_the_field(self):
         loop_id = self.passed()
         self.assertEqual(self.record(loop_id, NOT_CREATED).status_code, 200)
