@@ -2,6 +2,7 @@
 
 A Bearer credential of the Loop owner drives the Loop (starts a Run). A dashboard session of the
 Loop owner refreshes it: it records a finished Run and applies an end state, and it starts no Run.
+Only a Bearer credential of the Loop owner records the result of the Draft PR of a `passed` Loop.
 """
 
 import base64
@@ -20,6 +21,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from evalve_backend import loop_models as models, loop_rules
 from evalve_backend.auth import Account, Credential, request_credential, require_account, verify_account
@@ -44,6 +46,13 @@ class LoopRoute(APIRoute):
                 await self.check_caller(request, problem)
                 location = ".".join(str(part) for part in problem["loc"])
                 raise HTTPException(422, f"Invalid or missing input at {location}.") from None
+            except StarletteHTTPException as error:
+                if error.status_code != 400 or not isinstance(error.__cause__, UnicodeDecodeError):
+                    raise
+                # FastAPI gives a 400 of Starlette to a JSON body that is not UTF-8, before each dependency.
+                # The body is not JSON, so the caller gets the same checks and the same 422 as for `json_invalid`.
+                await self.check_caller(request, {"type": "json_invalid"})
+                raise HTTPException(422, "Invalid or missing input at body.") from None
             response.headers["Cache-Control"] = "no-store"
             return response
 
@@ -54,7 +63,11 @@ class LoopRoute(APIRoute):
         if problem["type"] == "json_invalid":
             # FastAPI decodes JSON before calling dependencies. Check
             # identity here, too, before returning a validation error.
-            await verify_account(request)
+            account = await verify_account(request)
+            if any(dependency.call is _reported_loop for dependency in self.dependant.dependencies):
+                # The route of the Draft PR report refuses each other caller before it reads the body.
+                caller = Caller(account, request_credential(request))
+                await _reported_loop(request.path_params["loop_id"], caller, get_store(request))
 
 
 def errors(*statuses: int) -> dict:
@@ -85,6 +98,9 @@ class Caller:
 
 
 ONLY_BEARER_DRIVES = "Only a Bearer credential can start a Run. Use the Evalve MCP."
+ONLY_OWNER_RECORDS_DRAFT_PR = (
+    "Only a Bearer credential of the Loop owner can record the result of the draft PR. Use the Evalve MCP."
+)
 
 
 def can_drive(caller: Caller, loop: dict | None) -> bool:
@@ -642,6 +658,50 @@ async def cancel_loop(loop_id: str, request: Request, caller: SignedIn, store: L
         if loop["status"] == "running":
             raise HTTPException(503, "Kitaru has not confirmed cancellation. Try again.")
     return await _detail(store, loop, request)
+
+
+async def _reported_loop(loop_id: str, caller: SignedIn, store: LoopStore) -> dict:
+    """Load the Loop of a Draft PR report and refuse each caller that cannot report.
+
+    This is a dependency, because FastAPI resolves a dependency before it checks the body. Thus a
+    different caller gets 403 also when its body has a wrong form. `LoopRoute.check_caller` calls it for a
+    body that is not JSON, which FastAPI refuses before each dependency.
+    """
+    loop = await _load(store, loop_id)
+    # The coding agent that drives the Loop makes the draft PR, so the rule for the caller is the same.
+    if not can_drive(caller, loop):
+        raise HTTPException(403, ONLY_OWNER_RECORDS_DRAFT_PR)
+    return loop
+
+
+ReportedLoop = Annotated[dict, Depends(_reported_loop)]
+
+
+@router.put("/{loop_id}/draft-pr", response_model=models.LoopDetail, responses=errors(403, 404, 409))
+async def record_draft_pr(
+    loop: ReportedLoop, body: models.DraftPrReport, request: Request, caller: SignedIn, store: LoopStore,
+):
+    """Record the result of the Draft PR of a `passed` Loop that asked for one. Repeat safely with the same body.
+
+    The coding agent of the Loop owner makes the draft PR and reports it here. The backend checks only the
+    form of the report and makes no call to GitHub. Only a Bearer credential of the Loop owner can report.
+    A record with the state `opened` or `not_created` is final. A record with the state `failed` can be
+    replaced. The Loop stays `passed`. A field that is null is the same as a field
+    that the body does not have.
+    """
+    loop_id = loop["loop_id"]
+    record = body.model_dump(exclude_none=True)
+    problem = loop_rules.draft_pr_report_problem(loop_id, record)
+    if problem is not None:
+        raise HTTPException(422, problem)
+    refusal = loop_rules.draft_pr_refusal(loop, record)
+    if refusal is None and not await to_thread(store.record_draft_pr, caller.id, loop_id, record):
+        # A different call stored a final record between the read and the write.
+        loop = await _load(store, loop_id)
+        refusal = loop_rules.draft_pr_refusal(loop, record) or loop_rules.DRAFT_PR_NOT_STORED
+    if refusal is not None:
+        raise HTTPException(409, refusal)
+    return await _detail(store, await _load(store, loop_id), request)
 
 
 @router.get("/{loop_id}/report", response_model=models.LoopReport, responses=errors(404, 409))

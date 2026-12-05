@@ -360,6 +360,148 @@
         "title": "ChangeSample",
         "type": "object"
       },
+      "DraftPrRecord": {
+        "description": "This is the report of the coding agent of the Loop owner on the Draft PR. The backend checks only its\nform, because it has no GitHub credential (ADR 0011 point 16).",
+        "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch of the draft PR: `evalve-loop-<loop_id>`. Necessary for `opened`.",
+            "title": "Branch"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-fA-F]{40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The commit at the head of the branch: 40 hexadecimal characters. Necessary for `opened`.",
+            "title": "Commit"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no draft PR. Necessary for `not_created` and `failed`. An `opened` record has none.",
+            "title": "Reason"
+          },
+          "state": {
+            "description": "`opened`: the draft PR exists. `not_created`: a draft PR must not be made, for example because the Winner has no prompt change. `failed`: an error that a later try can pass. `opened` and `not_created` are final.",
+            "enum": [
+              "opened",
+              "not_created",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_-]*/\\.*[A-Za-z0-9_-][A-Za-z0-9._-]*/pull/[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The draft PR: `https://github.com/<owner>/<repo>/pull/<number>`. Necessary for `opened`.",
+            "title": "Url"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "DraftPrRecord",
+        "type": "object"
+      },
+      "DraftPrReport": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch of the draft PR: `evalve-loop-<loop_id>`. Necessary for `opened`.",
+            "title": "Branch"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-fA-F]{40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The commit at the head of the branch: 40 hexadecimal characters. Necessary for `opened`.",
+            "title": "Commit"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why there is no draft PR. Necessary for `not_created` and `failed`. An `opened` record has none.",
+            "title": "Reason"
+          },
+          "state": {
+            "description": "`opened`: the draft PR exists. `not_created`: a draft PR must not be made, for example because the Winner has no prompt change. `failed`: an error that a later try can pass. `opened` and `not_created` are final.",
+            "enum": [
+              "opened",
+              "not_created",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_-]*/\\.*[A-Za-z0-9_-][A-Za-z0-9._-]*/pull/[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The draft PR: `https://github.com/<owner>/<repo>/pull/<number>`. Necessary for `opened`.",
+            "title": "Url"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "DraftPrReport",
+        "type": "object"
+      },
       "EvaluationEvidence": {
         "description": "The evaluation of one evaluator for one session: each result that the evaluator wrote, combined.",
         "properties": {
@@ -1030,6 +1172,17 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "draft_pr": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftPrRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stored report on the Draft PR. Null until the coding agent of the Loop owner reports. Thus it stays null for a Loop that is not `passed` or that did not ask for a draft PR. The Loop stays `passed` for each report."
           },
           "experiments": {
             "items": {
@@ -1789,6 +1942,17 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "draft_pr": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DraftPrRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stored report on the Draft PR. Null until the coding agent of the Loop owner reports. Thus it stays null for a Loop that is not `passed` or that did not ask for a draft PR. The Loop stays `passed` for each report."
           },
           "experiments": {
             "items": {
@@ -3812,6 +3976,118 @@
           }
         ],
         "summary": "Cancel Loop",
+        "tags": [
+          "Loops"
+        ]
+      }
+    },
+    "/evalve/v1/loops/{loop_id}/draft-pr": {
+      "put": {
+        "description": "Record the result of the Draft PR of a `passed` Loop that asked for one. Repeat safely with the same body.\n\nThe coding agent of the Loop owner makes the draft PR and reports it here. The backend checks only the\nform of the report and makes no call to GitHub. Only a Bearer credential of the Loop owner can report.\nA record with the state `opened` or `not_created` is final. A record with the state `failed` can be\nreplaced. The Loop stays `passed`. A field that is null is the same as a field\nthat the body does not have.",
+        "operationId": "record_draft_pr_evalve_v1_loops__loop_id__draft_pr_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "loop_id",
+            "required": true,
+            "schema": {
+              "title": "Loop Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftPrReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoopDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "CsrfToken": [],
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Record Draft Pr",
         "tags": [
           "Loops"
         ]

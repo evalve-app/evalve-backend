@@ -170,6 +170,11 @@ MIGRATIONS = (
         ALTER TABLE experiments ADD CONSTRAINT experiments_base
             FOREIGN KEY (loop_id, base_experiment) REFERENCES experiments (loop_id, number);
     """),
+    # The column holds the report of the coding agent of the Loop owner on the Draft PR (ADR 0011, sc-678).
+    # It is NULL until a report arrives.
+    (7, """
+        ALTER TABLE loops ADD COLUMN draft_pr jsonb;
+    """),
 )
 
 

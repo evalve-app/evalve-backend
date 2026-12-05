@@ -73,8 +73,8 @@ class StepsTest(unittest.TestCase):
     def start(self, settings=None, *, key="start"):
         return self.api.post(LOOPS, headers=OWNER | {"Idempotency-Key": key}, json=START | (settings or {}))
 
-    def started(self, **settings) -> str:
-        reply = self.start(settings)
+    def started(self, *, key="start", **settings) -> str:
+        reply = self.start(settings, key=key)
         self.assertEqual(reply.status_code, 201, reply.text)
         return reply.json()["loop_id"]
 
@@ -94,10 +94,10 @@ class StepsTest(unittest.TestCase):
     def finish(self, outcome="pass", cost="0.04"):
         self.kitaru.finish(self.latest_run(), outcome, cost)
 
-    def waiting_for_a_change(self, **settings) -> str:
+    def waiting_for_a_change(self, *, key="start", **settings) -> str:
         """Start a Loop with a target and play its n Control Runs, in each of which Case 1 fails. The mean
         of the Control Experiment is 0.5, under the target, so the Loop asks for the first change."""
-        loop_id = self.started(**{"target": "0.9"} | settings)
+        loop_id = self.started(key=key, **{"target": "0.9"} | settings)
         for _ in range(settings.get("n", START["n"])):
             self.finish("fail")
             self.status(loop_id)

@@ -113,6 +113,15 @@ class Store(Protocol):
                    limit: int = 50, before: tuple[datetime, str] | None = None) -> list[dict]: ...
     def get_run(self, owner: str | None, loop_id: str, experiment: int, run: int) -> dict | None: ...
     def expire_waiting_loop(self, owner: str, loop_id: str, waiting_since: datetime, reason: str) -> bool: ...
+    def record_draft_pr(self, owner: str, loop_id: str, record: dict) -> bool:
+        """Store the report on the Draft PR of a Loop. False when the store refuses it.
+
+        The Loop must be `completed` with the outcome `passed`, and its config must have `draft_pr` true.
+        A record with the state `opened` or `not_created` is final: only the same record is accepted
+        again. A record with the state `failed` can be replaced.
+        """
+        ...
+
     def add_experiment(self, owner: str, loop_id: str, number: int, override: dict, change: str,
                        first_run: RunPlan, *, control_model: str | None = None,
                        base_experiment: int | None = None, proposed_edit: dict | None = None,
@@ -411,7 +420,7 @@ class PostgresStore:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             loop = connection.execute("""
                 SELECT id AS loop_id, owner_account_id, name, slug, agent_id, status, outcome, reason,
-                       config, preflight, pending_change, waiting_since, created_at, updated_at
+                       config, preflight, pending_change, waiting_since, draft_pr, created_at, updated_at
                 FROM loops WHERE (%s::text IS NULL OR owner_account_id = %s) AND id = %s
             """, (owner, owner, loop_id)).fetchone()
             if loop is None:
@@ -458,7 +467,7 @@ class PostgresStore:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             loops = list(connection.execute("""
                 SELECT id AS loop_id, owner_account_id, name, slug, agent_id, status, outcome, reason,
-                       config, preflight, pending_change, waiting_since, created_at, updated_at
+                       config, preflight, pending_change, waiting_since, draft_pr, created_at, updated_at
                 FROM loops
                 WHERE (%(owner)s::text IS NULL OR owner_account_id = %(owner)s)
                   AND (%(status)s::text IS NULL OR status = %(status)s)
@@ -489,6 +498,18 @@ class PostgresStore:
                                  waiting_since = NULL, pending_change = NULL, updated_at = now()
                 WHERE id = %s AND owner_account_id = %s AND status = 'running' AND waiting_since = %s
             """, (status, outcome, reason, loop_id, owner, waiting_since)).rowcount == 1
+
+    def record_draft_pr(self, owner: str, loop_id: str, record: dict) -> bool:
+        """The rule is in the WHERE clause of one UPDATE, so two reports at the same time cannot replace a
+        final record."""
+        with self._connect() as connection:
+            return connection.execute("""
+                UPDATE loops SET draft_pr = %(record)s,
+                    updated_at = CASE WHEN draft_pr IS DISTINCT FROM %(record)s THEN now() ELSE updated_at END
+                WHERE id = %(loop_id)s AND owner_account_id = %(owner)s
+                  AND status = 'completed' AND outcome = 'passed' AND config->'draft_pr' = 'true'::jsonb
+                  AND (draft_pr IS NULL OR draft_pr->>'state' = 'failed' OR draft_pr = %(record)s)
+            """, {"record": _jsonb(record), "loop_id": loop_id, "owner": owner}).rowcount == 1
 
     def add_experiment(self, owner: str, loop_id: str, number: int, override: dict, change: str,
                        first_run: RunPlan, *, control_model: str | None = None,

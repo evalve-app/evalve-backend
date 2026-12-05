@@ -15,7 +15,7 @@ Every route sits under `/evalve`, so one hostname can serve Kitaru and Evalve.
 | `POST /evalve/v1/loops/{loop_id}/task/poll` | Secret of the Loop task | The Assignments of the open Run of the Loop, for the Supervisor in the Loop task. See [The secret of a Loop task](#the-secret-of-a-loop-task). |
 | `POST /evalve/v1/agent-images/push-credential` | Kitaru credential or dashboard session | A short-lived ECR credential that can push to the one agent image repository, for `evalve build`. See [The push credential for agent images](#the-push-credential-for-agent-images). |
 
-The [Loop API contract](openapi/evalve-backend.json) covers start, list, status, Run evidence, Experiment proposals, cancellation, and the final report. Signed-in accounts can read all Loops. The list is newest first and supports an optional `owner_account_id` filter. Only the Loop owner (the account that started a Loop) can propose, cancel, drive or refresh it. A status call with a Bearer credential of the Loop owner drives the Loop: it records a finished Run and starts the next Run. A status call with a dashboard session of the Loop owner refreshes the Loop: it records a finished Run and applies an end state, and it starts no Run. A status read by another account returns stored results.
+The [Loop API contract](openapi/evalve-backend.json) covers start, list, status, Run evidence, Experiment proposals, cancellation, the final report, and the [result of the draft PR](#the-result-of-the-draft-pr). Signed-in accounts can read all Loops. The list is newest first and supports an optional `owner_account_id` filter. Only the Loop owner (the account that started a Loop) can propose, cancel, drive or refresh it, or record the result of its draft PR. A status call with a Bearer credential of the Loop owner drives the Loop: it records a finished Run and starts the next Run. A status call with a dashboard session of the Loop owner refreshes the Loop: it records a finished Run and applies an end state, and it starts no Run. A status read by another account returns stored results.
 
 Each Loop list item includes `control_mean` once Control has a reliability score. It includes `winner_mean` once a confirmed Experiment passes the Loop. That value is the Winner's initial score. Both fields are decimal strings at the same precision as the detail response, or null when unavailable.
 
@@ -61,6 +61,37 @@ The Loop status has `source_commit`, the commit that the preflight read, and `ag
 the agent at the start. `source_commit` is `null` when the agent version records no valid commit. Each
 is `null` for a Loop that started before the backend had these fields; such a Loop has
 `setup.draft_pr: false`.
+
+### The result of the draft PR
+
+The coding agent of the Loop owner makes the Draft PR and reports the result with
+`PUT /evalve/v1/loops/{loop_id}/draft-pr`. The backend stores the report on the Loop and gives it in the
+Loop status as `draft_pr`, which is `null` until a report arrives. The backend makes no call to GitHub: it
+checks only the form of the report. The Loop stays `passed` for each report. The reply is the Loop detail.
+
+The body is `{state, reason?, branch?, commit?, url?}`:
+
+| `state` | Necessary fields | Meaning |
+| --- | --- | --- |
+| `opened` | `branch`, equal to `evalve-loop-<loop_id>`; `commit`, 40 hexadecimal characters; `url`, of the form `https://github.com/<owner>/<repo>/pull/<number>`. No `reason`. | The draft PR exists. The record is final. |
+| `not_created` | `reason`, not empty | A draft PR must not be made. The record is final. |
+| `failed` | `reason`, not empty | An error that a later try can pass. A later report replaces the record. |
+
+A `not_created` or `failed` report can also have `branch`, `commit` and `url`, in the same form. The owner
+in `url` starts with a letter or a digit, and the repo is not a name of only dots. A `reason` has no NUL
+character.
+
+A field that is `null` is the same as a field that the body does not have: the backend stores neither.
+Each other difference makes a different body. For example, the same `commit` in upper case is a different
+body.
+
+- `404`: the Loop does not exist.
+- `403`: the caller is not the Loop owner, or it uses a dashboard session. Only a Bearer credential of the
+  Loop owner can report. This check comes before the check of the body, also when the body is not JSON.
+- `409`: the Loop is not `completed` with the outcome `passed`, or `setup.draft_pr` is `false`, or the
+  stored record is `opened` or `not_created` and the body is different.
+- `422`: the body does not have the form above.
+- The same body again gets `200` and changes nothing.
 
 Both a successful start (`201`) and an identical retry (`200`) return `worst_case`, in addition to the
 Loop detail. For `n = 5`, `max_experiments = 6`, and an initial Run estimate of $0.10:
@@ -326,7 +357,7 @@ The backend passes the credential to `GET /api/v1/accounts/me` on the Kitaru ser
 - **The `Authorization` header wins.** When a request has the header and the cookie, the header is the credential and the cookie is ignored. Kitaru uses the same order.
 - **Kitaru does the CSRF check.** The backend passes the cookie as a cookie, so Kitaru checks the CSRF token on every request, also on a `GET`. The backend has no CSRF check of its own. That check and the `SameSite=Lax` attribute of the cookie are the protection against cross-site requests.
 - **Only the session cookie is passed on.** The backend does not send the caller's other cookies to Kitaru, and it keeps no cookie from a Kitaru answer.
-- **Both ways have the same rights, with one exception: only a Bearer credential starts a Run.** `POST /evalve/v1/loops` and `POST /evalve/v1/loops/{loop_id}/experiments` refuse a dashboard session with `403`. A status call with a dashboard session refreshes the Loop and starts no Run. An open browser tab must not start compute. A dashboard session can cancel a Loop.
+- **Both ways have the same rights, with two exceptions: only a Bearer credential starts a Run, and only a Bearer credential records the result of a draft PR.** `POST /evalve/v1/loops` and `POST /evalve/v1/loops/{loop_id}/experiments` refuse a dashboard session with `403`. A status call with a dashboard session refreshes the Loop and starts no Run. An open browser tab must not start compute. A dashboard session can cancel a Loop. `PUT /evalve/v1/loops/{loop_id}/draft-pr` refuses a dashboard session with `403`, because the coding agent makes the draft PR and reports it.
 
 The browser sends the cookie only to the host that set it. So the dashboard must reach the backend on its own host: `evalve-deploy` sends `/evalve/*` on `dashboard.<hostname>` to the backend. A session lasts 1 hour, and Kitaru does not renew it.
 

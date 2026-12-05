@@ -193,6 +193,7 @@ class LoopTaskPollTest(unittest.TestCase):
             ("GET", f"{detail}/experiments/0/runs/1", {}), ("POST", LOOPS, {"json": {}}),
             ("POST", f"{detail}/experiments", {"json": {}}),
             ("POST", f"{detail}/cancel", {}),
+            ("PUT", f"{detail}/draft-pr", {"json": {}}),
             ("POST", "/evalve/v1/agent-images/push-credential", {}),
         ]
         paths = {path for path, operations in self.api.app.openapi()["paths"].items() if path != "/evalve/health"}
@@ -210,7 +211,7 @@ class LoopTaskPollTest(unittest.TestCase):
         self.add_task()
         bodies = ('{"contract_version": ', "{}", '{"contract_version": "1"}', '{"contract_version": 1, "last": "no"}',
                   "[]", '{"contract_version": -1}',
-                  '{"contract_version": 1099511627776}')
+                  '{"contract_version": 1099511627776}', b'{"contract_version": 1, "last": "\xff"}')
         for body in bodies:
             with self.subTest(body=body):
                 headers = {"Content-Type": "application/json"}
