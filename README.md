@@ -47,6 +47,18 @@ The settings `required_consecutive_greens` and `max_runs` are no longer accepted
 - The positive budget remains a check before each Run. A start whose first Control Run estimate exceeds
   the budget gets `422` before any Loop is saved, Experiment is created in Kitaru, or Run starts.
   A budget that covers the first Run need not cover the entire Control Experiment or the projection.
+- `draft_pr` is a strict boolean, `false` when omitted. `true` asks for a Draft PR at the end of a
+  `passed` Loop (ADR 0011 in `evalve-deploy`). The backend saves the value in `setup.draft_pr`, and it
+  makes no call to GitHub. The preflight reads the commit that the pinned agent version was built from:
+  `run_spec.env.EVALVE_COMMIT`, 40 hexadecimal characters. With `draft_pr: true` and no valid commit,
+  the start gets `422` before any Loop is saved or Run starts: "The agent version `<version>` records
+  no commit, so the Loop cannot get a draft PR. Build the agent version again with the tool
+  `evalve_agent_build`." With `draft_pr: false`, a missing commit does not stop the Loop.
+
+The Loop status has `source_commit`, the commit that the preflight read, and `agent_name`, the name of
+the agent at the start. `source_commit` is `null` when the agent version records no valid commit. Each
+is `null` for a Loop that started before the backend had these fields; such a Loop has
+`setup.draft_pr: false`.
 
 Both a successful start (`201`) and an identical retry (`200`) return `worst_case`, in addition to the
 Loop detail. For `n = 5`, `max_experiments = 6`, and an initial Run estimate of $0.10:

@@ -4,6 +4,9 @@ Preflight reads the cohort, the agent version, the evaluators and the costs from
 caller's key. It refuses a setup that cannot run, before anything is spent. What it finds is stored
 with the Loop, so later steps read it from the store and do not ask Kitaru again.
 
+It refuses a setup that asks for a draft PR when the agent version records no commit, and it stores the
+commit and the name of the agent for the Loop status.
+
 With the executor `fargate`, it then refuses a setup that cannot run on a Loop task, in this order: an
 agent version with no agent image, a contract version of the Supervisor that the backend does not
 support, an evaluator that needs a key and has no connection, and an agent image that is not in the
@@ -43,11 +46,19 @@ async def _read(call, missing: str):
         raise PreflightRejected(f"Kitaru refused a preflight read ({error.describe()})") from None
 
 
-async def _agent_version(api: KitaruApi, cfg: dict, agent_id: str, members: list[dict]) -> dict:
+async def _agent(api: KitaruApi, agent_id: str) -> dict:
+    return await _read(api.get_agent(agent_id), "The cohort's agent was not found.")
+
+
+async def _agent_version(api: KitaruApi, cfg: dict, agent_id: str, members: list[dict],
+                         agent: dict | None = None) -> dict:
+    """The agent version that the Loop replays. Only an `agent_version` in the setup needs the agent, for
+    its name. A caller that has read the agent gives it."""
     versions = await _read(api.list_agent_versions(agent_id), "The cohort's agent was not found.")
     if cfg.get("agent_version"):
         name, number = loop_rules.version_ref(cfg["agent_version"])
-        agent = await _read(api.get_agent(agent_id), "The cohort's agent was not found.")
+        if agent is None:
+            agent = await _agent(api, agent_id)
         if name not in (agent_id, agent["name"]):
             raise PreflightRejected("Choose a runnable agent_version that belongs to the cohort's agent.")
         version = next((v for v in versions if v["version"] == number), None)
@@ -209,7 +220,8 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     except loop_rules.ConfigError as error:
         raise PreflightRejected(str(error)) from None
 
-    version = await _agent_version(api, cfg, agent_id, members)
+    agent = await _agent(api, agent_id)
+    version = await _agent_version(api, cfg, agent_id, members, agent)
     spec = version["run_spec"]
     capabilities = spec.get("runtime_capabilities") or {}
     if capabilities.get("overrides") is False:
@@ -217,16 +229,26 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     if capabilities.get("tool_policies") is False:
         # Live tools are refused before preflight, so every policy here needs tool policy support.
         raise PreflightRejected("The selected agent version cannot apply the configured tool policy.")
+    ref = f"{agent_id}@{version['version']}"
+    # The refusals name the agent version as the setup names it, so the caller knows which agent to build.
+    named = cfg.get("agent_version") or ref
+    commit = loop_tasks.source_commit(version)
+    if cfg.get("draft_pr") and commit is None:
+        # The draft PR starts at this commit, so a Loop that cannot get one must not spend on a Run. This
+        # check comes before the evaluators and the estimate: a new build makes a new agent version, so
+        # the caller must not first correct the setup for this one.
+        raise PreflightRejected(
+            f"The agent version `{named}` records no commit, so the Loop cannot get a draft PR. "
+            "Build the agent version again with the tool `evalve_agent_build`.")
     evaluators, parents = await _evaluators(api, cfg, agent_id)
     estimate = _estimate(cfg, version, members)
-    ref = f"{agent_id}@{version['version']}"
     if agent_images is not None:
-        # The refusals name the agent version as the setup names it, so the caller knows which agent to build.
-        await _loop_task_checks(api, agent_images, cfg.get("agent_version") or ref, version, evaluators, parents)
+        await _loop_task_checks(api, agent_images, named, version, evaluators, parents)
 
     checked = {
         "server_url": kitaru_url, "agent_id": agent_id, "agent_version": ref,
         "agent_version_id": version["id"], "run_spec_hash": run_spec_hash(version),
+        "agent_name": agent["name"], "source_commit": commit,
         "cohort_version_id": cfg["cohort_version_id"], "cohort_size": len(members), "n": n,
         "members": {m["id"]: m.get("name") or m["id"] for m in members},
         # The store keeps the preflight as jsonb, which does not keep the order of the keys of `members`.

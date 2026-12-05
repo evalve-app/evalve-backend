@@ -1003,6 +1003,18 @@
             "title": "Agent Id",
             "type": "string"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the agent at the start of the Loop. Null for a Loop that was stored before this field.",
+            "title": "Agent Name"
+          },
           "best_experiment": {
             "anyOf": [
               {
@@ -1114,6 +1126,18 @@
           "slug": {
             "title": "Slug",
             "type": "string"
+          },
+          "source_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The commit that the pinned agent version was built from: 40 hexadecimal characters. Null when the agent version records no valid commit, and for a Loop that was stored before this field.",
+            "title": "Source Commit"
           },
           "spend": {
             "$ref": "#/components/schemas/Spend"
@@ -1628,6 +1652,12 @@
             "description": "Optional system prompt selector. Verified against recorded Control Replay calls.",
             "title": "Control Prompt"
           },
+          "draft_pr": {
+            "default": false,
+            "description": "True when the Teammate asks for a draft PR at the end of a `passed` Loop. The start is then refused when the pinned agent version records no commit.",
+            "title": "Draft Pr",
+            "type": "boolean"
+          },
           "evaluators": {
             "items": {
               "$ref": "#/components/schemas/Evaluator"
@@ -1705,6 +1735,18 @@
           "agent_id": {
             "title": "Agent Id",
             "type": "string"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name of the agent at the start of the Loop. Null for a Loop that was stored before this field.",
+            "title": "Agent Name"
           },
           "best_experiment": {
             "anyOf": [
@@ -1817,6 +1859,18 @@
           "slug": {
             "title": "Slug",
             "type": "string"
+          },
+          "source_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The commit that the pinned agent version was built from: 40 hexadecimal characters. Null when the agent version records no valid commit, and for a Loop that was stored before this field.",
+            "title": "Source Commit"
           },
           "spend": {
             "$ref": "#/components/schemas/Spend"
@@ -2858,6 +2912,12 @@
             ],
             "description": "Optional system prompt selector. Verified against recorded Control Replay calls.",
             "title": "Control Prompt"
+          },
+          "draft_pr": {
+            "default": false,
+            "description": "True when the Teammate asks for a draft PR at the end of a `passed` Loop. The start is then refused when the pinned agent version records no commit.",
+            "title": "Draft Pr",
+            "type": "boolean"
           },
           "evaluators": {
             "items": {
