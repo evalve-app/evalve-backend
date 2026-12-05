@@ -289,8 +289,9 @@ The server URL must use HTTPS unless the host is localhost. When the server URL 
 | --- | --- | --- |
 | `evalve_agent_build` | Local | Builds and checks an agent image and, by default, pushes it and registers an agent version. |
 | `evalve_loop_baseline_preview` | `GET /v1/loops/baseline-preview` | Reads recorded cohort sessions for the chosen agent version and suggests selectors before starting a Loop. |
-| `evalve_loop_start` | `POST /v1/loops` | Starts a Loop and returns it at once. |
-| `evalve_loop_status` | `GET /v1/loops/{loop_id}` | Returns the status, outcome, next action, and each Experiment with its Kitaru experiment ID. With the Loop owner's Bearer credential, it can record a finished Run and start the next one. |
+| `evalve_loop_start` | `POST /v1/loops` | Starts a Loop and returns it at once. With `draft_pr: true`, the Teammate asks for a draft PR when the Loop passes. |
+| `evalve_loop_status` | `GET /v1/loops/{loop_id}` | Returns the status, outcome, next action, and each Experiment with its Kitaru experiment ID. With the Loop owner's Bearer credential, it can record a finished Run and start the next one. For a passed Loop that asked for a draft PR, the owner's reply also has the [draft PR instruction](#the-draft-pr-of-a-passed-loop). |
+| `evalve_loop_record_draft_pr` | `PUT /v1/loops/{loop_id}/draft-pr` | Reports the result of the draft PR (`opened`, `not_created` or `failed`) and returns the Loop status. A refusal of the backend is a tool error with its message. |
 | `evalve_loop_list` | `GET /v1/loops` | The Loops of the caller, with an optional status filter and a cursor. It reads the caller's account ID from `GET /v1/me` one time. |
 | `evalve_loop_propose_experiment` | `POST /v1/loops/{loop_id}/experiments` | Sends one change (`system_prompt` or `model`) for the next Experiment. |
 | `evalve_loop_cancel` | `POST /v1/loops/{loop_id}/cancel` | Cancels a Loop. |
@@ -332,6 +333,15 @@ When a change passes, `winner` shows the change, with the mean of its first `n` 
 - **Repeats.** On a `503`, a connection error or a time limit, the server repeats the call after 2 seconds and then after 5 seconds. Then the tool returns a message that says the Loop is not lost. The time limit is 60 seconds for a start and a proposal, and 15 seconds for each other call.
 - **One Loop for each start call.** The repeats of one `evalve_loop_start` call send the same `Idempotency-Key`. A second tool call sends a new key, and the backend then answers `409` because the name is in use.
 - **Versions.** At startup the server reads `version` from the health route. When the major or minor number differs from its own, each tool result starts with one line that names the two versions and the install command. The server continues to work.
+
+### The draft PR of a passed Loop
+
+The MCP has no code that calls GitHub, `git` or `gh`. The coding agent of the Loop owner does that work. The MCP carries the opt-in, tells the coding agent what to do, and sends the report to the backend.
+
+1. The Teammate asks for a draft PR. The coding agent starts the Loop with `draft_pr: true`. The parameter is always sent as a boolean, `false` when it is omitted.
+2. When the Loop ends `completed` with the outcome `passed`, `evalve_loop_status` adds a `DRAFT PR INSTRUCTION` after the backend JSON. The JSON is unchanged. The instruction appears only when all of these are true: `setup.draft_pr` is true; the `draft_pr` record is absent or has the state `failed`; and `owner_account_id` is the account of the caller (`GET /v1/me`, read once). In each other case the reply is the backend JSON with no change. When the account cannot be read, the reply has no instruction.
+3. The instruction has the steps for the coding agent (a `git worktree`, the commit `source_commit`, one branch `evalve-loop-<loop_id>`, a push with no force, `gh pr create --draft`), the Control prompt and the winning prompt in full, the PR title, and the PR body with the values of the Loop. The coding agent writes only the summary of the prompt change and the sentences of the narrative. When the Winner changed the prompt and the model, the PR changes the prompt only and the body names the model. When the Winner has no prompt change, the instruction says to report `not_created`.
+4. The coding agent reports with `evalve_loop_record_draft_pr`: `opened` with `branch`, `commit` and `url`; `not_created` with a `reason`; or `failed` with a `reason`. `opened` and `not_created` are final, so the instruction stops. After `failed`, the instruction comes back on each status call with the reason, and it tells the coding agent to stop and ask the Teammate when it cannot fix the problem.
 
 ### Tests
 

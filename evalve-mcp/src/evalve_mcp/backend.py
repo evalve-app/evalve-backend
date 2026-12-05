@@ -1,11 +1,14 @@
 """Hand-written HTTP calls to the Evalve backend: the key, the time limits, the repeats and the messages."""
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 import httpx
+
+from evalve_mcp.draft_pr import draft_pr_instruction, wants_draft_pr
 
 # The backend runs the preflight and starts a run before it answers a start or a proposal.
 # The 60 seconds is an estimate with no measurement.
@@ -90,20 +93,49 @@ class Backend:
                                 hints={409: NAME_IN_USE})
 
     async def loop_status(self, loop_id: str) -> str:
-        return await self._call("GET", f"/v1/loops/{_segment(loop_id)}")
+        try:
+            text = (await self._send("GET", f"/v1/loops/{_segment(loop_id)}")).text
+        except BackendError as error:
+            return self._with_warning(str(error))
+        instruction = await self._draft_pr_instruction(text)
+        # The JSON stays as the backend sent it. The instruction comes after it.
+        return self._with_warning(text if instruction is None else f"{text}\n\n{instruction}")
+
+    async def _draft_pr_instruction(self, text: str) -> str | None:
+        """The instruction for the Loop owner, or None. A status that the MCP cannot read or check has none."""
+        try:
+            status = json.loads(text)
+            if not isinstance(status, dict) or not wants_draft_pr(status):
+                return None
+            # The last check, because it can need a call. The backend refuses the report of another account.
+            if status["owner_account_id"] != await self._caller_account_id():
+                return None
+            return draft_pr_instruction(status)
+        except (ValueError, KeyError, TypeError, BackendError):
+            return None
 
     async def list_loops(self, status: str | None, cursor: str | None) -> str:
         # The list route returns the Loops of each account. The filter needs the caller's account ID.
+        try:
+            account_id = await self._caller_account_id()
+        except BackendError as error:
+            return self._with_warning(str(error))
+        params = {"owner_account_id": account_id, "status": status, "cursor": cursor}
+        params = {name: value for name, value in params.items() if value is not None}
+        return await self._call("GET", "/v1/loops", params=params)
+
+    async def _caller_account_id(self) -> str:
         if self._account_id is None:
             try:
                 self._account_id = str((await self._send("GET", "/v1/me")).json()["id"])
-            except BackendError as error:
-                return self._with_warning(str(error))
             except (ValueError, KeyError, TypeError):
-                return self._with_warning(f"The backend at {self.server_url} gave no account ID. {NOT_LOST}")
-        params = {"owner_account_id": self._account_id, "status": status, "cursor": cursor}
-        params = {name: value for name, value in params.items() if value is not None}
-        return await self._call("GET", "/v1/loops", params=params)
+                raise BackendError(f"The backend at {self.server_url} gave no account ID. {NOT_LOST}") from None
+        return self._account_id
+
+    async def record_draft_pr(self, loop_id: str, report: dict) -> str:
+        """Unlike the other calls, a refusal is an error that the tool raises, so it never looks like a stored report."""
+        text = (await self._send("PUT", f"/v1/loops/{_segment(loop_id)}/draft-pr", body=report)).text
+        return self._with_warning(text)
 
     async def propose_experiment(self, loop_id: str, proposal: dict) -> str:
         return await self._call("POST", f"/v1/loops/{_segment(loop_id)}/experiments", body=proposal, timeout=SLOW_SECONDS)

@@ -40,7 +40,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         (request,) = fake.requests
         self.assertEqual((request.method, request.url.path), ("POST", "/evalve/v1/loops"))
         self.assertEqual(
-            fake.bodies()[0], START | {"hypothesis": "The prompt is too short.", "allow_live_tools": False},
+            fake.bodies()[0], START | {"hypothesis": "The prompt is too short.", "allow_live_tools": False, "draft_pr": False},
         )
         self.assertEqual(request.extensions["timeout"]["read"], 60)
 
@@ -58,7 +58,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         async with session(fake) as client:
             result = await client.call_tool("evalve_loop_start", body)
         self.assertFalse(result.isError)
-        self.assertEqual(fake.bodies(), [body | {"k": 3, "allow_live_tools": False}])
+        self.assertEqual(fake.bodies(), [body | {"k": 3, "allow_live_tools": False, "draft_pr": False}])
 
     async def test_start_sends_the_opt_in_to_a_draft_pr(self):
         fake = FakeBackend(answer(201))
@@ -66,13 +66,12 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
             await client.call_tool("evalve_loop_start", START | {"draft_pr": True})
         self.assertIs(fake.bodies()[0]["draft_pr"], True)
 
-    async def test_start_sends_no_draft_pr_without_the_opt_in(self):
-        # A backend from before the field `draft_pr` refuses a body that has it.
+    async def test_start_sends_draft_pr_false_when_the_parameter_is_omitted_or_false(self):
         fake = FakeBackend(answer(201), answer(201))
         async with session(fake) as client:
             await client.call_tool("evalve_loop_start", START)
             await client.call_tool("evalve_loop_start", START | {"draft_pr": False})
-        self.assertEqual([("draft_pr" in body) for body in fake.bodies()], [False, False])
+        self.assertEqual([body["draft_pr"] for body in fake.bodies()], [False, False])
 
     async def test_start_refuses_a_draft_pr_that_is_not_a_boolean_with_no_request(self):
         fake = FakeBackend()
@@ -218,7 +217,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(tools), {
             "evalve_loop_start", "evalve_loop_status", "evalve_loop_list",
             "evalve_loop_propose_experiment", "evalve_loop_cancel", "evalve_loop_run_evidence",
-            "evalve_loop_baseline_preview", "evalve_agent_build",
+            "evalve_loop_baseline_preview", "evalve_agent_build", "evalve_loop_record_draft_pr",
         })
         for name in ("evalve_loop_start", "evalve_loop_status", "evalve_loop_propose_experiment"):
             with self.subTest(tool=name):

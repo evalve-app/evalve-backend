@@ -65,7 +65,7 @@ def parameters(route: dict, where: str) -> dict:
 class ContractTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.fake = FakeBackend(
-            answer(201), answer(), answer(200, {"id": "account-1", "name": "alyssa"}), answer(), answer(201), answer(), answer(),
+            answer(201), answer(), answer(200, {"id": "account-1", "name": "alyssa"}), answer(), answer(201), answer(), answer(), answer(),
         )
         async with session(self.fake) as client:
             self.tools = {tool.name: tool.inputSchema for tool in (await client.list_tools()).tools}
@@ -77,6 +77,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             )
             await client.call_tool("evalve_loop_cancel", {"loop_id": "loop-1"})
             await client.call_tool("evalve_loop_run_evidence", {"loop_id": "loop-1", "experiment": 0, "run": 1})
+            await client.call_tool("evalve_loop_record_draft_pr", {"loop_id": "loop-1", "state": "failed", "reason": "r"})
         self.routes = [
             (request, operation(request.method, request.url.path))
             for request in self.fake.requests
@@ -86,7 +87,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         return shape(self.tools[name], self.tools[name])
 
     def test_each_request_is_a_route_of_the_contract_with_its_parameters(self):
-        self.assertEqual(len(self.routes), 7)
+        self.assertEqual(len(self.routes), 8)
         for request, route in self.routes:
             with self.subTest(route=f"{request.method} {request.url.path}"):
                 self.assertLessEqual(set(request.url.params), set(parameters(route, "query")))
@@ -114,6 +115,14 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         for name, field in tool.items():
             self.assertEqual(field, shape(query[name], CONTRACT), name)
 
+    def test_the_record_parameters_are_the_fields_of_the_draft_pr_report(self):
+        route = operation("PUT", "/evalve/v1/loops/loop-1/draft-pr")
+        report = shape(body_schema(route), CONTRACT)
+        tool = without(self.tool_shape("evalve_loop_record_draft_pr"), "loop_id")
+        self.assertEqual(set(tool["fields"]), set(report["fields"]))
+        self.assertEqual(tool["required"], report["required"])
+        self.assertEqual(tool["fields"]["state"], report["fields"]["state"])
+
     def test_the_baseline_preview_uses_the_query_parameters_of_the_preview_route(self):
         query = parameters(operation("GET", "/evalve/v1/loops/baseline-preview"), "query")
         preview = self.tool_shape("evalve_loop_baseline_preview")
@@ -137,6 +146,18 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("worse_sessions", schemas["ExperimentSummary"]["properties"])
         self.assertIn("sessions", schemas["RunResult"]["properties"])
         self.assertIn("idle_deadline", schemas["NeedsChange"]["properties"])
+        for field in ("draft_pr", "source_commit", "agent_name", "owner_account_id", "setup", "experiments", "status"):
+            self.assertIn(field, schemas["LoopDetail"]["properties"])
+        self.assertIn("draft_pr", schemas["LoopSetup"]["properties"])
+        for field in ("evaluators", "agent_version", "control_prompt", "cohort_version_id", "target", "name"):
+            self.assertIn(field, schemas["LoopSetup"]["properties"])
+        self.assertIn("override", schemas["WinningChange"]["properties"])
+        self.assertIn("session_id", schemas["ExperimentSession"]["properties"])
+        for field in ("proposed_edit", "base_experiment", "runs", "number", "change", "mean"):
+            self.assertIn(field, schemas["ExperimentSummary"]["properties"])
+        self.assertIn("agent_version_id", schemas["RunSummary"]["properties"])
+        self.assertIn("state", schemas["DraftPrRecord"]["properties"])
+        self.assertIn("reason", schemas["DraftPrRecord"]["properties"])
 
 
 if __name__ == "__main__":
