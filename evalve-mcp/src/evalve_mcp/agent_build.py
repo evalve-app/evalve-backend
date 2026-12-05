@@ -25,17 +25,14 @@ class BuildParser(argparse.ArgumentParser):
         raise ToolError(message)
 
 
-def kitaru_api_url(server_url: str) -> str:
-    return os.environ.get("KITARU_API_URL", "").strip() or server_url.rstrip("/").removesuffix("/evalve")
-
-
 def run_build(args: argparse.Namespace, server_url: str) -> str:
     report = io.StringIO()
     read_settings = build.read_settings
 
     def settings(env_file):
         values = read_settings(env_file)
-        values["KITARU_API_URL"] = kitaru_api_url(server_url)
+        if not values.get("KITARU_API_URL", "").strip():
+            values["KITARU_API_URL"] = server_url.rstrip("/").removesuffix("/evalve")
         return values
 
     with tempfile.TemporaryFile() as log:

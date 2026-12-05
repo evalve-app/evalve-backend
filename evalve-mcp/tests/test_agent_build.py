@@ -92,19 +92,22 @@ class AgentBuildToolTest(unittest.IsolatedAsyncioTestCase):
 
 
 class AgentBuildResultTest(unittest.TestCase):
-    def test_the_build_uses_the_environment_url_then_the_server_url(self):
+    def test_the_build_preserves_the_cli_url_before_falling_back_to_the_server(self):
         def report_settings(args, *, run):
             build.print(build.read_settings(args.env_file)["KITARU_API_URL"])
 
-        with patch.object(build, "build", report_settings):
-            for env, expected in (
-                ({"KITARU_API_URL": "https://kitaru.example.test"}, "https://kitaru.example.test"),
-                ({}, "https://evalve.example.test"),
-                ({"KITARU_API_URL": " "}, "https://evalve.example.test"),
+        with tempfile.TemporaryDirectory() as directory, patch.object(build, "build", report_settings):
+            env_file = Path(directory) / ".env"
+            env_file.write_text("KITARU_API_URL=https://file.example.test\nKITARU_API_KEY=test-key\n")
+            for env, path, expected in (
+                ({"KITARU_API_URL": "https://kitaru.example.test"}, env_file, "https://kitaru.example.test"),
+                ({}, env_file, "https://file.example.test"),
+                ({}, None, "https://evalve.example.test"),
+                ({"KITARU_API_URL": " "}, None, "https://evalve.example.test"),
             ):
-                with self.subTest(env=env), patch.dict("os.environ", env, clear=True):
+                with self.subTest(env=env, env_file=path), patch.dict("os.environ", env, clear=True):
                     self.assertEqual(
-                        run_build(argparse.Namespace(env_file=None), "https://evalve.example.test/evalve"),
+                        run_build(argparse.Namespace(env_file=path), "https://evalve.example.test/evalve"),
                         expected,
                     )
 
