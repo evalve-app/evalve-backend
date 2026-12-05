@@ -277,7 +277,7 @@ Run these steps in the agent repository.
 
    The entry holds no key, so the file is safe to commit.
 
-4. Set `KITARU_API_KEY` in the environment in which Claude Code starts. This is the same variable that Kitaru uses. The server sends the key to the backend as a Bearer token and never prints or logs it. With no key, the server starts, and each tool returns a message that says to set the variable.
+4. Set `KITARU_API_KEY` in the environment in which Claude Code starts. This is the same variable that Kitaru uses. The server sends the key to the backend as a Bearer token and never prints or logs it. The key is required for Loop tools and for builds that publish and register an image.
 
 5. Start Claude Code. The `evalve_*` tools show next to the Kitaru tools.
 
@@ -287,6 +287,7 @@ The server URL must use HTTPS unless the host is localhost. When the server URL 
 
 | Tool | Route | What it does |
 | --- | --- | --- |
+| `evalve_agent_build` | Local | Builds and checks an agent image and, by default, pushes it and registers an agent version. |
 | `evalve_loop_baseline_preview` | `GET /v1/loops/baseline-preview` | Reads recorded cohort sessions for the chosen agent version and suggests selectors before starting a Loop. |
 | `evalve_loop_start` | `POST /v1/loops` | Starts a Loop and returns it at once. |
 | `evalve_loop_status` | `GET /v1/loops/{loop_id}` | Returns the status, outcome, next action, and each Experiment with its Kitaru experiment ID. With the Loop owner's Bearer credential, it can record a finished Run and start the next one. |
@@ -295,7 +296,17 @@ The server URL must use HTTPS unless the host is localhost. When the server URL 
 | `evalve_loop_cancel` | `POST /v1/loops/{loop_id}/cancel` | Cancels a Loop. |
 | `evalve_loop_run_evidence` | `GET /v1/loops/{loop_id}/experiments/{experiment}/runs/{run}` | The Replays of one Run with their full inputs, replies, and evaluator explanations. |
 
-Each tool takes the fields of the API body as typed parameters and returns the backend JSON with no change, after the version line when there is one. No tool waits for a Loop to end. After starting a Loop, call `evalve_loop_status` with the same `loop_id` about once a minute while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call with the Loop owner's Bearer credential. The dashboard can refresh the Loop.
+### Build an agent image
+
+Install Docker or Podman and commit the agent source and Dockerfile so the working tree is clean. Start the MCP server in the agent repository. The build uses the directory where the server was started.
+
+Ask your coding agent to call `evalve_agent_build` with the registered Kitaru agent name and its run command. For example, call it with `{"agent": "studybot", "command": "python agent.py"}`. The tool exposes the options of `evalve build`, including `dockerfile`, `working_dir`, and `no_push` for a local build and check. It uses `KITARU_API_URL` from the server environment or derives the URL from `--server` by removing the trailing `/evalve`. Set values for new Kitaru secrets in that environment before calling the tool.
+
+The call waits for the build to finish. A coding agent with a short tool timeout may stop waiting while the build is still running. A successful registration returns a report containing the agent version ID and number. A build error includes the end of the build log when there is child-process output.
+
+### Run Loops
+
+Each Loop tool takes the fields of the API body as typed parameters and returns the backend JSON with no change, after the version line when there is one. No tool waits for a Loop to end. After starting a Loop, call `evalve_loop_status` with the same `loop_id` about once a minute while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call with the Loop owner's Bearer credential. The dashboard can refresh the Loop.
 
 Before starting, the coding agent calls `evalve_loop_baseline_preview` once and uses the component labels and adapter code to identify the intended prompt/model pair. It supplies `control_prompt` or `control_model` only when the agent has more than one system prompt or more than one model, using the suggested selectors needed to identify the pair. If the intended call or the scope of either override is unclear, it asks the Teammate before starting. The backend derives the Control prompt and model from its Replays and compares supplied selectors with them; a mismatch ends the Loop as `error`.
 
