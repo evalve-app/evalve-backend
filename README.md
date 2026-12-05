@@ -77,12 +77,17 @@ The body is `{state, reason?, branch?, commit?, url?}`:
 | `not_created` | `reason`, not empty | A draft PR must not be made. The record is final. |
 | `failed` | `reason`, not empty | An error that a later try can pass. A later report replaces the record. |
 
-A `not_created` or `failed` report can also have `branch`, `commit` and `url`, in the same form. The backend
-stores `commit` in lower case.
+A `not_created` or `failed` report can also have `branch`, `commit` and `url`, in the same form. The owner
+in `url` starts with a letter or a digit, and the repo is not a name of only dots. A `reason` has no NUL
+character.
 
-- `403`: the caller is not the Loop owner, or it uses a dashboard session. Only a Bearer credential of the
-  Loop owner can report.
+Before the backend stores or compares a body, it drops each field that is `null` and makes `commit` lower
+case. Two bodies that are equal after that are the same body.
+
 - `404`: the Loop does not exist.
+- `403`: the caller is not the Loop owner, or it uses a dashboard session. Only a Bearer credential of the
+  Loop owner can report. This check comes before the check of the body. The one exception is a body that
+  is not JSON, which gets `422`.
 - `409`: the Loop is not `completed` with the outcome `passed`, or `setup.draft_pr` is `false`, or the
   stored record is `opened` or `not_created` and the body is different.
 - `422`: the body does not have the form above.
@@ -352,7 +357,7 @@ The backend passes the credential to `GET /api/v1/accounts/me` on the Kitaru ser
 - **The `Authorization` header wins.** When a request has the header and the cookie, the header is the credential and the cookie is ignored. Kitaru uses the same order.
 - **Kitaru does the CSRF check.** The backend passes the cookie as a cookie, so Kitaru checks the CSRF token on every request, also on a `GET`. The backend has no CSRF check of its own. That check and the `SameSite=Lax` attribute of the cookie are the protection against cross-site requests.
 - **Only the session cookie is passed on.** The backend does not send the caller's other cookies to Kitaru, and it keeps no cookie from a Kitaru answer.
-- **Both ways have the same rights, with one exception: only a Bearer credential starts a Run.** `POST /evalve/v1/loops` and `POST /evalve/v1/loops/{loop_id}/experiments` refuse a dashboard session with `403`. A status call with a dashboard session refreshes the Loop and starts no Run. An open browser tab must not start compute. A dashboard session can cancel a Loop. `PUT /evalve/v1/loops/{loop_id}/draft-pr` also refuses a dashboard session with `403`: the coding agent reports the draft PR.
+- **Both ways have the same rights, with two exceptions: only a Bearer credential starts a Run, and only a Bearer credential records the result of a draft PR.** `POST /evalve/v1/loops` and `POST /evalve/v1/loops/{loop_id}/experiments` refuse a dashboard session with `403`. A status call with a dashboard session refreshes the Loop and starts no Run. An open browser tab must not start compute. A dashboard session can cancel a Loop. `PUT /evalve/v1/loops/{loop_id}/draft-pr` refuses a dashboard session with `403`, because the coding agent makes the draft PR and reports it.
 
 The browser sends the cookie only to the host that set it. So the dashboard must reach the backend on its own host: `evalve-deploy` sends `/evalve/*` on `dashboard.<hostname>` to the backend. A session lasts 1 hour, and Kitaru does not renew it.
 

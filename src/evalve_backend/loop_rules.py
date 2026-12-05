@@ -43,7 +43,7 @@ DRAFT_PR_NOT_STORED = "The Loop did not take the draft PR record. Try again."
 
 
 def draft_pr_report_problem(loop_id: str, report: dict) -> str | None:
-    """What is wrong with the fields of a Draft PR report as a set, or None. `report` has no null field.
+    """Return what is wrong with the fields of a Draft PR report as a set, or None. `report` has no null field.
 
     The form of one field (the commit, the URL) is a rule of the API model. The backend does not ask GitHub.
     """
@@ -60,7 +60,11 @@ def draft_pr_report_problem(loop_id: str, report: dict) -> str | None:
 
 
 def draft_pr_refusal(loop: dict, record: dict) -> str | None:
-    """Why the Loop cannot take this Draft PR record, or None. The store applies the same rule when it writes."""
+    """Return why the Loop cannot take this Draft PR record, or None.
+
+    The route uses this to give the reason. The store applies the same rule again in its write, because a
+    different call can change the Loop between the read and the write.
+    """
     if (loop["status"], loop["outcome"]) != ("completed", "passed"):
         return DRAFT_PR_NOT_PASSED
     if loop["config"].get("draft_pr") is not True:

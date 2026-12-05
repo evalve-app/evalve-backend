@@ -500,7 +500,8 @@ class PostgresStore:
             """, (status, outcome, reason, loop_id, owner, waiting_since)).rowcount == 1
 
     def record_draft_pr(self, owner: str, loop_id: str, record: dict) -> bool:
-        """One guarded write, so two reports at the same time cannot replace a final record."""
+        """The rule is in the WHERE clause of one UPDATE, so two reports at the same time cannot replace a
+        final record."""
         with self._connect() as connection:
             return connection.execute("""
                 UPDATE loops SET draft_pr = %(record)s,

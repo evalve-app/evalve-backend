@@ -648,21 +648,35 @@ async def cancel_loop(loop_id: str, request: Request, caller: SignedIn, store: L
     return await _detail(store, loop, request)
 
 
+async def _reported_loop(loop_id: str, caller: SignedIn, store: LoopStore) -> dict:
+    """Load the Loop of a Draft PR report and refuse each caller that cannot report.
+
+    This is a dependency, because FastAPI resolves a dependency before it checks the body. Thus a
+    different caller gets 403 also when its body has a wrong form.
+    """
+    loop = await _load(store, loop_id)
+    # The coding agent that drives the Loop makes the draft PR, so the rule for the caller is the same.
+    if not can_drive(caller, loop):
+        raise HTTPException(403, ONLY_OWNER_RECORDS_DRAFT_PR)
+    return loop
+
+
+ReportedLoop = Annotated[dict, Depends(_reported_loop)]
+
+
 @router.put("/{loop_id}/draft-pr", response_model=models.LoopDetail, responses=errors(403, 404, 409))
 async def record_draft_pr(
-    loop_id: str, body: models.DraftPrReport, request: Request, caller: SignedIn, store: LoopStore,
+    loop: ReportedLoop, body: models.DraftPrReport, request: Request, caller: SignedIn, store: LoopStore,
 ):
     """Record the result of the Draft PR of a `passed` Loop that asked for one. Repeat safely with the same body.
 
     The coding agent of the Loop owner makes the draft PR and reports it here. The backend checks only the
     form of the report and makes no call to GitHub. Only a Bearer credential of the Loop owner can report.
     A record with the state `opened` or `not_created` is final. A record with the state `failed` can be
-    replaced. The Loop stays `passed`.
+    replaced. The Loop stays `passed`. Two bodies are the same when their fields are the same after the
+    backend drops each null field and makes `commit` lower case.
     """
-    loop = await _load(store, loop_id)
-    # The coding agent that drives the Loop makes the draft PR, so the rule for the caller is the same.
-    if not can_drive(caller, loop):
-        raise HTTPException(403, ONLY_OWNER_RECORDS_DRAFT_PR)
+    loop_id = loop["loop_id"]
     record = body.model_dump(exclude_none=True)
     problem = loop_rules.draft_pr_report_problem(loop_id, record)
     if problem is not None:

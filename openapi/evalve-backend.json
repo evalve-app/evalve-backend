@@ -361,7 +361,7 @@
         "type": "object"
       },
       "DraftPrRecord": {
-        "description": "The report of the coding agent of the Loop owner on the Draft PR. The backend checks only its form.",
+        "description": "This is the report of the coding agent of the Loop owner on the Draft PR. The backend checks only its\nform, because it has no GitHub credential (ADR 0011 point 16).",
         "properties": {
           "branch": {
             "anyOf": [
@@ -414,7 +414,7 @@
           "url": {
             "anyOf": [
               {
-                "pattern": "^https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[1-9][0-9]*$",
+                "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_-]*/\\.*[A-Za-z0-9_-][A-Za-z0-9._-]*/pull/[1-9][0-9]*$",
                 "type": "string"
               },
               {
@@ -485,7 +485,7 @@
           "url": {
             "anyOf": [
               {
-                "pattern": "^https://github\\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[1-9][0-9]*$",
+                "pattern": "^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_-]*/\\.*[A-Za-z0-9_-][A-Za-z0-9._-]*/pull/[1-9][0-9]*$",
                 "type": "string"
               },
               {
@@ -1182,7 +1182,7 @@
                 "type": "null"
               }
             ],
-            "description": "The stored report on the Draft PR. Null until the coding agent of the Loop owner reports, and for a Loop that gets no draft PR. The Loop stays `passed` for each report."
+            "description": "The stored report on the Draft PR. Null until the coding agent of the Loop owner reports. Thus it stays null for a Loop that is not `passed` or that did not ask for a draft PR. The Loop stays `passed` for each report."
           },
           "experiments": {
             "items": {
@@ -1952,7 +1952,7 @@
                 "type": "null"
               }
             ],
-            "description": "The stored report on the Draft PR. Null until the coding agent of the Loop owner reports, and for a Loop that gets no draft PR. The Loop stays `passed` for each report."
+            "description": "The stored report on the Draft PR. Null until the coding agent of the Loop owner reports. Thus it stays null for a Loop that is not `passed` or that did not ask for a draft PR. The Loop stays `passed` for each report."
           },
           "experiments": {
             "items": {
@@ -3983,7 +3983,7 @@
     },
     "/evalve/v1/loops/{loop_id}/draft-pr": {
       "put": {
-        "description": "Record the result of the Draft PR of a `passed` Loop that asked for one. Repeat safely with the same body.\n\nThe coding agent of the Loop owner makes the draft PR and reports it here. The backend checks only the\nform of the report and makes no call to GitHub. Only a Bearer credential of the Loop owner can report.\nA record with the state `opened` or `not_created` is final. A record with the state `failed` can be\nreplaced. The Loop stays `passed`.",
+        "description": "Record the result of the Draft PR of a `passed` Loop that asked for one. Repeat safely with the same body.\n\nThe coding agent of the Loop owner makes the draft PR and reports it here. The backend checks only the\nform of the report and makes no call to GitHub. Only a Bearer credential of the Loop owner can report.\nA record with the state `opened` or `not_created` is final. A record with the state `failed` can be\nreplaced. The Loop stays `passed`. Two bodies are the same when their fields are the same after the\nbackend drops each null field and makes `commit` lower case.",
         "operationId": "record_draft_pr_evalve_v1_loops__loop_id__draft_pr_put",
         "parameters": [
           {

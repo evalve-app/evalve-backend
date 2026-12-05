@@ -133,14 +133,10 @@ class MemoryStore(Store):
 
     def record_draft_pr(self, owner, loop_id, record):
         loop = self._owned_loop(owner, loop_id)
-        if (loop is None or (loop["status"], loop["outcome"]) != ("completed", "passed")
-                or loop["config"].get("draft_pr") is not True):
+        if loop is None or loop_rules.draft_pr_refusal(loop, record) is not None:
             return False
-        saved = loop["draft_pr"]
-        if saved == record:
+        if loop["draft_pr"] == record:
             return True
-        if saved is not None and saved["state"] != "failed":
-            return False
         loop.update(draft_pr=json.loads(dump_store_json(record)), updated_at=datetime.now(timezone.utc))
         return True
 

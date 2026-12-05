@@ -83,7 +83,7 @@ class DraftPrRecordTest(StepsTest):
         loop_id = self.passed()
         mark = len(self.kitaru.requests)
         self.assertEqual(self.record(loop_id, NOT_CREATED).status_code, 200)
-        self.assertEqual({request.url.path for request in self.kitaru.requests[mark:]}, {"/api/v1/accounts/me"})
+        self.assertEqual([request.url.path for request in self.kitaru.requests[mark:]], ["/api/v1/accounts/me"])
 
     def test_a_running_loop_refuses_a_report_also_when_it_waits_for_its_confirmation(self):
         loop_id = self.started(draft_pr=True)
@@ -118,6 +118,8 @@ class DraftPrRecordTest(StepsTest):
             "url": [URL.replace("https", "http"), URL + "/files", URL + "?w=1", URL.replace("/pull/", "/issues/"),
                     "https://github.com/acme/pull/12", "https://gitlab.com/acme/support-agent/pull/12",
                     "https://github.com.example.test/acme/support-agent/pull/12",
+                    "https://github.com/acme/../pull/12", "https://github.com/../support-agent/pull/12",
+                    "https://github.com/acme/./pull/12", "https://github.com/acme/.../pull/12",
                     "https://github.com/acme/support-agent/pull/0", "https://github.com/acme/support-agent/pull/x",
                     URL + "\n", "", None],
         }
@@ -182,9 +184,33 @@ class DraftPrRecordTest(StepsTest):
         del self.store._loops[loop_id]["config"]["draft_pr"]
         self.assertEqual(self.refused(loop_id, NOT_CREATED), (409, NOT_ASKED))
 
-    def test_a_report_with_a_wrong_form_from_a_different_account_gets_403(self):
+    def test_a_report_with_a_wrong_form_from_a_caller_that_cannot_report_gets_403(self):
         loop_id = self.passed()
-        self.assertEqual(self.refused(loop_id, {"state": "failed"}, TEAMMATE), (403, ONLY_OWNER))
+        for headers in (TEAMMATE, SESSION):
+            for body in ({"state": "failed"}, {"state": "merged"}, {}, self.opened(loop_id) | {"commit": "abc"}):
+                with self.subTest(headers=headers, body=body):
+                    self.assertEqual(self.refused(loop_id, body, headers), (403, ONLY_OWNER))
+
+    def test_a_report_with_a_wrong_form_for_a_loop_that_does_not_exist_is_not_found(self):
+        missing = "00000000-0000-4000-8000-000000000000"
+        self.assertEqual(self.refused(missing, {"state": "merged"}), (404, {"detail": "Loop not found."}))
+
+    def test_a_reason_with_a_nul_character_is_refused(self):
+        loop_id = self.passed()
+        self.assertEqual(self.refused(loop_id, FAILED | {"reason": "The push\x00 was refused."}), (422, {
+            "detail": "Invalid or missing input at body.reason."}))
+
+    def test_a_report_with_a_null_field_is_the_same_as_a_report_without_the_field(self):
+        loop_id = self.passed()
+        self.assertEqual(self.record(loop_id, NOT_CREATED).status_code, 200)
+        again = self.record(loop_id, NOT_CREATED | {"branch": None, "commit": None, "url": None})
+        self.assertEqual((again.status_code, self.stored(loop_id)["draft_pr"]), (200, NOT_CREATED))
+
+    def test_an_opened_report_accepts_a_repo_name_with_dots(self):
+        loop_id = self.passed()
+        url = "https://github.com/acme-inc/.github.io/pull/3"
+        reply = self.record(loop_id, self.opened(loop_id) | {"url": url})
+        self.assertEqual((reply.status_code, reply.json()["draft_pr"]["url"]), (200, url))
 
     def test_a_failed_record_is_replaced_by_an_opened_report(self):
         loop_id = self.passed()

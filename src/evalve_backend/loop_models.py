@@ -464,10 +464,13 @@ class LoopSetup(StartLoop):
 
 
 DraftPrState = Literal["opened", "not_created", "failed"]
+# A segment of only dots (`..`) is a step in the path and not a name, so the repo needs one other character.
+DRAFT_PR_URL = r"^https://github\.com/[A-Za-z0-9][A-Za-z0-9_-]*/\.*[A-Za-z0-9_-][A-Za-z0-9._-]*/pull/[1-9][0-9]*$"
 
 
 class DraftPrRecord(BaseModel):
-    """The report of the coding agent of the Loop owner on the Draft PR. The backend checks only its form."""
+    """This is the report of the coding agent of the Loop owner on the Draft PR. The backend checks only its
+    form, because it has no GitHub credential (ADR 0011 point 16)."""
 
     state: DraftPrState = Field(description=(
         "`opened`: the draft PR exists. `not_created`: a draft PR must not be made, for example because the Winner "
@@ -482,7 +485,7 @@ class DraftPrRecord(BaseModel):
     commit: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{40}$", description=(
         "The commit at the head of the branch: 40 hexadecimal characters. Necessary for `opened`."
     ))
-    url: str | None = Field(default=None, pattern=r"^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[1-9][0-9]*$",
+    url: str | None = Field(default=None, pattern=DRAFT_PR_URL,
                             description=(
         "The draft PR: `https://github.com/<owner>/<repo>/pull/<number>`. Necessary for `opened`."
     ))
@@ -490,6 +493,14 @@ class DraftPrRecord(BaseModel):
 
 class DraftPrReport(DraftPrRecord):
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("reason")
+    @classmethod
+    def _no_nul_in_reason(cls, reason: str | None) -> str | None:
+        # PostgreSQL refuses a jsonb text with the NUL character, so the store cannot hold this reason.
+        if reason is not None and "\x00" in reason:
+            raise ValueError("The reason has a NUL character.")
+        return reason
 
     @field_validator("commit")
     @classmethod
@@ -518,8 +529,9 @@ class LoopDetail(LoopSummary):
         "The name of the agent at the start of the Loop. Null for a Loop that was stored before this field."
     ))
     draft_pr: DraftPrRecord | None = Field(default=None, description=(
-        "The stored report on the Draft PR. Null until the coding agent of the Loop owner reports, and for a Loop "
-        "that gets no draft PR. The Loop stays `passed` for each report."
+        "The stored report on the Draft PR. Null until the coding agent of the Loop owner reports. Thus it stays "
+        "null for a Loop that is not `passed` or that did not ask for a draft PR. The Loop stays `passed` for "
+        "each report."
     ))
 
 
