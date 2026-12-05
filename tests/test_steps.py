@@ -147,6 +147,8 @@ class DriveAndRefreshTest(StepsTest):
         ])
         self.assertEqual(self.store.list_loops(None), [])
         self.assertTrue(all(request.method == "GET" for request in self.kitaru.requests))
+        # With no `agent_version`, the preview does not need the name of the agent.
+        self.assertEqual(self.kitaru.requests_to("GET", r"/api/v1/agents/[^/]+"), [])
 
     def test_baseline_preview_ignores_cohort_sessions_from_another_agent_version(self):
         recorded = self.kitaru.sessions["recorded-1"]

@@ -50,11 +50,15 @@ async def _agent(api: KitaruApi, agent_id: str) -> dict:
     return await _read(api.get_agent(agent_id), "The cohort's agent was not found.")
 
 
-async def _agent_version(api: KitaruApi, cfg: dict, agent: dict, members: list[dict]) -> dict:
-    agent_id = agent["id"]
+async def _agent_version(api: KitaruApi, cfg: dict, agent_id: str, members: list[dict],
+                         agent: dict | None = None) -> dict:
+    """The agent version that the Loop replays. Only an `agent_version` in the setup needs the agent, for
+    its name. A caller that has read the agent gives it."""
     versions = await _read(api.list_agent_versions(agent_id), "The cohort's agent was not found.")
     if cfg.get("agent_version"):
         name, number = loop_rules.version_ref(cfg["agent_version"])
+        if agent is None:
+            agent = await _agent(api, agent_id)
         if name not in (agent_id, agent["name"]):
             raise PreflightRejected("Choose a runnable agent_version that belongs to the cohort's agent.")
         version = next((v for v in versions if v["version"] == number), None)
@@ -84,7 +88,7 @@ async def _cohort_members(api: KitaruApi, cohort_version_id: str) -> tuple[str, 
 async def inspect_baseline(api: KitaruApi, cohort_version_id: str, agent_version: str | None) -> dict:
     """Suggest selectors using the cohort's recorded sessions on the version that will run."""
     agent_id, members = await _cohort_members(api, cohort_version_id)
-    version = await _agent_version(api, {"agent_version": agent_version}, await _agent(api, agent_id), members)
+    version = await _agent_version(api, {"agent_version": agent_version}, agent_id, members)
     pairs: dict[tuple[str, str], set[str]] = {}
     sessions_with_pairs = 0
     for member in members:
@@ -217,7 +221,7 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
         raise PreflightRejected(str(error)) from None
 
     agent = await _agent(api, agent_id)
-    version = await _agent_version(api, cfg, agent, members)
+    version = await _agent_version(api, cfg, agent_id, members, agent)
     spec = version["run_spec"]
     capabilities = spec.get("runtime_capabilities") or {}
     if capabilities.get("overrides") is False:

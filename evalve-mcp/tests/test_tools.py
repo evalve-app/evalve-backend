@@ -40,7 +40,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         (request,) = fake.requests
         self.assertEqual((request.method, request.url.path), ("POST", "/evalve/v1/loops"))
         self.assertEqual(
-            fake.bodies()[0], START | {"hypothesis": "The prompt is too short.", "allow_live_tools": False, "draft_pr": False},
+            fake.bodies()[0], START | {"hypothesis": "The prompt is too short.", "allow_live_tools": False},
         )
         self.assertEqual(request.extensions["timeout"]["read"], 60)
 
@@ -58,13 +58,30 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         async with session(fake) as client:
             result = await client.call_tool("evalve_loop_start", body)
         self.assertFalse(result.isError)
-        self.assertEqual(fake.bodies(), [body | {"k": 3, "allow_live_tools": False, "draft_pr": False}])
+        self.assertEqual(fake.bodies(), [body | {"k": 3, "allow_live_tools": False}])
 
     async def test_start_sends_the_opt_in_to_a_draft_pr(self):
         fake = FakeBackend(answer(201))
         async with session(fake) as client:
             await client.call_tool("evalve_loop_start", START | {"draft_pr": True})
         self.assertIs(fake.bodies()[0]["draft_pr"], True)
+
+    async def test_start_sends_no_draft_pr_without_the_opt_in(self):
+        # A backend from before the field `draft_pr` refuses a body that has it.
+        fake = FakeBackend(answer(201), answer(201))
+        async with session(fake) as client:
+            await client.call_tool("evalve_loop_start", START)
+            await client.call_tool("evalve_loop_start", START | {"draft_pr": False})
+        self.assertEqual([("draft_pr" in body) for body in fake.bodies()], [False, False])
+
+    async def test_start_refuses_a_draft_pr_that_is_not_a_boolean_with_no_request(self):
+        fake = FakeBackend()
+        async with session(fake) as client:
+            for value in ("yes", "true", 1, 0):
+                with self.subTest(value=value):
+                    result = await client.call_tool("evalve_loop_start", START | {"draft_pr": value})
+                    self.assertTrue(result.isError)
+        self.assertEqual(fake.requests, [])
 
     async def test_start_can_forward_only_the_selector_needed_to_identify_the_pair(self):
         fake = FakeBackend(answer(201), answer(201), answer(201))

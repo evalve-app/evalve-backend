@@ -9,7 +9,7 @@ from importlib.metadata import version as package_version
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
 from evalve_mcp.backend import Backend, checked_server_url
 from evalve_mcp.setup import SetupError, write_entry
@@ -193,7 +193,7 @@ def build_server(backend: Backend) -> FastMCP:
         control_estimate_usd: Money | None = None,
         hypothesis: str | None = None,
         allow_live_tools: bool = False,
-        draft_pr: Annotated[bool, Field(description=(
+        draft_pr: Annotated[StrictBool, Field(description=(
             "True only when the Teammate asked for a draft PR for a Loop that passes. The backend then refuses "
             "the start when the agent version records no commit."
         ))] = False,
@@ -204,7 +204,8 @@ def build_server(backend: Backend) -> FastMCP:
             max_experiments=max_experiments, budget_usd=budget_usd, n=n, k=k, target=target,
             agent_version=agent_version, control_model=control_model, control_prompt=control_prompt,
             control_estimate_usd=control_estimate_usd, hypothesis=hypothesis, allow_live_tools=allow_live_tools,
-            draft_pr=draft_pr,
+            # A backend from before the field refuses a body that has it, so only an opt-in sends it.
+            draft_pr=draft_pr or None,
         ))
 
     @tool(
