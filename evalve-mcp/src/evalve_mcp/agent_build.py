@@ -61,6 +61,9 @@ def run_build(args: argparse.Namespace, server_url: str) -> str:
             log.seek(max(0, end - BUILD_LOG_TAIL_BYTES))
             tail = log.read().decode("utf-8", errors="replace").strip()
             message = str(error)
+            captured_report = report.getvalue().strip()
+            if captured_report:
+                message = f"{captured_report}\n\n{message}"
             if tail:
                 message = f"{message}\n\nBuild log (end):\n{tail}"
             raise ToolError(message) from error

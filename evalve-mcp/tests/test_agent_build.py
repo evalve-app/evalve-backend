@@ -129,6 +129,16 @@ class AgentBuildResultTest(unittest.TestCase):
         self.assertTrue(message.endswith("last child stdout\nlast child stderr"))
         self.assertLessEqual(len(message.split("Build log (end):\n", 1)[1]), 8192)
 
+    def test_cleanup_error_preserves_the_registered_version(self):
+        def fail_after_registration(args, *, run):
+            publish.print("Agent version: registered-id (number 2)")
+            raise EvalveError("Image cleanup failed.")
+
+        with patch.object(build, "build", fail_after_registration), self.assertRaises(ToolError) as raised:
+            run_build(argparse.Namespace(), "https://evalve.example.test/evalve")
+
+        self.assertEqual(str(raised.exception), "Agent version: registered-id (number 2)\n\nImage cleanup failed.")
+
     def test_a_missing_new_secret_uses_the_cli_error_without_prompting(self):
         secret = "SC679_MISSING_TEST_SECRET"
 
