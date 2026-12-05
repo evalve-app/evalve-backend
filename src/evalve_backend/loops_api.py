@@ -55,7 +55,11 @@ class LoopRoute(APIRoute):
         if problem["type"] == "json_invalid":
             # FastAPI decodes JSON before calling dependencies. Check
             # identity here, too, before returning a validation error.
-            await verify_account(request)
+            account = await verify_account(request)
+            if any(dependency.call is _reported_loop for dependency in self.dependant.dependencies):
+                # The route of the Draft PR report refuses each other caller before it reads the body.
+                caller = Caller(account, request_credential(request))
+                await _reported_loop(request.path_params["loop_id"], caller, get_store(request))
 
 
 def errors(*statuses: int) -> dict:
@@ -652,7 +656,8 @@ async def _reported_loop(loop_id: str, caller: SignedIn, store: LoopStore) -> di
     """Load the Loop of a Draft PR report and refuse each caller that cannot report.
 
     This is a dependency, because FastAPI resolves a dependency before it checks the body. Thus a
-    different caller gets 403 also when its body has a wrong form.
+    different caller gets 403 also when its body has a wrong form. `LoopRoute.check_caller` calls it for a
+    body that is not JSON, which FastAPI refuses before each dependency.
     """
     loop = await _load(store, loop_id)
     # The coding agent that drives the Loop makes the draft PR, so the rule for the caller is the same.
@@ -673,8 +678,8 @@ async def record_draft_pr(
     The coding agent of the Loop owner makes the draft PR and reports it here. The backend checks only the
     form of the report and makes no call to GitHub. Only a Bearer credential of the Loop owner can report.
     A record with the state `opened` or `not_created` is final. A record with the state `failed` can be
-    replaced. The Loop stays `passed`. Two bodies are the same when their fields are the same after the
-    backend drops each null field and makes `commit` lower case.
+    replaced. The Loop stays `passed`. A field that is null is the same as a field
+    that the body does not have.
     """
     loop_id = loop["loop_id"]
     record = body.model_dump(exclude_none=True)

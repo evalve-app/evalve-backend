@@ -3983,7 +3983,7 @@
     },
     "/evalve/v1/loops/{loop_id}/draft-pr": {
       "put": {
-        "description": "Record the result of the Draft PR of a `passed` Loop that asked for one. Repeat safely with the same body.\n\nThe coding agent of the Loop owner makes the draft PR and reports it here. The backend checks only the\nform of the report and makes no call to GitHub. Only a Bearer credential of the Loop owner can report.\nA record with the state `opened` or `not_created` is final. A record with the state `failed` can be\nreplaced. The Loop stays `passed`. Two bodies are the same when their fields are the same after the\nbackend drops each null field and makes `commit` lower case.",
+        "description": "Record the result of the Draft PR of a `passed` Loop that asked for one. Repeat safely with the same body.\n\nThe coding agent of the Loop owner makes the draft PR and reports it here. The backend checks only the\nform of the report and makes no call to GitHub. Only a Bearer credential of the Loop owner can report.\nA record with the state `opened` or `not_created` is final. A record with the state `failed` can be\nreplaced. The Loop stays `passed`. A field that is null is the same as a field\nthat the body does not have.",
         "operationId": "record_draft_pr_evalve_v1_loops__loop_id__draft_pr_put",
         "parameters": [
           {

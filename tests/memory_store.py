@@ -30,6 +30,7 @@ class MemoryStore(Store):
         self._starts: dict[tuple[str, str], tuple[str, str]] = {}
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        self._draft_pr_write = threading.Lock()
         self._tasks: dict[str, list[dict]] = {}
         self._workers: dict[tuple[str, int, int], list[dict]] = {}
 
@@ -132,13 +133,14 @@ class MemoryStore(Store):
         return self.transition(owner, loop_id, ("running",), *loop_rules.END_STATES["stop_idle"], reason)
 
     def record_draft_pr(self, owner, loop_id, record):
-        loop = self._owned_loop(owner, loop_id)
-        if loop is None or loop_rules.draft_pr_refusal(loop, record) is not None:
-            return False
-        if loop["draft_pr"] == record:
+        # The check and the write are one step, as in the guarded UPDATE of PostgreSQL.
+        with self._draft_pr_write:
+            loop = self._owned_loop(owner, loop_id)
+            if loop is None or loop_rules.draft_pr_refusal(loop, record) is not None:
+                return False
+            if loop["draft_pr"] != record:
+                loop.update(draft_pr=json.loads(dump_store_json(record)), updated_at=datetime.now(timezone.utc))
             return True
-        loop.update(draft_pr=json.loads(dump_store_json(record)), updated_at=datetime.now(timezone.utc))
-        return True
 
     def add_experiment(self, owner, loop_id, number, override, change, first_run, *, control_model=None,
                        base_experiment=None, proposed_edit=None, proposed_estimate_usd=None):

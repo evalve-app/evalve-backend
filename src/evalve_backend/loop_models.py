@@ -502,12 +502,6 @@ class DraftPrReport(DraftPrRecord):
             raise ValueError("The reason has a NUL character.")
         return reason
 
-    @field_validator("commit")
-    @classmethod
-    def _lower_case_commit(cls, commit: str | None) -> str | None:
-        # Git reads the two cases as one commit, so a repeat in the other case must be the same record.
-        return commit.lower() if commit is not None else None
-
 
 class LoopDetail(LoopSummary):
     loop_task: LoopTaskStatus | None = None

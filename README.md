@@ -81,13 +81,13 @@ A `not_created` or `failed` report can also have `branch`, `commit` and `url`, i
 in `url` starts with a letter or a digit, and the repo is not a name of only dots. A `reason` has no NUL
 character.
 
-Before the backend stores or compares a body, it drops each field that is `null` and makes `commit` lower
-case. Two bodies that are equal after that are the same body.
+A field that is `null` is the same as a field that the body does not have: the backend stores neither.
+Each other difference makes a different body. For example, the same `commit` in upper case is a different
+body.
 
 - `404`: the Loop does not exist.
 - `403`: the caller is not the Loop owner, or it uses a dashboard session. Only a Bearer credential of the
-  Loop owner can report. This check comes before the check of the body. The one exception is a body that
-  is not JSON, which gets `422`.
+  Loop owner can report. This check comes before the check of the body, also when the body is not JSON.
 - `409`: the Loop is not `completed` with the outcome `passed`, or `setup.draft_pr` is `false`, or the
   stored record is `opened` or `not_created` and the body is different.
 - `422`: the body does not have the form above.

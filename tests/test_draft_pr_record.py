@@ -27,18 +27,10 @@ class DraftPrRecordTest(StepsTest):
         super().setUp()
         self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_COMMIT"] = COMMIT
 
-    def another(self, **settings) -> str:
-        """Start a Loop with its own Idempotency-Key, so that one test can have two Loops."""
-        reply = self.start(settings, key=str(uuid4()))
-        self.assertEqual(reply.status_code, 201, reply.text)
-        return reply.json()["loop_id"]
-
     def confirming(self, **settings) -> str:
-        """A Loop whose Experiment 1 is at the target and waits for its Confirmation."""
-        loop_id = self.another(**{"target": "0.9", "draft_pr": True} | settings)
-        for _ in range(2):
-            self.finish("fail")
-            self.status(loop_id)
+        """Return a Loop whose Experiment 1 is at the target and waits for its Confirmation. Each Loop has
+        its own Idempotency-Key, so one test can have two Loops."""
+        loop_id = self.waiting_for_a_change(key=str(uuid4()), **{"draft_pr": True} | settings)
         self.assertEqual(self.propose(loop_id).status_code, 201)
         for _ in range(2):
             self.finish("pass")
@@ -101,7 +93,7 @@ class DraftPrRecordTest(StepsTest):
             self.status(loop_id)
         self.assertEqual(self.end(loop_id), ("completed", "already_passing"))
         self.assertEqual(self.refused(loop_id, NOT_CREATED), (409, NOT_PASSED))
-        cancelled = self.another(draft_pr=True, name="Cancelled")
+        cancelled = self.started(key=str(uuid4()), draft_pr=True, name="Cancelled")
         self.assertEqual(self.api.post(f"{LOOPS}/{cancelled}/cancel", headers=OWNER).status_code, 200)
         self.assertEqual(self.refused(cancelled, NOT_CREATED), (409, NOT_PASSED))
 
@@ -173,11 +165,24 @@ class DraftPrRecordTest(StepsTest):
             self.assertEqual(again.json()["updated_at"], first.json()["updated_at"])
             self.assertEqual(self.stored(loop_id)["draft_pr"], body)
 
-    def test_an_opened_report_with_the_commit_in_upper_case_is_the_same_record(self):
+    def test_the_commit_is_stored_as_sent_and_the_same_commit_in_a_different_case_is_a_different_body(self):
         loop_id = self.passed()
-        self.assertEqual(self.record(loop_id, self.opened(loop_id)).status_code, 200)
-        again = self.record(loop_id, self.opened(loop_id) | {"commit": HEAD.upper()})
-        self.assertEqual((again.status_code, again.json()["draft_pr"]["commit"]), (200, HEAD))
+        reply = self.record(loop_id, self.opened(loop_id) | {"commit": HEAD.upper()})
+        self.assertEqual((reply.status_code, reply.json()["draft_pr"]["commit"]), (200, HEAD.upper()))
+        self.assertEqual(self.record(loop_id, self.opened(loop_id)).status_code, 409)
+
+    def test_a_body_that_is_not_json_from_a_caller_that_cannot_report_gets_403(self):
+        loop_id = self.passed()
+        url = f"{LOOPS}/{loop_id}/draft-pr"
+        json_type = {"Content-Type": "application/json"}
+        for headers in (TEAMMATE, SESSION):
+            with self.subTest(headers=headers):
+                reply = self.api.put(url, headers=headers | json_type, content=b'{"state": ')
+                self.assertEqual((reply.status_code, reply.json()), (403, ONLY_OWNER))
+        self.assertEqual(self.api.put(url, headers=OWNER | json_type, content=b'{"state": ').status_code, 422)
+        self.assertEqual(self.api.put(url, headers=json_type, content=b'{"state": ').status_code, 401)
+        missing = f"{LOOPS}/00000000-0000-4000-8000-000000000000/draft-pr"
+        self.assertEqual(self.api.put(missing, headers=OWNER | json_type, content=b'{').status_code, 404)
 
     def test_a_passed_loop_that_was_stored_before_the_start_field_refuses_a_report(self):
         loop_id = self.passed()

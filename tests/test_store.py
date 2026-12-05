@@ -331,6 +331,14 @@ class StoreContract:
                         self.assertFalse(self.store.record_draft_pr(OWNER, loop_id, other))
                 self.assertEqual(self.store.get_loop(OWNER, loop_id), saved)
 
+    def test_two_different_final_draft_pr_records_at_the_same_time_store_one(self):
+        for number in range(5):
+            loop_id = self.passed(slug=f"race-{number}")
+            results = race(lambda: self.store.record_draft_pr(OWNER, loop_id, OPENED),
+                           lambda: self.store.record_draft_pr(OWNER, loop_id, NOT_CREATED))
+            self.assertCountEqual(results, [True, False])
+            self.assertEqual(self.store.get_loop(OWNER, loop_id)["draft_pr"], OPENED if results[0] else NOT_CREATED)
+
     def test_the_collect_of_the_nth_complete_run_gives_the_experiment_the_state_complete(self):
         loop_id = self.start()
         state = lambda: self.store.get_loop(OWNER, loop_id)["experiments"][0]["state"]
