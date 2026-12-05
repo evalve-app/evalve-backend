@@ -355,9 +355,14 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
 
 def _list_item(loop: dict) -> dict:
     """One row of the Loop list, from the same rules as the status call, so the two agree."""
+    totals = _totals(loop)
+    control_mean, _ = loop_rules.control_mean(loop["config"], loop)
+    winner = totals["winner"]
     return {
         **loop, "hypothesis": loop["config"].get("hypothesis"), "experiments": len(loop["experiments"]),
-        "spend": _totals(loop)["spend"],
+        "control_mean": loop_rules.actual_mean_text(control_mean) if control_mean is not None else None,
+        "winner_mean": winner["mean"] if winner is not None else None,
+        "spend": totals["spend"],
         "next_action": _choose(loop)["action"] if loop["status"] == "running" else None,
     }
 
