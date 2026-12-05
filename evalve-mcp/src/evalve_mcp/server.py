@@ -1,4 +1,4 @@
-"""The stdio MCP server. Each tool calls one backend route and has no Loop rules."""
+"""The stdio MCP server for Loop tools and local agent builds."""
 
 import argparse
 import os
@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
+from evalve_mcp.agent_build import register_agent_build
 from evalve_mcp.backend import Backend, checked_server_url
 from evalve_mcp.setup import SetupError, write_entry
 
@@ -120,6 +121,7 @@ def build_server(backend: Backend) -> FastMCP:
             await backend.close()
 
     server = FastMCP("evalve", lifespan=lifespan)
+    register_agent_build(server, backend.server_url)
 
     def tool(description: str):
         return server.tool(description=description, structured_output=False)

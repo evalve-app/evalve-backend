@@ -218,7 +218,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(tools), {
             "evalve_loop_start", "evalve_loop_status", "evalve_loop_list",
             "evalve_loop_propose_experiment", "evalve_loop_cancel", "evalve_loop_run_evidence",
-            "evalve_loop_baseline_preview",
+            "evalve_loop_baseline_preview", "evalve_agent_build",
         })
         for name in ("evalve_loop_start", "evalve_loop_status", "evalve_loop_propose_experiment"):
             with self.subTest(tool=name):
