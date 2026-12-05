@@ -2,6 +2,7 @@
 
 A Bearer credential of the Loop owner drives the Loop (starts a Run). A dashboard session of the
 Loop owner refreshes it: it records a finished Run and applies an end state, and it starts no Run.
+Only a Bearer credential of the Loop owner records the result of the Draft PR of a `passed` Loop.
 """
 
 import base64
@@ -85,6 +86,9 @@ class Caller:
 
 
 ONLY_BEARER_DRIVES = "Only a Bearer credential can start a Run. Use the Evalve MCP."
+ONLY_OWNER_RECORDS_DRAFT_PR = (
+    "Only a Bearer credential of the Loop owner can record the result of the draft PR. Use the Evalve MCP."
+)
 
 
 def can_drive(caller: Caller, loop: dict | None) -> bool:
@@ -642,6 +646,35 @@ async def cancel_loop(loop_id: str, request: Request, caller: SignedIn, store: L
         if loop["status"] == "running":
             raise HTTPException(503, "Kitaru has not confirmed cancellation. Try again.")
     return await _detail(store, loop, request)
+
+
+@router.put("/{loop_id}/draft-pr", response_model=models.LoopDetail, responses=errors(403, 404, 409))
+async def record_draft_pr(
+    loop_id: str, body: models.DraftPrReport, request: Request, caller: SignedIn, store: LoopStore,
+):
+    """Record the result of the Draft PR of a `passed` Loop that asked for one. Repeat safely with the same body.
+
+    The coding agent of the Loop owner makes the draft PR and reports it here. The backend checks only the
+    form of the report and makes no call to GitHub. Only a Bearer credential of the Loop owner can report.
+    A record with the state `opened` or `not_created` is final. A record with the state `failed` can be
+    replaced. The Loop stays `passed`.
+    """
+    loop = await _load(store, loop_id)
+    # The coding agent that drives the Loop makes the draft PR, so the rule for the caller is the same.
+    if not can_drive(caller, loop):
+        raise HTTPException(403, ONLY_OWNER_RECORDS_DRAFT_PR)
+    record = body.model_dump(exclude_none=True)
+    problem = loop_rules.draft_pr_report_problem(loop_id, record)
+    if problem is not None:
+        raise HTTPException(422, problem)
+    refusal = loop_rules.draft_pr_refusal(loop, record)
+    if refusal is None and not await to_thread(store.record_draft_pr, caller.id, loop_id, record):
+        # A different call stored a final record between the read and the write.
+        loop = await _load(store, loop_id)
+        refusal = loop_rules.draft_pr_refusal(loop, record) or loop_rules.DRAFT_PR_NOT_STORED
+    if refusal is not None:
+        raise HTTPException(409, refusal)
+    return await _detail(store, await _load(store, loop_id), request)
 
 
 @router.get("/{loop_id}/report", response_model=models.LoopReport, responses=errors(404, 409))

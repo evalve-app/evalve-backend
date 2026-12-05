@@ -35,6 +35,42 @@ END_STATES = {
 }
 
 
+# A Draft PR record with one of these states is never replaced (ADR 0011 point 20). `failed` is tried again.
+FINAL_DRAFT_PR_STATES = ("opened", "not_created")
+DRAFT_PR_NOT_PASSED = "The Loop is not `passed`. Only a `passed` Loop gets a draft PR."
+DRAFT_PR_NOT_ASKED = "The Loop did not ask for a draft PR at its start."
+DRAFT_PR_NOT_STORED = "The Loop did not take the draft PR record. Try again."
+
+
+def draft_pr_report_problem(loop_id: str, report: dict) -> str | None:
+    """What is wrong with the fields of a Draft PR report as a set, or None. `report` has no null field.
+
+    The form of one field (the commit, the URL) is a rule of the API model. The backend does not ask GitHub.
+    """
+    state = report["state"]
+    if state == "opened":
+        if "reason" in report or not all(field in report for field in ("branch", "commit", "url")):
+            return "A report with the state `opened` needs `branch`, `commit` and `url`, and has no `reason`."
+    elif not report.get("reason", "").strip():
+        return f"A report with the state `{state}` needs a `reason` that is not empty."
+    branch = f"evalve-loop-{loop_id}"
+    if report.get("branch", branch) != branch:
+        return f"The branch of the draft PR of this Loop is `{branch}`."
+    return None
+
+
+def draft_pr_refusal(loop: dict, record: dict) -> str | None:
+    """Why the Loop cannot take this Draft PR record, or None. The store applies the same rule when it writes."""
+    if (loop["status"], loop["outcome"]) != ("completed", "passed"):
+        return DRAFT_PR_NOT_PASSED
+    if loop["config"].get("draft_pr") is not True:
+        return DRAFT_PR_NOT_ASKED
+    saved = loop["draft_pr"]
+    if saved is not None and saved != record and saved["state"] in FINAL_DRAFT_PR_STATES:
+        return f"The Loop already has a draft PR record with the state `{saved['state']}`. That record is final."
+    return None
+
+
 NO_EVALUATOR_APPLIES = (
     "No evaluator applies to any session of the cohort. In the Runs of the Control Experiment, "
     "each evaluator gave an N/A for each session."

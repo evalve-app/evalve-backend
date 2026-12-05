@@ -61,6 +61,7 @@ class MemoryStore(Store):
             "name": start.name, "slug": start.slug, "agent_id": start.agent_id,
             "config": json.loads(dump_store_json(start.config)), "preflight": json.loads(dump_store_json(start.preflight)),
             "status": "running", "outcome": None, "reason": None, "pending_change": None, "waiting_since": None,
+            "draft_pr": None,
             "created_at": now, "updated_at": now,
             "experiments": [self._experiment(loop_id, 0, {}, "Unchanged control", first_run)],
         }
@@ -129,6 +130,19 @@ class MemoryStore(Store):
         if loop is None or loop["waiting_since"] != waiting_since:
             return False
         return self.transition(owner, loop_id, ("running",), *loop_rules.END_STATES["stop_idle"], reason)
+
+    def record_draft_pr(self, owner, loop_id, record):
+        loop = self._owned_loop(owner, loop_id)
+        if (loop is None or (loop["status"], loop["outcome"]) != ("completed", "passed")
+                or loop["config"].get("draft_pr") is not True):
+            return False
+        saved = loop["draft_pr"]
+        if saved == record:
+            return True
+        if saved is not None and saved["state"] != "failed":
+            return False
+        loop.update(draft_pr=json.loads(dump_store_json(record)), updated_at=datetime.now(timezone.utc))
+        return True
 
     def add_experiment(self, owner, loop_id, number, override, change, first_run, *, control_model=None,
                        base_experiment=None, proposed_edit=None, proposed_estimate_usd=None):

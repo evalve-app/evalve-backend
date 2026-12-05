@@ -47,6 +47,10 @@ ASSIGNMENTS = (
     {"run_id": "kitaru-run-1", "job_id": "job-1", "worker_id": "worker-1", "worker_token": "token-1"},
     {"run_id": "kitaru-run-1", "job_id": "job-2", "worker_id": "worker-2", "worker_token": "token-2"},
 )
+OPENED = {"state": "opened", "branch": "evalve-loop-1", "commit": "a" * 40,
+          "url": "https://github.com/acme/agent/pull/7"}
+NOT_CREATED = {"state": "not_created", "reason": "The Winner has no prompt change."}
+PR_FAILED = {"state": "failed", "reason": "The push was refused."}
 
 
 def race(*actions):
@@ -280,6 +284,52 @@ class StoreContract:
         loop = self.store.get_loop(None, loop_id)
         self.assertEqual(loop["status"], "running")
         self.assertEqual(loop["preflight"]["control_model"], "resolved-control")
+
+    def passed(self, *, draft_pr=True, slug="triage") -> str:
+        """A Loop that ended `passed`. The store does not check the Runs when a Loop ends."""
+        start = replace(START, config=START.config | {"draft_pr": draft_pr}, slug=slug, idempotency_key=slug)
+        loop_id = self.store.start_loop(start, PLAN).loop_id
+        self.assertTrue(self.store.transition(OWNER, loop_id, ("running",), "completed", "passed"))
+        return loop_id
+
+    def test_a_draft_pr_record_is_stored_on_a_passed_loop_that_asked_for_a_draft_pr(self):
+        loop_id = self.passed()
+        self.assertIsNone(self.store.get_loop(OWNER, loop_id)["draft_pr"])
+        before = self.store.get_loop(OWNER, loop_id)
+        self.assertTrue(self.store.record_draft_pr(OWNER, loop_id, OPENED))
+        after = self.store.get_loop(OWNER, loop_id)
+        self.assertEqual(after["draft_pr"], OPENED)
+        self.assertEqual((after["status"], after["outcome"]), ("completed", "passed"))
+        self.assertGreaterEqual(after["updated_at"], before["updated_at"])
+        self.assertEqual(self.store.list_loops(OWNER), [after])
+
+    def test_a_draft_pr_record_is_refused_for_each_other_loop_and_for_a_different_account(self):
+        running = self.start()
+        self.assertFalse(self.store.record_draft_pr(OWNER, running, OPENED))
+        self.assertTrue(self.store.transition(OWNER, running, ("running",), "completed", "max_experiments"))
+        self.assertFalse(self.store.record_draft_pr(OWNER, running, OPENED))
+        not_asked = self.passed(draft_pr=False, slug="not-asked")
+        self.assertFalse(self.store.record_draft_pr(OWNER, not_asked, OPENED))
+        asked = self.passed(slug="asked")
+        self.assertFalse(self.store.record_draft_pr("account-2", asked, OPENED))
+        for loop_id in (running, not_asked, asked):
+            self.assertIsNone(self.store.get_loop(None, loop_id)["draft_pr"])
+
+    def test_a_failed_draft_pr_record_is_replaced_and_a_final_record_is_kept(self):
+        for final in (OPENED, NOT_CREATED):
+            with self.subTest(final=final["state"]):
+                loop_id = self.passed(slug=final["state"])
+                self.assertTrue(self.store.record_draft_pr(OWNER, loop_id, PR_FAILED))
+                self.assertTrue(self.store.record_draft_pr(OWNER, loop_id, PR_FAILED | {"reason": "No login."}))
+                self.assertTrue(self.store.record_draft_pr(OWNER, loop_id, final))
+                saved = self.store.get_loop(OWNER, loop_id)
+                # The same record again is not a change.
+                self.assertTrue(self.store.record_draft_pr(OWNER, loop_id, dict(reversed(final.items()))))
+                self.assertEqual(self.store.get_loop(OWNER, loop_id), saved)
+                for other in (PR_FAILED, OPENED | {"commit": "b" * 40}, NOT_CREATED | {"reason": "Different."}):
+                    if other != final:
+                        self.assertFalse(self.store.record_draft_pr(OWNER, loop_id, other))
+                self.assertEqual(self.store.get_loop(OWNER, loop_id), saved)
 
     def test_the_collect_of_the_nth_complete_run_gives_the_experiment_the_state_complete(self):
         loop_id = self.start()
@@ -685,10 +735,10 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
             connection.execute("CREATE TABLE evalve_loops (slug text PRIMARY KEY)")
             connection.execute("INSERT INTO evalve_loops VALUES ('pilot')")
         results = race(lambda: migrations.migrate(self.settings), lambda: migrations.migrate(self.settings))
-        self.assertCountEqual(results, [(1, 2, 3, 4, 5, 6), ()])
+        self.assertCountEqual(results, [(1, 2, 3, 4, 5, 6, 7), ()])
         with self.connect() as connection:
             versions = connection.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
-            self.assertEqual(versions, [(1,), (2,), (3,), (4,), (5,), (6,)])
+            self.assertEqual(versions, [(1,), (2,), (3,), (4,), (5,), (6,), (7,)])
             self.assertEqual(connection.execute("SELECT slug FROM evalve_loops").fetchone(), ("pilot",))
 
     def test_upgrade_indexes_existing_loops_across_owners(self):
@@ -700,7 +750,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         other = self.store.start_loop(
             replace(START, owner_account_id="account-2", slug="other"), PLAN,
         )
-        self.assertEqual(migrations.migrate(self.settings), (2, 3, 4, 5, 6))
+        self.assertEqual(migrations.migrate(self.settings), (2, 3, 4, 5, 6, 7))
         self.assertEqual(migrations.migrate(self.settings), ())
         with self.connect() as connection:
             index, = connection.execute("SELECT pg_get_indexdef('loops_created'::regclass)").fetchone()
@@ -716,7 +766,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:3]):
             self.assertEqual(migrations.migrate(self.settings), (1, 2, 3))
         loop_id = self.start()
-        self.assertEqual(migrations.migrate(self.settings), (4, 5, 6))
+        self.assertEqual(migrations.migrate(self.settings), (4, 5, 6, 7))
         # The store reads and writes the new tables, so it reads the Loop only after the migration.
         self.assertIsNone(self.store.get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["deadline_at"])
         self.collect_control(loop_id)
@@ -736,10 +786,31 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         self.store.record_run_id(OWNER, loop_id, 0, 1, "existing-kitaru-run")
         self.store.add_loop_task(OWNER, loop_id, "b" * 64, experiment=0, run=1)
         self.store.add_loop_task(OWNER, loop_id, "c" * 64, experiment=0, run=1)
-        self.assertEqual(migrations.migrate(self.settings), (5, 6))
+        self.assertEqual(migrations.migrate(self.settings), (5, 6, 7))
         reopened = PostgresStore(self.settings)
         self.assertEqual(reopened.get_run(OWNER, loop_id, 0, 1)["loop_task_start_attempt"], 1)
         self.assertEqual(len(reopened.list_loop_tasks(loop_id)), 3)
+
+    def test_the_draft_pr_column_arrives_with_no_change_to_a_stored_loop(self):
+        self.drop_database()
+        create_database(self.settings)
+        with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:6]):
+            self.assertEqual(migrations.migrate(self.settings), (1, 2, 3, 4, 5, 6))
+        loop_id = self.start()
+        self.collect_control(loop_id)
+
+        def rows():
+            with self.connect() as connection:
+                return [connection.execute(f"SELECT to_jsonb(t) FROM {table} t").fetchall()
+                        for table in ("loops", "experiments", "runs")]
+
+        before = rows()
+        self.assertEqual(migrations.migrate(self.settings), (7,))
+        after = rows()
+        (loop,), = after[0]
+        self.assertIsNone(loop.pop("draft_pr"))
+        self.assertEqual(after, before)
+        self.assertIsNone(self.store.get_loop(OWNER, loop_id)["draft_pr"])
 
     def test_migration_failure_rolls_back_schema_and_stops_startup(self):
         self.drop_database()

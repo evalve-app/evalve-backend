@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, field_validator
 
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
 LoopOutcome = Literal["passed", "already_passing", "max_experiments", "budget_reached", "stopped_idle", "stopped_by_user", "error"]
@@ -463,6 +463,41 @@ class LoopSetup(StartLoop):
     ))
 
 
+DraftPrState = Literal["opened", "not_created", "failed"]
+
+
+class DraftPrRecord(BaseModel):
+    """The report of the coding agent of the Loop owner on the Draft PR. The backend checks only its form."""
+
+    state: DraftPrState = Field(description=(
+        "`opened`: the draft PR exists. `not_created`: a draft PR must not be made, for example because the Winner "
+        "has no prompt change. `failed`: an error that a later try can pass. `opened` and `not_created` are final."
+    ))
+    reason: Nonempty | None = Field(default=None, description=(
+        "Why there is no draft PR. Necessary for `not_created` and `failed`. An `opened` record has none."
+    ))
+    branch: str | None = Field(default=None, description=(
+        "The branch of the draft PR: `evalve-loop-<loop_id>`. Necessary for `opened`."
+    ))
+    commit: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{40}$", description=(
+        "The commit at the head of the branch: 40 hexadecimal characters. Necessary for `opened`."
+    ))
+    url: str | None = Field(default=None, pattern=r"^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[1-9][0-9]*$",
+                            description=(
+        "The draft PR: `https://github.com/<owner>/<repo>/pull/<number>`. Necessary for `opened`."
+    ))
+
+
+class DraftPrReport(DraftPrRecord):
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("commit")
+    @classmethod
+    def _lower_case_commit(cls, commit: str | None) -> str | None:
+        # Git reads the two cases as one commit, so a repeat in the other case must be the same record.
+        return commit.lower() if commit is not None else None
+
+
 class LoopDetail(LoopSummary):
     loop_task: LoopTaskStatus | None = None
     setup: LoopSetup = Field(description="Loop settings. Once resolved, the control fields report the recorded baseline.")
@@ -481,6 +516,10 @@ class LoopDetail(LoopSummary):
     ))
     agent_name: str | None = Field(default=None, description=(
         "The name of the agent at the start of the Loop. Null for a Loop that was stored before this field."
+    ))
+    draft_pr: DraftPrRecord | None = Field(default=None, description=(
+        "The stored report on the Draft PR. Null until the coding agent of the Loop owner reports, and for a Loop "
+        "that gets no draft PR. The Loop stays `passed` for each report."
     ))
 
 
