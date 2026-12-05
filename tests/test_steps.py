@@ -1262,6 +1262,41 @@ class LoopResultTest(StepsTest):
         self.assertEqual(reply.status_code, 200, reply.text)
         return reply.json()
 
+    def list_item(self) -> dict:
+        reply = self.api.get(LOOPS, headers=TEAMMATE)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        [item] = reply.json()["items"]
+        return item
+
+    def test_the_list_has_null_scores_until_the_control_has_a_score(self):
+        loop_id = self.started()
+        self.finish()
+        self.status(loop_id)
+        item = self.list_item()
+        self.assertEqual((item["control_mean"], item["winner_mean"]), (None, None))
+
+    def test_the_list_reports_the_winners_initial_mean_after_confirmation(self):
+        loop_id = self.experiment_1("pass", "pass", "worse", target="0.67")
+        detail = self.status(loop_id)
+        initial_mean = "0.6666666666666666666666666667"
+        self.assertEqual(detail["experiments"][1]["state"], "confirming")
+        self.assertEqual(detail["experiments"][1]["mean"], initial_mean)
+        item = self.list_item()
+        self.assertEqual((item["control_mean"], item["winner_mean"]), ("0.5000", None))
+        for _ in range(3):
+            self.finish()
+            detail = self.status(loop_id)
+        self.assertEqual(detail["outcome"], "passed")
+        self.assertEqual(detail["winner"]["confirmation_mean"], "1.0000")
+        item = self.list_item()
+        self.assertEqual((item["control_mean"], item["winner_mean"]), ("0.5000", initial_mean))
+
+    def test_the_list_reports_the_control_score_when_control_already_passes(self):
+        loop_id = self.waiting_for_a_change(target="0.50")
+        self.assertEqual(self.end(loop_id), ("completed", "already_passing"))
+        item = self.list_item()
+        self.assertEqual((item["control_mean"], item["winner_mean"]), ("0.5000", None))
+
     def test_a_loop_that_ends_at_the_limit_on_experiments_names_the_best_experiment(self):
         # Case 1 passes 3 of 3 Runs (pass^2 1) and Case 2 passes 2 of 3 (pass^2 1/3): the mean is 0.6667.
         loop_id = self.experiment_1("pass", "pass", "worse")
@@ -1273,6 +1308,8 @@ class LoopResultTest(StepsTest):
                 "mean": "0.6666666666666666666666666667", "runs": 3, "control_mean": "0.5000", "control_runs": 3}
         self.assertEqual(detail["best_experiment"], best)
         self.assertEqual(self.report(loop_id)["best_experiment"], best)
+        item = self.list_item()
+        self.assertEqual((item["control_mean"], item["winner_mean"]), ("0.5000", None))
 
     def test_a_loop_in_which_no_experiment_did_better_says_so_in_place_of_a_best_experiment(self):
         loop_id = self.experiment_1("fail", "fail", "fail")

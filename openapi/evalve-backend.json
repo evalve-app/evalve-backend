@@ -1235,6 +1235,18 @@
             "title": "Agent Id",
             "type": "string"
           },
+          "control_mean": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Control Experiment's mean pass^k before target-comparison rounding. Null until scored.",
+            "title": "Control Mean"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -1346,6 +1358,18 @@
             "format": "date-time",
             "title": "Updated At",
             "type": "string"
+          },
+          "winner_mean": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Winner's initial mean pass^k before target-comparison rounding. Null until the Loop passes.",
+            "title": "Winner Mean"
           }
         },
         "required": [
@@ -1361,6 +1385,8 @@
           "updated_at",
           "hypothesis",
           "experiments",
+          "control_mean",
+          "winner_mean",
           "spend",
           "next_action"
         ],

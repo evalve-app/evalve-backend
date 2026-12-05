@@ -432,6 +432,12 @@ class LoopListItem(LoopSummary):
 
     hypothesis: str | None
     experiments: int = Field(description="The number of Experiments of the Loop. The Control Experiment counts.")
+    control_mean: Decimal | None = Field(
+        description="The Control Experiment's mean pass^k before target-comparison rounding. Null until scored.",
+    )
+    winner_mean: Decimal | None = Field(
+        description="The Winner's initial mean pass^k before target-comparison rounding. Null until the Loop passes.",
+    )
     spend: Spend
     next_action: NextAction | None = Field(
         description="The next action of a running Loop, as in the status call. Null for a Loop at an end state.",

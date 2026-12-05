@@ -17,6 +17,8 @@ Every route sits under `/evalve`, so one hostname can serve Kitaru and Evalve.
 
 The [Loop API contract](openapi/evalve-backend.json) covers start, list, status, Run evidence, Experiment proposals, cancellation, and the final report. Signed-in accounts can read all Loops. The list is newest first and supports an optional `owner_account_id` filter. Only the Loop owner (the account that started a Loop) can propose, cancel, drive or refresh it. A status call with a Bearer credential of the Loop owner drives the Loop: it records a finished Run and starts the next Run. A status call with a dashboard session of the Loop owner refreshes the Loop: it records a finished Run and applies an end state, and it starts no Run. A status read by another account returns stored results.
 
+Each Loop list item includes `control_mean` once Control has a reliability score. It includes `winner_mean` once a confirmed Experiment passes the Loop. That value is the Winner's initial score. Both fields are decimal strings at the same precision as the detail response, or null when unavailable.
+
 A Loop moves forward only when its owner calls: a start, a status call, a change, or a cancel. Each call takes the Loop's lock, does at most one step in Kitaru with the caller's own key, and returns. The backend has no Kitaru key and no background task, and it never stores or logs the caller's key. When Kitaru can't answer, the call returns `503` and the next call tries again. When another call holds the Loop's lock, a status call returns the stored state.
 
 ### Verdicts and N/A
