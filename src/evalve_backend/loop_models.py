@@ -76,6 +76,10 @@ class StartLoop(Input):
     control_estimate_usd: Money | None = None
     hypothesis: str | None = None
     allow_live_tools: StrictBool = False
+    draft_pr: StrictBool = Field(default=False, description=(
+        "True when the Teammate asks for a draft PR at the end of a `passed` Loop. The start is then refused "
+        "when the pinned agent version records no commit."
+    ))
 
 
 class ProposeExperiment(Input):
@@ -465,6 +469,13 @@ class LoopDetail(LoopSummary):
     best_experiment: BestExperiment | None = Field(description=BEST_EXPERIMENT)
     no_experiment_did_better: bool = Field(description=NO_EXPERIMENT_DID_BETTER)
     warnings: list[str] = Field(default_factory=list, description=WORKER_WARNINGS)
+    source_commit: str | None = Field(default=None, description=(
+        "The commit that the pinned agent version was built from: 40 hexadecimal characters. Null when the agent "
+        "version records no valid commit, and for a Loop that was stored before this field."
+    ))
+    agent_name: str | None = Field(default=None, description=(
+        "The name of the agent at the start of the Loop. Null for a Loop that was stored before this field."
+    ))
 
 
 class WorstCase(BaseModel):

@@ -167,6 +167,9 @@ def _setup(body: models.StartLoop) -> dict:
 
 
 def _request_hash(config: dict) -> str:
+    # A start from before the field `draft_pr` has a hash with no `draft_pr`. The hash leaves out a false
+    # value, so a repeat of that start with the same key is still the same request.
+    config = {key: value for key, value in config.items() if key != "draft_pr" or value}
     try:
         canonical = json.dumps(config, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except ValueError:
@@ -345,7 +348,9 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
         setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
     best = loop_rules.named_best_experiment(loop["config"], loop, loop["outcome"])
     return {**loop, **_totals(loop), **best, "experiments": experiments, "setup": setup, "next": decision,
-            "needs": needs, "loop_task": summary}
+            "needs": needs, "loop_task": summary,
+            # A Loop that was stored before these fields has neither.
+            "source_commit": checked.get("source_commit"), "agent_name": checked.get("agent_name")}
 
 
 def _list_item(loop: dict) -> dict:

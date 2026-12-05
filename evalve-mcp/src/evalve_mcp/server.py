@@ -193,6 +193,10 @@ def build_server(backend: Backend) -> FastMCP:
         control_estimate_usd: Money | None = None,
         hypothesis: str | None = None,
         allow_live_tools: bool = False,
+        draft_pr: Annotated[bool, Field(description=(
+            "True only when the Teammate asked for a draft PR for a Loop that passes. The backend then refuses "
+            "the start when the agent version records no commit."
+        ))] = False,
     ) -> str:
         return await backend.start_loop(_body(
             name=name, cohort_version_id=cohort_version_id, evaluators=evaluators, tool_policy=tool_policy,
@@ -200,6 +204,7 @@ def build_server(backend: Backend) -> FastMCP:
             max_experiments=max_experiments, budget_usd=budget_usd, n=n, k=k, target=target,
             agent_version=agent_version, control_model=control_model, control_prompt=control_prompt,
             control_estimate_usd=control_estimate_usd, hypothesis=hypothesis, allow_live_tools=allow_live_tools,
+            draft_pr=draft_pr,
         ))
 
     @tool(

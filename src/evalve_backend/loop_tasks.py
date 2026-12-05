@@ -20,6 +20,8 @@ MAX_CONTRACT_VERSION = 1
 # The variables of the run spec in which `evalve build` writes its agent image (contract version 1).
 DIGEST_VARIABLE = "EVALVE_AGENT_IMAGE_DIGEST"
 CONTRACT_VERSION_VARIABLE = "EVALVE_SUPERVISOR_CONTRACT_VERSION"
+# The variable of the run spec in which the publish of an agent version writes the commit that it was built from.
+COMMIT_VARIABLE = "EVALVE_COMMIT"
 
 
 @dataclass(frozen=True)
@@ -29,11 +31,22 @@ class AgentImage:
     contract_version: int | None
 
 
-def agent_image(agent_version: dict) -> AgentImage:
-    """The agent image that `evalve build` wrote in the `env` of the run spec of the agent version."""
+def _env(agent_version: dict) -> dict:
     run_spec = agent_version.get("run_spec")
     env = run_spec.get("env") if isinstance(run_spec, dict) else None
-    env = env if isinstance(env, dict) else {}
+    return env if isinstance(env, dict) else {}
+
+
+def source_commit(agent_version: dict) -> str | None:
+    """The commit that the agent version was built from, from the `env` of its run spec. None when the
+    value is missing or is not 40 hexadecimal characters. Each Kitaru account can write the value."""
+    commit = _env(agent_version).get(COMMIT_VARIABLE)
+    return commit if isinstance(commit, str) and re.fullmatch(r"[0-9a-fA-F]{40}", commit) else None
+
+
+def agent_image(agent_version: dict) -> AgentImage:
+    """The agent image that `evalve build` wrote in the `env` of the run spec of the agent version."""
+    env = _env(agent_version)
     digest = env.get(DIGEST_VARIABLE)
     version = env.get(CONTRACT_VERSION_VARIABLE)
     # Each Kitaru account can write the values. A contract version of more than 9 digits is not one
