@@ -27,8 +27,8 @@ PROMPT_AND_MODEL = (
     "The PR body must name the model, so that the reviewer can change it by hand."
 )
 NO_PROMPT_CHANGE = (
-    "The Winner has no prompt change{model}. Make no PR: go to step 9 and report `not_created` with the reason "
-    "that the Winner has no prompt change."
+    "The Winner has no prompt change{model}. Step 5 applies to this Loop: when step 3 finds no existing PR, make no PR "
+    "and report `not_created` with the reason that the Winner has no prompt change."
 )
 
 

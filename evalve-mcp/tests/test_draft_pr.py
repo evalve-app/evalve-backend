@@ -50,7 +50,7 @@ async def status_text(*script) -> tuple[str, FakeBackend]:
 
 
 class InstructionTest(unittest.IsolatedAsyncioTestCase):
-    async def test_a_passed_opted_in_loop_read_by_its_owner_has_the_instruction_after_the_json(self):
+    async def test_a_passed_opted_in_loop_read_by_its_loop_owner_has_the_instruction_after_the_json(self):
         reply, fake = await status_text(answer(body=PASSED), answer(body=ACCOUNT))
         body, instruction = reply.split("\n\nDRAFT PR INSTRUCTION", 1)
         self.assertEqual(json.loads(body), PASSED)
@@ -95,6 +95,8 @@ class InstructionTest(unittest.IsolatedAsyncioTestCase):
         winner = PASSED["winner"] | {"experiment": 1, "override": override}
         reply, _ = await status_text(answer(body=with_(winner=winner, experiments=experiments)), answer(body=ACCOUNT))
         self.assertIn("The Winner has no prompt change (it changed the model to `gpt-4o`)", reply)
+        self.assertIn("Step 5 applies to this Loop: when step 3 finds no existing PR", reply)
+        self.assertNotIn("go to step 9", reply)
         self.assertNotIn("WINNING PROMPT", reply)
 
     async def test_a_winner_from_before_edits_were_recorded_has_a_sparse_override_where_the_key_is_the_change(self):
@@ -147,7 +149,7 @@ class InstructionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply, raw)
                 self.assertEqual(len(fake.requests), 1)
 
-    async def test_a_caller_that_is_not_the_owner_gets_the_status_only(self):
+    async def test_a_caller_that_is_not_the_loop_owner_gets_the_status_only(self):
         reply, _ = await status_text(answer(body=PASSED), answer(body={"id": "account-2"}))
         self.assertEqual(json.loads(reply), PASSED)
 
@@ -157,11 +159,14 @@ class InstructionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(reply), PASSED)
 
     async def test_the_account_is_read_once_for_the_status_and_the_list(self):
-        fake = FakeBackend(answer(body=PASSED), answer(body=ACCOUNT), answer(body=PASSED), answer())
+        fake = FakeBackend(answer(body=PASSED), answer(body=ACCOUNT), answer())
         async with session(fake) as client:
             await client.call_tool("evalve_loop_status", {"loop_id": "loop-1"})
-            await client.call_tool("evalve_loop_status", {"loop_id": "loop-1"})
-        self.assertEqual(sum(request.url.path.endswith("/me") for request in fake.requests), 1)
+            await client.call_tool("evalve_loop_list", {})
+        self.assertEqual([request.url.path for request in fake.requests], [
+            "/evalve/v1/loops/loop-1", "/evalve/v1/me", "/evalve/v1/loops",
+        ])
+        self.assertEqual(dict(fake.requests[-1].url.params), {"owner_account_id": "account-1"})
 
 
 class RecordTest(unittest.IsolatedAsyncioTestCase):
