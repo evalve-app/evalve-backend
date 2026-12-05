@@ -9,14 +9,16 @@ from importlib.metadata import version as package_version
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
 from evalve_mcp.agent_build import register_agent_build
-from evalve_mcp.backend import Backend, checked_server_url
+from evalve_mcp.backend import Backend, BackendError, checked_server_url
 from evalve_mcp.setup import SetupError, write_entry
 
 ChangeType = Literal["system_prompt", "model"]
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
+DraftPrState = Literal["opened", "not_created", "failed"]
 Money = Annotated[float | str, Field(description="An amount in US dollars, as a number or a decimal string.")]
 
 POLL = (
@@ -206,8 +208,7 @@ def build_server(backend: Backend) -> FastMCP:
             max_experiments=max_experiments, budget_usd=budget_usd, n=n, k=k, target=target,
             agent_version=agent_version, control_model=control_model, control_prompt=control_prompt,
             control_estimate_usd=control_estimate_usd, hypothesis=hypothesis, allow_live_tools=allow_live_tools,
-            # A backend from before the field refuses a body that has it, so only an opt-in sends it.
-            draft_pr=draft_pr or None,
+            draft_pr=draft_pr,
         ))
 
     @tool(
@@ -232,10 +233,31 @@ def build_server(backend: Backend) -> FastMCP:
         "Tell the Teammate about observed regressions alongside aggregate improvement, even when an "
         "Experiment becomes the base or meets the target. The backend's mean still decides; do not add "
         "a requirement that every session improve. For the Loop owner using a Bearer credential, this "
-        "call can record a finished Run and start the next Run. " + POLL + " " + NO_CHANGE + " " + WARNINGS
+        "call can record a finished Run and start the next Run. "
+        "When the Loop passed and the Teammate asked for a draft PR, the reply of the Loop owner has a "
+        "`DRAFT PR INSTRUCTION` after the JSON, until a PR is recorded. Do what it says, then report the result "
+        "with evalve_loop_record_draft_pr. " + POLL + " " + NO_CHANGE + " " + WARNINGS
     )
     async def evalve_loop_status(loop_id: str) -> str:
         return await backend.loop_status(loop_id)
+
+    @tool(
+        "Report the result of the draft PR of a passed Loop, after you followed the `DRAFT PR INSTRUCTION` of "
+        "evalve_loop_status. `opened` needs `branch`, `commit` and `url`. `not_created` (no PR must be made) and "
+        "`failed` (an error that a later try can pass) need a `reason`. `opened` and `not_created` are final. "
+        "Reporting the same result again is safe. The reply is the Loop status. A refusal of the backend is an "
+        "error with its message."
+    )
+    async def evalve_loop_record_draft_pr(
+        loop_id: str, state: DraftPrState, reason: str | None = None, branch: str | None = None,
+        commit: str | None = None, url: str | None = None,
+    ) -> str:
+        try:
+            return await backend.record_draft_pr(
+                loop_id, _body(state=state, reason=reason, branch=branch, commit=commit, url=url),
+            )
+        except BackendError as error:
+            raise ToolError(str(error)) from None
 
     @tool(
         "List your Loops, newest first. Use this tool in a new session to find a Loop from an earlier session. "
