@@ -22,6 +22,7 @@ Nonempty = Annotated[str, Field(min_length=1)]
 Money = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 PositiveCount = Annotated[StrictInt, Field(ge=1)]
 Target = Annotated[Decimal, Field(ge=0, le=1, allow_inf_nan=False)]
+Rigor = Literal["low", "medium", "high"]
 
 
 class Input(BaseModel):
@@ -56,17 +57,19 @@ class LoopSettings(Input):
     allowed_models: list[Nonempty]
     max_experiments: PositiveCount = Field(description="The limit on changed Experiments. The Control Experiment does not count.")
     budget_usd: Money
+    rigor: Rigor = Field(default="medium", description="Default Run counts for the cohort size.")
     n: PositiveCount | None = Field(
-        default=None,
-        description="Runs per set of an Experiment, fixed after start. If omitted, preflight chooses 10 for fewer than "
-        "10 cohort sessions, 5 for 10 to 50, and 3 for more than 50. Confirmation is a second set of n Runs.",
+        default=None, description="Overrides the Rigor default for Runs per set. Confirmation is a second set of n Runs.",
     )
-    k: PositiveCount = Field(default=3, description="The k of mean pass^k, fixed after start. Must not exceed n.")
-    target: Target | None = Field(default=Decimal("1.0"), description=(
-        "Fixed mean pass^k target. Omitted or null uses 1.0; zero is valid. For target comparisons only, "
-        "round both score and target to two decimals on the 0–1 scale, with halfway values rounded up. "
-        "This applies to Control, candidate qualification and fresh confirmation, including the default "
-        "target. Responses preserve the original target and scores."
+    k: PositiveCount | None = Field(
+        default=None, description="Overrides the Rigor default for the k of mean pass^k. Must not exceed n.",
+    )
+    target: Target | None = Field(
+        default=None, description="Absolute Target. Overrides the rule. Refused together with improvement_over_control.",
+    )
+    improvement_over_control: Target | None = Field(default=None, gt=0, description=(
+        "Share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks "
+        "an Experiment to remove. 0.5 when neither this nor target is given."
     ))
     agent_version: Nonempty | None = None
     control_model: Nonempty | None = Field(
@@ -479,9 +482,11 @@ class LoopTaskStatus(BaseModel):
 
 
 class LoopSetup(LoopSettings):
-    target: Target = Field(description=(
-        "The original fixed target before comparison rounding. Always resolved before Control starts; "
-        "an omitted or null start target becomes 1.0."
+    rigor: Rigor | None = None
+    k: PositiveCount
+    target: Target | None = Field(default=None, description="The absolute Target, when supplied.")
+    effective_target: Target | None = Field(description=(
+        "The Target that the Loop compares with. Null until the Control Experiment is scored when the Target is relative."
     ))
 
 

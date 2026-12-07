@@ -1906,6 +1906,18 @@
             "title": "Draft Pr",
             "type": "boolean"
           },
+          "effective_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Target that the Loop compares with. Null until the Control Experiment is scored when the Target is relative.",
+            "title": "Effective Target"
+          },
           "evaluators": {
             "items": {
               "$ref": "#/components/schemas/Evaluator"
@@ -1924,9 +1936,19 @@
             ],
             "title": "Hypothesis"
           },
+          "improvement_over_control": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks an Experiment to remove. 0.5 when neither this nor target is given.",
+            "title": "Improvement Over Control"
+          },
           "k": {
-            "default": 3,
-            "description": "The k of mean pass^k, fixed after start. Must not exceed n.",
             "minimum": 1.0,
             "title": "K",
             "type": "integer"
@@ -1947,7 +1969,7 @@
                 "type": "null"
               }
             ],
-            "description": "Runs per set of an Experiment, fixed after start. If omitted, preflight chooses 10 for fewer than 10 cohort sessions, 5 for 10 to 50, and 3 for more than 50. Confirmation is a second set of n Runs.",
+            "description": "Overrides the Rigor default for Runs per set. Confirmation is a second set of n Runs.",
             "title": "N"
           },
           "name": {
@@ -1955,10 +1977,33 @@
             "title": "Name",
             "type": "string"
           },
+          "rigor": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rigor"
+          },
           "target": {
-            "description": "The original fixed target before comparison rounding. Always resolved before Control starts; an omitted or null start target becomes 1.0.",
-            "title": "Target",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The absolute Target, when supplied.",
+            "title": "Target"
           },
           "tool_policy": {
             "$ref": "#/components/schemas/ToolPolicy"
@@ -1973,7 +2018,8 @@
           "allowed_models",
           "max_experiments",
           "budget_usd",
-          "target"
+          "k",
+          "effective_target"
         ],
         "title": "LoopSetup",
         "type": "object"
@@ -3279,12 +3325,36 @@
             ],
             "title": "Hypothesis"
           },
+          "improvement_over_control": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks an Experiment to remove. 0.5 when neither this nor target is given.",
+            "title": "Improvement Over Control"
+          },
           "k": {
-            "default": 3,
-            "description": "The k of mean pass^k, fixed after start. Must not exceed n.",
-            "minimum": 1.0,
-            "title": "K",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Overrides the Rigor default for the k of mean pass^k. Must not exceed n.",
+            "title": "K"
           },
           "max_experiments": {
             "description": "The limit on changed Experiments. The Control Experiment does not count.",
@@ -3302,12 +3372,23 @@
                 "type": "null"
               }
             ],
-            "description": "Runs per set of an Experiment, fixed after start. If omitted, preflight chooses 10 for fewer than 10 cohort sessions, 5 for 10 to 50, and 3 for more than 50. Confirmation is a second set of n Runs.",
+            "description": "Overrides the Rigor default for Runs per set. Confirmation is a second set of n Runs.",
             "title": "N"
           },
           "name": {
             "minLength": 1,
             "title": "Name",
+            "type": "string"
+          },
+          "rigor": {
+            "default": "medium",
+            "description": "Default Run counts for the cohort size.",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Rigor",
             "type": "string"
           },
           "target": {
@@ -3324,8 +3405,7 @@
                 "type": "null"
               }
             ],
-            "default": "1.0",
-            "description": "Fixed mean pass^k target. Omitted or null uses 1.0; zero is valid. For target comparisons only, round both score and target to two decimals on the 0\u20131 scale, with halfway values rounded up. This applies to Control, candidate qualification and fresh confirmation, including the default target. Responses preserve the original target and scores.",
+            "description": "Absolute Target. Overrides the rule. Refused together with improvement_over_control.",
             "title": "Target"
           },
           "task_size": {

@@ -34,16 +34,21 @@ Each selected evaluator sets the verdict. The backend holds no threshold and rea
 
 ## Loop start settings
 
-`POST /evalve/v1/loops` accepts `n`, `k`, `target`, `max_experiments`, and the existing `budget_usd`.
+`POST /evalve/v1/loops` accepts `rigor`, `n`, `k`, `target`, `improvement_over_control`,
+`max_experiments`, and `budget_usd`.
 The settings `required_consecutive_greens` and `max_runs` are no longer accepted.
 
-- `n` is the number of Runs in a set of an Experiment. It is optional: preflight chooses 10 for a cohort
-  with fewer than 10 sessions, 5 for 10 to 50 sessions inclusive, and 3 for more than 50 sessions.
-  The backend saves the chosen value in `setup.n`. Confirmation is a second set of `n` Runs.
-- `k` defaults to 3. Both `n` and `k` must be positive integers, and `k` must not exceed the supplied or
-  chosen `n`. Both values are fixed after start.
-- `target` is a fixed Target for mean pass^k, between 0 and 1 inclusive. Omission or null uses `1.0`.
-  A decimal string preserves a custom value exactly. Comparisons follow the rounding rule below.
+| Rigor (n, k) | 1–9 sessions | 10–50 sessions | 51+ sessions |
+| --- | --- | --- | --- |
+| Low | (3, 1) | (2, 1) | (2, 1) |
+| Medium (default) | (5, 2) | (4, 2) | (3, 2) |
+| High | (10, 3) | (6, 3) | (5, 3) |
+
+- `n` and `k` independently override the Rigor defaults. Both must be positive integers and
+  `k` must not exceed `n`. Both values are fixed after start. Confirmation is a second set of `n` Runs.
+- `target` is an optional absolute Target from 0 through 1. `improvement_over_control` sets the
+  fraction of the gap from Control to 1.0 that a candidate must close. It must be greater than 0
+  and at most 1. Supply at most one of these fields. If both are omitted, the share defaults to 0.5.
 - `max_experiments` is a required positive integer with no default. The Control Experiment does not
   count for this limit. Its replacement outcome is `max_experiments`.
 - The positive budget remains a check before each Run. A start whose first Control Run estimate exceeds
@@ -114,9 +119,13 @@ Start retries keep the same `Idempotency-Key` and settings. A retry with omitted
 value and original projection without another preflight. Adding an explicit `n` to that retry changes
 the input and gets `409`, even if it matches the value that preflight chose.
 
+For the Rigor rollout, let pre-upgrade Loops finish and retire their start keys before deploying.
+Reusing a pre-upgrade start key after deployment can return `409`. Starts created after deployment
+can still be retried with the same key and settings.
+
 Version 0.6.0 releases these Loop rules (ADR 0010) together with
 [each Experiment's `n` Runs](#each-experiment-gets-n-runs-and-a-mean-passk),
-[the target at start](#the-fixed-start-time-target), [confirmation](#confirmation-before-a-pass) and
+[the target at start](#the-target), [confirmation](#confirmation-before-a-pass) and
 [how a Loop stops](#how-a-loop-stops). Its one schema migration, version 6, changes no stored Loop. The
 new settings and outcomes need a fresh database: a Loop of the earlier rules is not converted.
 
@@ -132,8 +141,8 @@ target is out of reach. An incomplete Run gets a retry and is not one of the `n`
 - **A session passes in a Run** when each evaluator that applies to it gives a pass. With `c` passes in
   `n` Runs, its pass^k is C(c, k) / C(n, k). The mean pass^k of an Experiment is the mean over the
   sessions that count.
-- **What the Loop does after the `n` Runs.** The Control Experiment follows [the fixed start-time
-  target](#the-fixed-start-time-target). A later Experiment whose mean reaches the target gets
+- **What the Loop does after the `n` Runs.** The Control Experiment follows [the
+  target](#the-target). A later Experiment whose mean reaches the target gets
   [confirmation](#confirmation-before-a-pass) before it can pass. Below the target, the Loop stops at
   the limit on Experiments, or asks for the next change. Until SC-615, the `failed_cases` of
   `needs` come from the latest complete Run of the Experiment in which a session failed.
@@ -197,22 +206,22 @@ statement about the strength of a result.
   `Round <number>: <change>`, with the hypothesis when the Loop has one. The backend writes no
   `Evalve loop:` or `Evalve result:` line. A Skill Loop keeps the lines that its loop skill wrote.
 
-### The fixed start-time target
+### The Target
 
-The mean pass^k target is resolved and persisted before the Control Experiment starts. An omitted or
-explicitly null target uses 100% (`1.0`) for every caller, including the Evalve MCP. A custom target is
-fixed at start; zero is valid. Omission, null and explicit `1.0` have the same idempotency meaning.
-There is no route to set the target after Control, and no next action that waits for one.
+An absolute Target takes effect at start. A relative Target becomes available when the Control
+Experiment is scored. The backend rounds the Control mean to hundredths, adds the configured share
+of the gap to 1.0, and rounds the resulting Target to hundredths. For example, Control at 0.62
+with the default share of 0.5 gives a Target of 0.81.
 
-- **Target comparisons only:** round both the actual score and the fixed target to two decimals on the
-  `0–1` scale, with exact halfway values rounded up (`0.805 → 0.81`), then compare with `>=`. Control,
-  candidate qualification and fresh confirmation use this same rule, including the 100% default.
-- **Control meeting the target** ends as `completed` / `already_passing`, without an improvement or
-  confirmation. For example, an actual mean of `0.996` (99.6%) meets the default target after rounding.
+- **Target comparisons:** round both the actual score and the effective Target to two decimals,
+  with exact halfway values rounded up (`0.805 → 0.81`), then compare with `>=`. Control, candidate
+  qualification, and confirmation use this rule.
+- **Control meeting the target** ends as `completed` / `already_passing`.
 - **Control below the target** immediately asks for the first change with `next.action: needs_change`.
   `needs.idle_deadline` is 24 hours after the backend collects the last Control Run. Refreshes do not
   restart it. Waiting longer ends as `cancelled` / `stopped_idle`.
-- **The actual score stays available.** `setup.target` is the original effective target, and
+- **The actual score stays available.** `setup.target` is the absolute Target if supplied.
+  `setup.effective_target` is the threshold used for comparisons, and
   `experiments[0].mean` is the actual Control mean before target-comparison rounding. Candidate and
   confirmation means remain separate. Means retain decimal precision (at least four decimal places;
   repeating values use 28 significant digits), so `0.79996` is not replaced with `0.8000`. The original
@@ -330,7 +339,7 @@ The coding agent confirms the limits and every name in `allowed_models` with the
 
 The coding agent chooses `n` before starting. With no preference, it uses the preview's `cohort_size`: 10 Runs for fewer than 10 sessions, 5 for 10–50 sessions, and 3 for more than 50 sessions. It keeps `k <= n`, tells the Teammate the numeric worst case of **`n × (1 + 2 × max_experiments)` complete Runs**, and explicitly sends the same `n` in the start call. Runs go one at a time. The count excludes incomplete retries. The API still accepts an omitted `n`; explicitly sending it keeps the start settings consistent with the disclosed count. The backend returns its worst-case count and estimated dollars in the start reply, after the first Run has started.
 
-The target is an optional mean pass^k fixed at start; omitted or null uses 1.0 (100%), and zero is valid. There is no tool to set a target after Control. If the outcome is `already_passing`, the Control Experiment reached that target without a change or confirmation. Otherwise, when the next action is `needs_change`, submit the first change within the wait limit. For target comparisons only, the backend rounds both mean and target to two decimals on the 0–1 scale, with halfway values rounded up. Reported means and targets retain their original precision, so meeting the target does not imply every session passed every Run.
+An explicit target is an absolute mean pass^k between 0 and 1. When it is omitted, the backend derives the effective Target from the Control score. There is no tool to set a target after Control. If the outcome is `already_passing`, the Control Experiment reached that target without a change or confirmation. Otherwise, when the next action is `needs_change`, submit the first change within the wait limit. For target comparisons only, the backend rounds both mean and target to two decimals on the 0–1 scale, with halfway values rounded up. Reported means and targets retain their original precision, so meeting the target does not imply every session passed every Run.
 
 When the next action is `needs_change`, `needs.experiment` is the Experiment to propose and `needs.base_experiment` is the base named by the backend; it is not necessarily the last Experiment. The status gives the base's exact system prompt and model. The mean and session groups come from the base's first `n` complete Runs. In cohort order, `failed_cases` shows up to six sessions with their first failed Replay and failure count, and `passing_cases` shows up to three sessions with their first passing Replay. The status includes the wait deadline in `needs.idle_deadline`. If the Loop waits more than 24 hours for a change, it ends as `stopped_idle`.
 

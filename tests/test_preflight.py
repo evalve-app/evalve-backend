@@ -63,6 +63,21 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((plan.estimated_cost_usd, plan.cohort_version_id, plan.agent_version_id),
                          (Decimal("0.10"), COHORT_VERSION_ID, AGENT_VERSION_ID))
 
+    async def test_rigor_defaults_and_independent_overrides(self):
+        for settings, expected in (
+            ({"n": None, "k": None}, (5, 2)),
+            ({"rigor": "low", "n": 2, "k": None}, (2, 1)),
+            ({"rigor": "high", "n": None, "k": 2}, (10, 2)),
+            ({"rigor": "high", "n": 8, "k": 2}, (8, 2)),
+        ):
+            with self.subTest(settings=settings):
+                checked = (await self.run_preflight(**settings)).preflight
+                self.assertEqual((checked["n"], checked["k"]), expected)
+
+    async def test_preflight_refuses_overrides_that_conflict_with_rigor_defaults(self):
+        await self.refused("k (3) must not exceed n (2)", rigor="high", n=2, k=None)
+        await self.refused("k (4) must not exceed n (3)", rigor="low", n=None, k=4)
+
     async def test_every_read_uses_the_callers_key(self):
         await self.run_preflight()
         self.assertTrue(self.kitaru.requests)

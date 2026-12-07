@@ -88,8 +88,10 @@ class FakeSteps:
         self.calls.append(("preflight", account.id, authorization))
         if self.preflight_error:
             raise self.preflight_error
+        default_n, default_k = loop_rules.rigor_runs(config["rigor"], self.cohort_size)
         preflight = {"agent_version_id": "agent-v2", "control_estimate_usd": "0.20", "cohort_size": self.cohort_size,
-                     "control_model": config.get("control_model"), "n": config.get("n", 2),
+                     "control_model": config.get("control_model"),
+                     "n": config.get("n", default_n), "k": config.get("k", default_k),
                      "members": {"original": "Refund outside the window"},
                      "evaluator_specs": [{"evaluator": "refund_policy", "version": 3, "version_id": "refund-policy-v3",
                                           "params": {"limit": 200}}]}
@@ -287,6 +289,12 @@ class LoopApiTest(LoopApiCase):
             if cursor is None:
                 break
         self.assertEqual(seen, list(reversed(ids)))
+
+    def test_invalid_relative_target_settings_are_refused(self):
+        for target, share in (("1.0", "0.5"), (None, "0"), (None, "1.01")):
+            with self.subTest(target=target, share=share):
+                response = self.start(START | {"target": target, "improvement_over_control": share})
+                self.assertEqual(response.status_code, 422, response.text)
 
     def test_equivalent_start_reuses_existing_loop_before_preflight(self):
         loop_id = self.make_loop()

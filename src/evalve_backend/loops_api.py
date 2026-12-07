@@ -154,7 +154,10 @@ def _setup(body: models.StartLoop) -> dict:
     cfg["budget_usd"] = _decimal_string(body.budget_usd)
     if body.control_estimate_usd is not None:
         cfg["control_estimate_usd"] = _decimal_string(body.control_estimate_usd)
-    cfg["target"] = _decimal_string(body.target if body.target is not None else Decimal("1.0"))
+    if body.target is not None:
+        cfg["target"] = _decimal_string(body.target)
+    if body.improvement_over_control is not None:
+        cfg["improvement_over_control"] = _decimal_string(body.improvement_over_control)
     try:
         cfg = loop_rules.validate_config(cfg)
     except loop_rules.ConfigError as error:
@@ -363,7 +366,8 @@ async def _detail(store: Store, loop: dict, request: Request, *, benchmark: bool
         | ({"removed_evaluators": removed} if experiment["number"] == 0 else {})
         for experiment in loop["experiments"]
     ]
-    setup = loop["config"]
+    config = loop["config"]
+    setup = config | {"effective_target": loop_rules.effective_target(config, loop)}
     checked = loop["preflight"]
     if checked.get("control_prompt") and checked.get("control_model"):
         setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
@@ -460,6 +464,7 @@ async def start_loop(
         except PreflightRejected as error:
             raise HTTPException(422, str(error)) from None
         config["n"] = prepared.preflight["n"]
+        config["k"] = prepared.preflight["k"]
         affordability = loop_rules.plan_submission(config, {}, {"accounted_cost_usd": "0"},
                                                    prepared.first_run.estimated_cost_usd)
         if "budget_stop" in affordability:
