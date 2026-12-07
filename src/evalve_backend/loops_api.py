@@ -154,6 +154,8 @@ def _setup(body: models.StartLoop) -> dict:
     cfg["budget_usd"] = _decimal_string(body.budget_usd)
     if body.control_estimate_usd is not None:
         cfg["control_estimate_usd"] = _decimal_string(body.control_estimate_usd)
+    if body.judge_estimate_usd is not None:
+        cfg["judge_estimate_usd"] = _decimal_string(body.judge_estimate_usd)
     if body.target is not None:
         cfg["target"] = _decimal_string(body.target)
     if body.improvement_over_control is not None:

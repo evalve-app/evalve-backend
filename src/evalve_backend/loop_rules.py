@@ -222,6 +222,9 @@ def validate_config(form: dict) -> dict:
         if ref in seen or not isinstance(evaluator.get("params", {}), dict):
             raise ConfigError("Evaluator references must be unique and params must be objects.")
         seen.add(ref)
+    selected_refs = {evaluator["ref"] for evaluator in evaluators}
+    if unselected := (cfg.get("judge_models") or {}).keys() - selected_refs:
+        raise ConfigError(f"judge_models references unselected evaluators: {', '.join(sorted(unselected))}.")
     policy = cfg["tool_policy"]
     if not isinstance(policy, dict) or not isinstance(policy.get("default"), dict):
         raise ConfigError("Supply the project's replay tool policy, including its default.")

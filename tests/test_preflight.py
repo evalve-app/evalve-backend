@@ -44,6 +44,7 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(message, str(caught.exception))
 
     async def test_a_runnable_setup_is_stored_with_the_first_run(self):
+        self.kitaru.evaluators[EVALUATOR_ID]["provider"] = "typesafe"
         prepared = await self.run_preflight()
         checked = prepared.preflight
         self.assertEqual(prepared.agent_id, AGENT_ID)
@@ -52,6 +53,7 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(checked["members"], {"recorded-1": "Case 1", "recorded-2": "Case 2"})
         self.assertEqual(checked["member_order"], ["recorded-1", "recorded-2"])
         self.assertEqual(checked["evaluators"], ["policy@1"])
+        self.assertEqual(checked["evaluator_providers"], {"policy@1": "typesafe"})
         self.assertEqual(checked["evaluator_specs"], [{
             "evaluator": "policy", "version": 1, "version_id": EVALUATOR_VERSION_ID,
             "params": {"strict": True}, "connection_id": None,

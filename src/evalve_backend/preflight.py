@@ -270,6 +270,10 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
         # The store keeps the preflight as jsonb, which does not keep the order of the keys of `members`.
         "member_order": [m["id"] for m in members],
         "evaluators": [f"{e['evaluator']}@{e['version']}" for e in evaluators], "evaluator_specs": evaluators,
+        "evaluator_providers": {
+            f"{spec['evaluator']}@{spec['version']}": parent.get("provider")
+            for spec, parent in zip(evaluators, parents, strict=True)
+        },
         "control_estimate_usd": str(estimate),
         "requested_by": {"id": account.id, "name": account.name},
     }

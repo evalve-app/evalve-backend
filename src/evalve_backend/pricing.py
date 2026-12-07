@@ -1,14 +1,20 @@
 """Recover model-call costs from Kitaru usage and the bundled price catalog."""
 
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 
 from genai_prices import Usage, calc_price
+from genai_prices.data_snapshot import get_snapshot
 
 from evalve_backend.loop_rules import SessionCost, dollars
 
 # Add an exact model name with Decimal USD rates per million input, output and cached-input tokens.
 MODEL_PRICES: dict[str, tuple[Decimal, Decimal, Decimal]] = {}
+
+# Tune these allowances using the live Judge cost check.
+JUDGE_PROMPT_TOKENS = 1_000
+JUDGE_OUTPUT_TOKENS = 300
 
 PROVIDER_IDS = {
     "amazon": "aws",
@@ -55,6 +61,53 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
         return calc_price(usage, model, genai_request_timestamp=timestamp, **options).total_price
     except LookupError:
         return None
+
+
+def judge_tokens(session: dict) -> dict[str, int]:
+    tokens = session.get("tokens") or {}
+    input_tokens = tokens.get("input_tokens") or 0
+    output_tokens = tokens.get("output_tokens") or 0
+    call_count = max(1, session.get("llm_call_count") or 0)
+    return {
+        "input_tokens": 2 * input_tokens // call_count + output_tokens + JUDGE_PROMPT_TOKENS,
+        "output_tokens": JUDGE_OUTPUT_TOKENS,
+    }
+
+
+def _is_judge(evaluator: dict, cfg: dict) -> bool:
+    return evaluator.get("provider") == "typesafe" or evaluator["ref"] in (cfg.get("judge_models") or {})
+
+
+def judge_model(evaluator: dict, params: dict | None, cfg: dict) -> str | None:
+    """Resolve a Judge's pricing model using its evaluator reference and provider."""
+    if not _is_judge(evaluator, cfg):
+        return None
+    override = (cfg.get("judge_models") or {}).get(evaluator["ref"])
+    model = (params or {}).get("model")
+    if override:
+        return override
+    if isinstance(model, str) and model.strip():
+        return model
+    if evaluator.get("provider") != "typesafe":
+        return None
+    versions = {
+        tuple(map(int, model_info.id.removeprefix("jev-").split("."))): model_info.id
+        for provider in get_snapshot().providers if provider.id == "typesafe"
+        for model_info in provider.models
+        if model_info.prices and re.fullmatch(r"jev-[0-9]+(?:\.[0-9]+)+", model_info.id)
+    }
+    return versions[max(versions)] if versions else None
+
+
+def judge_cost(session: dict, evaluator: dict, params: dict | None, cfg: dict) -> Decimal | None:
+    """Estimate the cost of one evaluation. None means a recognized Judge could not be priced."""
+    if not _is_judge(evaluator, cfg):
+        return Decimal(0)
+    model = judge_model(evaluator, params, cfg)
+    if model is not None:
+        return price_call(model, evaluator.get("provider"), judge_tokens(session))
+    estimate = cfg.get("judge_estimate_usd")
+    return dollars(estimate) if estimate is not None else None
 
 
 def fill_session_cost(session: dict, nodes: list[dict]) -> SessionCost:

@@ -52,6 +52,12 @@ class LoopSettings(Input):
     name: Nonempty
     cohort_version_id: Nonempty
     evaluators: list[Evaluator]
+    judge_models: dict[str, Nonempty] | None = Field(default=None, description=(
+        "Judge model IDs keyed by selected evaluator reference. The coding agent fills these in from the evaluator configs."
+    ))
+    judge_estimate_usd: Money | None = Field(
+        default=None, description="Fixed cost in USD per evaluation for a Judge with an unknown model.",
+    )
     tool_policy: ToolPolicy
     allowed_changes: list[ChangeType]
     allowed_models: list[Nonempty]
