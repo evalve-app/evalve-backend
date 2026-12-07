@@ -500,7 +500,7 @@ class _Step:
                     continue
                 try:
                     nodes = await self.api.list_llm_call_nodes(session_id)
-                except KitaruNotFound:
+                except KitaruRejected:
                     continue
                 filled_costs[session_id] = fill_session_cost(session, nodes)
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
@@ -535,6 +535,9 @@ class _Step:
                 control_resolution = await self.control_baseline(experiment, result)
                 if "control_baseline_error" in control_resolution:
                     next_action = "collect"
+        # Keep an explicit total only when it includes costs beyond the recorded model spend.
+        if result.get("cost_usd") == result["recorded_cost_usd"]:
+            result.pop("cost_usd")
         # The unused evaluators are recorded with the result of each Control Run, so a Loop that ends here still
         # reports them. They leave the settings only before the next Experiment is created in Kitaru.
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],

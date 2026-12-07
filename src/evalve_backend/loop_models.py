@@ -165,8 +165,8 @@ class RunSession(BaseModel):
         "`pass` when each evaluation that counts is a pass, else `fail`. `not_counted` when no evaluation counts. "
         "`unscored` when the Run could not score the session."
     ))
-    cost_usd: Decimal | None = Field(description="The recorded cost of the session in the Run. Null when Kitaru "
-                                                 "recorded none.")
+    cost_usd: Decimal | None = Field(description="The reported cost of the session in the Run, including recovered costs. "
+                                                 "Null when none of the session's Replays has a full cost.")
     evaluations: dict[str, RunEvaluation] = Field(description="Each evaluator by its `name@version`.")
 
 
@@ -268,8 +268,8 @@ class ExperimentSession(BaseModel):
     group: SessionGroup | None = Field(description="Null until the Experiment has its n complete Runs, and for a "
                                                    "session that does not count.")
     cost_usd: Decimal = Field(description=(
-        "The recorded cost of the session, added up over each collected Run of the Experiment that recorded a cost "
-        "for it, incomplete Runs and confirmation Runs too. It decides nothing."
+        "The cost of the session, including recovered costs, added up over collected Runs of the Experiment with "
+        "a cost for it. This includes incomplete Runs and confirmation Runs. It decides nothing."
     ))
     cost_runs: int = Field(description="The Runs behind `cost_usd`.")
     control_cost_usd: Decimal = Field(description="`cost_usd` of the session in the Control Experiment.")

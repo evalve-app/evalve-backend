@@ -98,6 +98,17 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.run_preflight()).first_run.estimated_cost_usd, Decimal("0.10"))
         self.assertEqual((await self.run_preflight(control_estimate_usd="0.12")).first_run.estimated_cost_usd, Decimal("0.12"))
 
+    async def test_a_rejected_pricing_read_leaves_the_other_control_estimate_available(self):
+        self.kitaru.sessions["recorded-1"]["cost"] = None
+        self.kitaru.fail("GET", "/api/v1/sessions/recorded-1/nodes", 422)
+        self.assertEqual((await self.run_preflight()).first_run.estimated_cost_usd, Decimal("0.10"))
+
+        self.kitaru.sessions["recorded-2"]["cost"] = None
+        for member in self.kitaru.members:
+            self.kitaru.fail("GET", f"/api/v1/sessions/{member}/nodes", 422)
+        self.assertEqual((await self.run_preflight(control_estimate_usd="0.25")).first_run.estimated_cost_usd,
+                         Decimal("0.25"))
+
     async def test_preflight_leaves_the_supplied_baseline_selectors_for_settlement(self):
         prepared = await self.run_preflight(control_model="gpt-large", control_prompt="Answer the customer.")
         self.assertNotIn("control_model", prepared.preflight)

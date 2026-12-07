@@ -159,10 +159,8 @@ async def _estimate(api: KitaruApi, cfg: dict, version: dict, members: list[dict
             if member.get("cost") is None:
                 try:
                     nodes = await api.list_llm_call_nodes(member["id"])
-                except KitaruNotFound:
+                except KitaruRejected:
                     continue
-                except KitaruRejected as error:
-                    raise PreflightRejected(f"Kitaru refused a preflight read ({error.describe()})") from None
             cost = fill_session_cost(member, nodes).total
             if cost is not None:
                 costs.append(cost)

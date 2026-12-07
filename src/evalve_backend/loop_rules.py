@@ -241,6 +241,10 @@ def worst_case(cfg: dict, control_estimate: Decimal) -> dict:
     return {"runs": runs, "estimated_cost_usd": runs * control_estimate}
 
 
+def run_cost(result: dict) -> Decimal:
+    return dollars(result.get("cost_usd", result["recorded_cost_usd"]))
+
+
 def accounted_spend(state: dict) -> tuple[Decimal, Decimal]:
     recorded = Decimal(0)
     charged = Decimal(0)
@@ -248,7 +252,7 @@ def accounted_spend(state: dict) -> tuple[Decimal, Decimal]:
         for run in experiment["runs"]:
             if result := run["result"]:
                 recorded += dollars(result["recorded_cost_usd"])
-                cost = dollars(result.get("cost_usd", result["recorded_cost_usd"]))
+                cost = run_cost(result)
                 if result["outcome"] == "incomplete" and "claimed_agent_tasks" in result:
                     claimed = result["claimed_agent_tasks"]
                     if type(claimed) is int and claimed == 0:
@@ -278,7 +282,7 @@ def estimate_run(state: dict, override: dict) -> Decimal | None:
             for run in experiment["runs"]:
                 estimates.append(dollars(run["estimated_cost_usd"]))
                 if result := run["result"]:
-                    estimates.append(dollars(result.get("cost_usd", result["recorded_cost_usd"])))
+                    estimates.append(run_cost(result))
     return max(estimates, default=None)
 
 
@@ -671,7 +675,7 @@ def decided_run(state: dict, number: int, run: dict) -> dict:
     decided = run | {"result": result | {
         "kitaru_cost_usd": result.get("kitaru_cost_usd", result["recorded_cost_usd"]),
         "repriced_cost_usd": result.get("repriced_cost_usd", "0"),
-        "cost_usd": result.get("cost_usd", result["recorded_cost_usd"]),
+        "cost_usd": run_cost(result),
         "sessions": sessions, "passed": results.count("pass"), "failed": results.count("fail"),
         "unscored": results.count("unscored"),
     }}
@@ -881,6 +885,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
     in_control = state["experiments"][-1]["number"] == 0
     applies = applying(state["members"], list(refs.values()), control_results(state))
     sessions = {session_id: sessions[session_id] for session_id in result_ids if session_id in sessions}
+    filled_costs = filled_costs or {}
     rows, n_a, missing, unscored_ids = [], {}, [], set()
     for replay in replays:
         baseline_id = replay["baseline_session_id"]
@@ -903,6 +908,10 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
         )
         if not complete:
             unscored_ids.add(baseline_id)
+        session_cost = session.get("cost")
+        if session_cost is None and (filled := filled_costs.get(result_id)) is not None:
+            if (total := filled.total) is not None:
+                session_cost = str(total)
         rows.append({
             "case": session_name, "baseline_session_id": baseline_id,
             "replay_id": replay["id"], "replay_status": replay["status"], "result_session_id": result_id,
@@ -910,7 +919,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
             "passed": all(session_evaluations[ref]["passed"] is True for ref in counted) if complete and counted else None,
             "counts": bool(counted),
             "evaluations": session_evaluations, "input": session.get("inputs"),
-            "reply": session.get("outputs"), "cost_usd": session.get("cost"),
+            "reply": session.get("outputs"), "cost_usd": session_cost,
         })
     seen = {row["baseline_session_id"] for row in rows}
     # A session with two replays in one Run has no one result in it.
@@ -921,7 +930,6 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
         and len(result_ids) == len(expected_members) and not unscored_ids
     )
     scored_rows = [row for row in rows if row["baseline_session_id"] not in unscored_ids]
-    filled_costs = filled_costs or {}
     kitaru_cost = repriced_cost = Decimal(0)
     cost_incomplete = len(sessions) != len(expected_members) or sessions.keys() != result_ids
     for session_id, session in sessions.items():

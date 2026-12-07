@@ -242,13 +242,14 @@ ADR 0010 points 24 and 25.
 
 When a Kitaru session total is missing, the backend uses recorded model-call prices and fills gaps from
 the recorded token counts. An empty list of model-call records counts as $0 only when Kitaru also
-reports zero model calls. Rates come from the bundled `genai-prices` catalog and the override table in
-`pricing.py`. A price override ships in a backend release.
+reports zero model calls. The bundled `genai-prices` catalog uses the call's recorded start time when
+available. Overrides in `pricing.py` take precedence and ship in a backend release.
 
 Each Run reports `kitaru_cost_usd` and `repriced_cost_usd`. Their sum is `recorded_cost_usd` and
 `cost_usd`. If any call stays unpriced, `cost_incomplete` stays true and the budget normally charges
 the larger of the known cost and the Run estimate. Missing prices alone leave the scoring outcome
-intact. `Spend.repriced_usd` sums the backend-calculated portion across collected Runs.
+intact. `Spend.repriced_usd` sums the backend-calculated portion across collected Runs. Run evidence
+and Experiment reports include session costs when the session total can be fully recovered.
 
 ## Evalve MCP
 

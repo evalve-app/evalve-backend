@@ -37,6 +37,14 @@ class PricingTest(unittest.TestCase):
         self.assertGreater(result.repriced, 0)
         self.assertEqual((result.total, result.kitaru), (result.repriced, 0))
 
+    def test_dated_catalog_rates_use_the_start_time_of_each_call(self):
+        call = CALL | {"model": "claude-opus-4-6", "model_provider": "vertex",
+                       "tokens": {"input_tokens": 300_000, "output_tokens": 1_000}}
+        before = fill_session_cost({}, [call | {"started_at": "2026-03-12T12:00:00Z"}])
+        after = fill_session_cost({}, [call | {"started_at": "2026-03-13T12:00:00Z"}])
+        self.assertEqual(before.repriced, Decimal("3.0375"))
+        self.assertEqual(after.repriced, Decimal("1.525"))
+
     def test_an_unpriced_call_leaves_the_total_unknown_and_preserves_both_known_subtotals(self):
         result = fill_session_cost({"cost": None}, [CALL | {"cost": "0.04"}, CALL, CALL | {"model": "unknown-model"}])
         self.assertIsNone(result.total)

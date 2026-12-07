@@ -796,7 +796,7 @@
             "type": "integer"
           },
           "cost_usd": {
-            "description": "The recorded cost of the session, added up over each collected Run of the Experiment that recorded a cost for it, incomplete Runs and confirmation Runs too. It decides nothing.",
+            "description": "The cost of the session, including recovered costs, added up over collected Runs of the Experiment with a cost for it. This includes incomplete Runs and confirmation Runs. It decides nothing.",
             "title": "Cost Usd",
             "type": "string"
           },
@@ -2993,7 +2993,7 @@
                 "type": "null"
               }
             ],
-            "description": "The recorded cost of the session in the Run. Null when Kitaru recorded none.",
+            "description": "The reported cost of the session in the Run, including recovered costs. Null when none of the session's Replays has a full cost.",
             "title": "Cost Usd"
           },
           "evaluations": {

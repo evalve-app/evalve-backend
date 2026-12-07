@@ -1613,9 +1613,11 @@ class ModelSpendTest(StepsTest):
         self.assertEqual(Decimal(result["kitaru_cost_usd"]), Decimal("0.02"))
         repriced = Decimal(result["repriced_cost_usd"])
         self.assertGreater(repriced, 0)
-        self.assertEqual(Decimal(result["cost_usd"]), Decimal("0.02") + repriced)
+        self.assertNotIn("cost_usd", result)
+        cost = detail["experiments"][0]["runs"][0]["result"]["cost_usd"]
+        self.assertEqual(Decimal(cost), Decimal("0.02") + repriced)
         self.assertEqual(detail["spend"]["repriced_usd"], result["repriced_cost_usd"])
-        self.assertEqual(detail["spend"]["accounted_usd"], result["cost_usd"])
+        self.assertEqual(detail["spend"]["accounted_usd"], cost)
         self.assertLess(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.10"))
         reads = [request.url.path for request in self.kitaru.requests if "filter" in request.url.params]
         self.assertIn(f"/api/v1/sessions/{unpriced}/nodes", reads)
@@ -1633,8 +1635,45 @@ class ModelSpendTest(StepsTest):
         self.assertEqual((result["outcome"], result["cost_incomplete"]), ("complete", True))
         self.assertEqual(result["kitaru_cost_usd"], "0.17")
         self.assertGreater(Decimal(result["repriced_cost_usd"]), 0)
-        self.assertEqual(Decimal(result["cost_usd"]), Decimal("0.17") + Decimal(result["repriced_cost_usd"]))
-        self.assertEqual(detail["spend"]["accounted_usd"], result["cost_usd"])
+        self.assertEqual(Decimal(result["recorded_cost_usd"]), Decimal("0.17") + Decimal(result["repriced_cost_usd"]))
+        self.assertEqual(detail["spend"]["accounted_usd"], result["recorded_cost_usd"])
+        self.assertEqual(detail["status"], "running")
+        session = next(row for row in detail["experiments"][0]["sessions"] if row["session_id"] == "recorded-2")
+        self.assertEqual((session["cost_usd"], session["cost_runs"]), ("0", 0))
+
+    def test_a_recovered_session_cost_appears_in_run_evidence_and_experiment_totals(self):
+        loop_id = self.started()
+        self.finish("pass", cost="0.02")
+        _, unpriced = self.set_model_calls(
+            {"node_type": "llm_call", "cost": "0.01"},
+            {"node_type": "llm_call", "model": "gpt-4o", "model_provider": "openai",
+             "tokens": {"input_tokens": 1_000, "output_tokens": 100}},
+        )
+
+        detail = self.status(loop_id)
+        recovered = Decimal("0.01") + Decimal(detail["spend"]["repriced_usd"])
+        run = self.api.get(f"{LOOPS}/{loop_id}/experiments/0/runs/1", headers=OWNER)
+        self.assertEqual(run.status_code, 200, run.text)
+        run_detail = run.json()
+        evidence = next(row for row in run_detail["evidence"] if row["result_session_id"] == unpriced)
+        self.assertEqual(Decimal(evidence["cost_usd"]), recovered)
+        baseline_id = evidence["baseline_session_id"]
+        session = next(row for row in run_detail["result"]["sessions"] if row["session_id"] == baseline_id)
+        self.assertEqual(Decimal(session["cost_usd"]), recovered)
+        session_report = next(row for row in detail["experiments"][0]["sessions"] if row["session_id"] == baseline_id)
+        self.assertEqual((Decimal(session_report["cost_usd"]), session_report["cost_runs"]), (recovered, 1))
+
+    def test_a_rejected_pricing_read_keeps_the_score_and_other_known_spend(self):
+        loop_id = self.started()
+        self.finish("pass", cost="0.02")
+        _, unpriced = self.set_model_calls({"node_type": "llm_call", "cost": "0.01"})
+        self.kitaru.fail("GET", f"/api/v1/sessions/{unpriced}/nodes", 422)
+
+        detail = self.status(loop_id)
+        result = self.stored(loop_id)["experiments"][0]["runs"][0]["result"]
+        self.assertEqual((result["outcome"], result["cost_incomplete"]), ("complete", True))
+        self.assertEqual(detail["spend"]["recorded_usd"], "0.02")
+        self.assertEqual(detail["spend"]["accounted_usd"], "0.10")
         self.assertEqual(detail["status"], "running")
 
     def test_a_transient_model_call_read_failure_leaves_the_run_for_collection_to_retry(self):

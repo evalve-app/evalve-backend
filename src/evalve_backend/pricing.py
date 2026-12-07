@@ -1,5 +1,6 @@
 """Recover model-call costs from Kitaru usage and the bundled price catalog."""
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from genai_prices import Usage, calc_price
@@ -22,7 +23,8 @@ PROVIDER_IDS = {
 }
 
 
-def price_call(model: str | None, provider: str | None, tokens: dict | None) -> Decimal | None:
+def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
+               started_at: str | None = None) -> Decimal | None:
     if not model or not tokens:
         return None
     input_tokens = tokens.get("input_tokens")
@@ -44,7 +46,13 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None) -> 
     provider_id = PROVIDER_IDS.get((provider or "").strip().casefold())
     options = {"provider_id": provider_id} if provider_id else {}
     try:
-        return calc_price(usage, model, **options).total_price
+        timestamp = datetime.fromisoformat(started_at) if started_at else None
+    except ValueError:
+        timestamp = None
+    if timestamp is not None and timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=UTC)
+    try:
+        return calc_price(usage, model, genai_request_timestamp=timestamp, **options).total_price
     except LookupError:
         return None
 
@@ -67,7 +75,7 @@ def fill_session_cost(session: dict, nodes: list[dict]) -> SessionCost:
             kitaru += dollars(call["cost"])
             continue
         price = price_call(call.get("model") or call.get("requested_model"), call.get("model_provider"),
-                           call.get("tokens"))
+                           call.get("tokens"), started_at=call.get("started_at"))
         if price is None:
             complete = False
         else:
