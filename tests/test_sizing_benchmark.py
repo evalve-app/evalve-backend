@@ -100,8 +100,10 @@ class FakeBackend:
 
     def run_evidence(self, run_id):
         run = {
-            "created_at": NOW + timedelta(seconds=1), "started_at": NOW + timedelta(seconds=2),
-            "ended_at": NOW + timedelta(seconds=14), "progress": {"total": 2, "completed": 2, "failed": 0},
+            "created": (NOW + timedelta(seconds=1)).isoformat(),
+            "started_at": (NOW + timedelta(seconds=2)).isoformat(),
+            "ended_at": (NOW + timedelta(seconds=14)).isoformat(),
+            "progress": {"total": 2, "completed": 2, "failed": 0},
         }
         tasks = [
             {"kind": "agent", "attempt": 2, "started_at": NOW + timedelta(seconds=3),

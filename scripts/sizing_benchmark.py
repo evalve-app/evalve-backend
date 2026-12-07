@@ -330,9 +330,10 @@ def run_measurement(client: BenchmarkClient, experiment: int, run: dict) -> RunM
         except BenchmarkError:
             # The stored scores and costs remain valid if timing evidence is unavailable.
             pass
+    run_created = kitaru.get("created")
     phases = {
-        "submission": duration(run.get("submit_started_at"), kitaru.get("created_at")),
-        "queueing": duration(kitaru.get("created_at"), kitaru.get("started_at")),
+        "submission": duration(run.get("submit_started_at"), run_created),
+        "queueing": duration(run_created, kitaru.get("started_at")),
         "replay": execution_window(tasks, "agent"),
         "evaluation": execution_window(tasks, "evaluator"),
         "collection": duration(kitaru.get("ended_at"), run.get("collected_at")),
