@@ -235,8 +235,11 @@ def _winner(loop: dict) -> dict | None:
 
 def _totals(loop: dict) -> dict:
     recorded, accounted = loop_rules.accounted_spend(loop)
+    repriced = sum((loop_rules.dollars(run["result"].get("repriced_cost_usd", "0"))
+                    for experiment in loop["experiments"] for run in experiment["runs"] if run["result"]), Decimal(0))
     return {
-        "spend": {"recorded_usd": recorded, "accounted_usd": accounted, "budget_usd": loop["config"]["budget_usd"]},
+        "spend": {"recorded_usd": recorded, "accounted_usd": accounted, "repriced_usd": repriced,
+                  "budget_usd": loop["config"]["budget_usd"]},
         "runs": {"used": sum(len(e["runs"]) for e in loop["experiments"]),
                  "max": loop_rules.complete_run_limit(loop["config"])},
         "winner": _winner(loop),

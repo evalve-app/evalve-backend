@@ -41,6 +41,7 @@ from evalve_backend.executor import (
 from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected, KitaruTransient
 from evalve_backend.loop_steps import PreparedStart, StepUnavailable
 from evalve_backend.preflight import preflight, run_spec_hash
+from evalve_backend.pricing import fill_session_cost
 from evalve_backend.settings import Executor
 from evalve_backend.store import RunPlan, RunWorker, Store
 from evalve_backend.task_failures import LoopTaskUnavailable, terminal_failure_reason
@@ -464,7 +465,7 @@ class _Step:
     async def collect(self) -> bool:
         """Score the Run in flight if it ended, or if its deadline is past. False while it is still open.
 
-        The order matters: score, do the `worker_id` check, store the result and erase the worker
+        The order matters: recover model costs, score, do the `worker_id` check, store the result and erase the worker
         tokens, then delete the workers. Kitaru sets the `worker_id` of a task to null when its worker
         is deleted. A check that Kitaru cannot answer stops the call before the result is stored, so the
         next call collects the Run again.
@@ -493,7 +494,17 @@ class _Step:
             # A recorded run that is gone is an incomplete Run. It counts toward two in a row.
             result = self.missing_result(run)
         else:
-            result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions)
+            filled_costs = {}
+            for session_id, session in evidence.sessions.items():
+                if session.get("cost") is not None:
+                    continue
+                try:
+                    nodes = await self.api.list_llm_call_nodes(session_id)
+                except KitaruRejected:
+                    continue
+                filled_costs[session_id] = fill_session_cost(session, nodes)
+            result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
+                                          filled_costs)
             if stopped_at_deadline:
                 # The run is not completed, so the score is already `incomplete`.
                 result["run_error"] = interruption or self.deadline_reason(run)
@@ -524,6 +535,9 @@ class _Step:
                 control_resolution = await self.control_baseline(experiment, result)
                 if "control_baseline_error" in control_resolution:
                     next_action = "collect"
+        # Keep an explicit total only when it includes costs beyond the recorded model spend.
+        if result.get("cost_usd") == result["recorded_cost_usd"]:
+            result.pop("cost_usd")
         # The unused evaluators are recorded with the result of each Control Run, so a Loop that ends here still
         # reports them. They leave the settings only before the next Experiment is created in Kitaru.
         return await to_thread(self.store.collect_run, self.owner, self.loop_id, experiment["number"], run["number"],
@@ -643,7 +657,8 @@ class _Step:
         return {
             "run_id": run["run_id"], "run_status": "missing", "run_error": "The Kitaru run no longer exists.",
             "outcome": "incomplete", "passed": 0, "failed": 0, "unscored": len(members), "missing_session_ids": members,
-            "recorded_cost_usd": "0", "cost_incomplete": True, "rows": [],
+            "kitaru_cost_usd": "0", "repriced_cost_usd": "0", "recorded_cost_usd": "0", "cost_usd": "0",
+            "cost_incomplete": True, "rows": [],
         }
 
     # Ending.

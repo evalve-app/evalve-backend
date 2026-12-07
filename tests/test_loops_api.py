@@ -234,13 +234,15 @@ class LoopApiTest(LoopApiCase):
 
         first = row()
         self.assertEqual((first["hypothesis"], first["experiments"], first["next_action"]), ("Clarify escalation.", 1, "collect"))
-        self.assertEqual(first["spend"], {"recorded_usd": "0", "accounted_usd": "0", "budget_usd": "4"})
+        self.assertEqual(first["spend"], {"recorded_usd": "0", "accounted_usd": "0", "repriced_usd": "0", "budget_usd": "4"})
         agrees_with_status(first)
 
         # A Control Run in which the session failed: the Loop waits for a change, and the spend has the cost of the Run.
         self.collect_a_failed_control_run(loop_id)
         waiting = row()
         self.assertEqual((waiting["next_action"], waiting["spend"]["recorded_usd"]), ("needs_change", "0.15"))
+        result = self.api.get(detail, headers=TEAM_AUTH).json()["experiments"][0]["runs"][0]["result"]
+        self.assertEqual((result["kitaru_cost_usd"], result["repriced_cost_usd"], result["cost_usd"]), ("0.15", "0", "0.15"))
         agrees_with_status(waiting)
 
         # A second Experiment.

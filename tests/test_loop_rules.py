@@ -118,6 +118,19 @@ class LoopRulesTest(unittest.TestCase):
                 run["result"]["claimed_agent_tasks"] = claimed
                 self.assertEqual(loop_rules.accounted_spend(state), (Decimal("0.01"), Decimal("0.10")))
 
+    def test_budget_and_next_run_estimate_fall_back_to_the_recorded_cost_of_an_old_run(self):
+        state = new_state()
+        add_run(state, "pass", cost="0.25")
+        self.assertEqual(loop_rules.accounted_spend(state), (Decimal("0.25"), Decimal("0.25")))
+        self.assertEqual(loop_rules.estimate_run(state, {}), Decimal("0.25"))
+
+    def test_budget_and_next_run_estimate_use_total_cost_when_available(self):
+        state = new_state()
+        run = add_run(state, "pass", cost="0.08")
+        run["result"]["cost_usd"] = "0.25"
+        self.assertEqual(loop_rules.accounted_spend(state), (Decimal("0.08"), Decimal("0.25")))
+        self.assertEqual(loop_rules.estimate_run(state, {}), Decimal("0.25"))
+
     def test_budget_blocks_next_submission_using_estimated_missing_cost(self):
         cfg, state = config(budget_usd="0.19"), new_state()
         add_run(state, "incomplete", cost="0", cost_incomplete=True)
@@ -1325,7 +1338,8 @@ class EndStateTest(LoopFixture):
 
 class PureModuleTest(unittest.TestCase):
     # Parsing and arithmetic only: nothing here reaches the network, a database or the file system.
-    ALLOWED_IMPORTS = {"__future__", "copy", "datetime", "decimal", "fractions", "json", "math", "re", "urllib.parse", "uuid"}
+    ALLOWED_IMPORTS = {"__future__", "copy", "dataclasses", "datetime", "decimal", "fractions", "json", "math", "re",
+                       "urllib.parse", "uuid"}
     TREE = ast.parse(Path(loop_rules.__file__).read_text(encoding="utf-8"))
 
     def test_the_module_reads_no_clock(self):

@@ -275,3 +275,6 @@ class KitaruApi:
     async def list_session_nodes(self, session_id: str) -> list[dict]:
         """List recorded nodes with the inputs needed to read system prompts."""
         return await self._list(f"/api/v1/sessions/{session_id}/nodes", include_payloads="true")
+
+    async def list_llm_call_nodes(self, session_id: str) -> list[dict]:
+        return await self._list(f"/api/v1/sessions/{session_id}/nodes", condition("node_type", "llm_call"))
