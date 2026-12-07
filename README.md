@@ -119,6 +119,10 @@ Start retries keep the same `Idempotency-Key` and settings. A retry with omitted
 value and original projection without another preflight. Adding an explicit `n` to that retry changes
 the input and gets `409`, even if it matches the value that preflight chose.
 
+For the Rigor rollout, let pre-upgrade Loops finish and retire their start keys before deploying.
+Reusing a pre-upgrade start key after deployment can return `409`. Starts created after deployment
+can still be retried with the same key and settings.
+
 Version 0.6.0 releases these Loop rules (ADR 0010) together with
 [each Experiment's `n` Runs](#each-experiment-gets-n-runs-and-a-mean-passk),
 [the target at start](#the-target), [confirmation](#confirmation-before-a-pass) and
