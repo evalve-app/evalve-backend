@@ -82,6 +82,19 @@ def add_experiment(state: dict, override: dict, *outcomes: str) -> dict:
 
 
 class LoopRulesTest(unittest.TestCase):
+    def test_rigor_run_counts_by_cohort_size(self):
+        expected = {
+            5: {"low": (3, 1), "medium": (5, 2), "high": (10, 3)},
+            30: {"low": (2, 1), "medium": (4, 2), "high": (6, 3)},
+            80: {"low": (2, 1), "medium": (3, 2), "high": (5, 3)},
+        }
+        for cohort_size, levels in expected.items():
+            for rigor, counts in levels.items():
+                with self.subTest(cohort_size=cohort_size, rigor=rigor):
+                    n, k = loop_rules.rigor_runs(rigor, cohort_size)
+                    self.assertEqual((n, k), counts)
+                    self.assertLessEqual(k, n)
+
     def next_action(self, cfg: dict, state: dict, outcome: str | None) -> dict:
         add_run(state, outcome)
         return loop_rules.decide(cfg, state)
@@ -1364,6 +1377,53 @@ if __name__ == "__main__":
 
 
 class TargetComparisonTest(unittest.TestCase):
+    def test_relative_target_closes_half_the_control_shortfall(self):
+        cfg = {"n": 100, "k": 1, "improvement_over_control": "0.5"}
+        for passes, expected in ((62, "0.81"), (95, "0.98"), (10, "0.55")):
+            with self.subTest(passes=passes):
+                state = new_state()
+                add_run(state, "incomplete")
+                for index in range(100):
+                    add_run(state, "pass" if index < passes else "fail")["result"]["verdicts"] = {
+                        session: PASSING if index < passes else FAILING for session in MEMBERS
+                    }
+                add_run(state, "pass")
+                self.assertEqual(loop_rules.effective_target(cfg, state), Decimal(expected))
+
+    def test_unscored_control_cannot_produce_a_pass(self):
+        cfg = {"n": 2, "k": 1, "improvement_over_control": "0.5", "budget_usd": "10", "max_experiments": 3}
+        state = new_state()
+        add_run(state, "pass")
+        self.assertIsNone(loop_rules.effective_target(cfg, state))
+        self.assertFalse(loop_rules.reaches(Fraction(1), None))
+        self.assertEqual(loop_rules.decide(cfg, state)["action"], "replay")
+        add_experiment(state, {}, "pass", "pass", "pass", "pass")
+        self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "complete")
+
+    def test_perfect_control_meets_the_relative_target(self):
+        cfg = {"n": 1, "k": 1, "improvement_over_control": "0.5", "budget_usd": "10", "max_experiments": 3}
+        state = new_state()
+        add_run(state, "pass")
+        decision = loop_rules.decide(cfg, state)
+        self.assertEqual(decision["action"], "stop_success")
+        self.assertEqual(loop_rules.effective_target(cfg, state), Decimal("1.00"))
+
+    def test_absolute_target_keeps_its_precision_and_needs_no_control_score(self):
+        self.assertEqual(loop_rules.effective_target({"target": "0.804000000000000001"}, new_state()),
+                         Decimal("0.804000000000000001"))
+
+    def test_candidate_and_confirmation_use_the_same_relative_target(self):
+        cfg = {"n": 1, "k": 1, "improvement_over_control": "0.5"}
+        for outcome, expected in (("fail", "not_passed"), ("pass", "passed")):
+            with self.subTest(confirmation=outcome):
+                state = new_state()
+                add_run(state, "fail")
+                add_experiment(state, {}, "pass")
+                self.assertEqual(loop_rules.effective_target(cfg, state), Decimal("0.75"))
+                self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "confirming")
+                add_run(state, outcome)
+                self.assertEqual(loop_rules.experiment_state(cfg, state, 1), expected)
+
     def test_comparison_rounding_keeps_exact_halfway_values_and_both_sides_of_the_boundary(self):
         for mean, target, expected in (
             ("0.79996", "0.80", True),
@@ -1387,9 +1447,13 @@ class TargetComparisonTest(unittest.TestCase):
         self.assertEqual(loop_rules.actual_mean_text(Fraction("0.996")), "0.9960")
         self.assertEqual(loop_rules.actual_mean_text(Fraction(2, 3)), "0.6666666666666666666666666667")
 
-    def test_config_defaults_a_missing_or_null_target_and_preserves_an_explicit_zero(self):
+    def test_config_defaults_to_a_relative_target_and_preserves_an_explicit_zero(self):
         for settings in ({}, {"target": None}, {"target": "0"}, {"target": "0.804000000000000001"}):
             with self.subTest(settings=settings):
                 cfg = loop_rules.validate_config(form(**settings))
-                expected = "1.0" if settings.get("target") is None else settings["target"]
-                self.assertEqual(cfg["target"], expected)
+                if settings.get("target") is None:
+                    self.assertNotIn("target", cfg)
+                    self.assertEqual(cfg["improvement_over_control"], "0.5")
+                else:
+                    self.assertEqual(cfg["target"], settings["target"])
+                    self.assertNotIn("improvement_over_control", cfg)

@@ -28,7 +28,7 @@ class LoopSettingsTest(unittest.TestCase):
             }
 
     def test_omitted_n_is_chosen_from_cohort_size_and_recorded_in_the_loop(self):
-        for size, expected in ((8, 10), (9, 10), (10, 5), (20, 5), (50, 5), (51, 3), (60, 3)):
+        for size, expected in ((8, 5), (9, 5), (10, 4), (20, 4), (50, 4), (51, 3), (60, 3)):
             with self.subTest(size=size):
                 self.cohort_size(size)
                 body = {key: value for key, value in START.items() if key not in ("n", "k")}
@@ -36,7 +36,7 @@ class LoopSettingsTest(unittest.TestCase):
                 reply = self.start(body, key=f"start-{size}")
                 self.assertEqual(reply.status_code, 201, reply.text)
                 detail = reply.json()
-                self.assertEqual((detail["setup"]["n"], detail["setup"]["k"]), (expected, 3))
+                self.assertEqual((detail["setup"]["n"], detail["setup"]["k"]), (expected, 2))
                 saved = self.store.get_loop(None, detail["loop_id"])
                 self.assertEqual(saved["config"]["n"], expected)
                 self.assertEqual(len(saved["experiments"][0]["runs"]), 1)
@@ -77,8 +77,9 @@ class LoopSettingsTest(unittest.TestCase):
     def test_a_start_with_no_target_persists_and_returns_the_default(self):
         reply = self.start()
         self.assertEqual(reply.status_code, 201, reply.text)
-        self.assertEqual(Decimal(reply.json()["setup"]["target"]), Decimal("1.0"))
-        self.assertEqual(Decimal(self.store.get_loop(None, reply.json()["loop_id"])["config"]["target"]), Decimal("1.0"))
+        self.assertIsNone(reply.json()["setup"]["effective_target"])
+        self.assertEqual(reply.json()["setup"]["rigor"], "medium")
+        self.assertEqual(self.store.get_loop(None, reply.json()["loop_id"])["config"]["improvement_over_control"], "0.5")
         self.assertEqual(len(self.kitaru.requests_to("POST", r"/api/v1/experiments/[^/]+/runs")), 1)
 
     def test_target_accepts_both_boundaries_and_exact_decimal_strings(self):
@@ -91,7 +92,7 @@ class LoopSettingsTest(unittest.TestCase):
     def test_counts_and_target_refuse_invalid_values_without_preflight(self):
         for field, values in {
             "n": (0, -1, True, 2.5, "5"),
-            "k": (0, -1, True, 2.5, "3", None),
+            "k": (0, -1, True, 2.5, "3"),
             "max_experiments": (0, -1, True, 2.5, "6", None),
             "target": (-0.01, 1.01, "NaN", "Infinity", True),
         }.items():
@@ -142,11 +143,11 @@ class LoopSettingsTest(unittest.TestCase):
         retry = self.start(body)
         self.assertEqual(retry.status_code, 200, retry.text)
         self.assertEqual(retry.json()["loop_id"], first["loop_id"])
-        self.assertEqual(retry.json()["setup"]["n"], 5)
+        self.assertEqual((retry.json()["setup"]["n"], retry.json()["setup"]["k"]), (4, 2))
         self.assertEqual(retry.json()["worst_case"], first["worst_case"])
         self.assertEqual(len(self.kitaru.requests) - before, 1)
         self.assertEqual(len(self.kitaru.runs), 1)
-        changed = self.start(body | {"n": 5})
+        changed = self.start(body | {"n": 4})
         self.assertEqual(changed.status_code, 409, changed.text)
         self.assertEqual(changed.json()["detail"], "This Idempotency-Key was already used with different Loop settings.")
 
@@ -158,7 +159,7 @@ class LoopSettingsTest(unittest.TestCase):
         self.assertIn("max_experiments", start["required"])
         self.assertNotIn("n", start["required"])
         self.assertNotIn("target", start["required"])
-        self.assertEqual(start["properties"]["k"]["default"], 3)
+        self.assertEqual(start["properties"]["rigor"]["default"], "medium")
         for removed in ("required_consecutive_greens", "max_runs"):
             self.assertNotIn(removed, start["properties"])
         for status in ("200", "201"):

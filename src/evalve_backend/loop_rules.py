@@ -165,18 +165,33 @@ def validate_config(form: dict) -> dict:
     for removed in ("required_consecutive_greens", "max_runs"):
         if removed in cfg:
             raise ConfigError(f"{removed} is no longer a Loop setting.")
-    cfg.setdefault("k", 3)
-    for key in ("k", "max_experiments"):
-        if type(cfg[key]) is not int or cfg[key] < 1:
+    cfg.setdefault("rigor", "medium")
+    if cfg["rigor"] not in ("low", "medium", "high"):
+        raise ConfigError("rigor must be low, medium, or high.")
+    for key in ("n", "k", "max_experiments"):
+        value = cfg.get(key)
+        if value is None and key in ("n", "k"):
+            cfg.pop(key, None)
+        elif type(value) is not int or value < 1:
             raise ConfigError(f"{key} must be a positive integer.")
-    if cfg.get("n") is not None:
+    if "n" in cfg and "k" in cfg:
         validate_run_counts(cfg["n"], cfg["k"])
-    if cfg.get("target") is None:
-        cfg["target"] = "1.0"
-    target = config_dollars(cfg, "target")
-    if target > 1:
-        raise ConfigError("target must be between 0 and 1 inclusive.")
-    cfg["target"] = str(target)
+    if cfg.get("target") is not None:
+        if cfg.get("improvement_over_control") is not None:
+            raise ConfigError("Give either target or improvement_over_control.")
+        target = config_dollars(cfg, "target")
+        if target > 1:
+            raise ConfigError("target must be between 0 and 1 inclusive.")
+        cfg["target"] = str(target)
+        cfg.pop("improvement_over_control", None)
+    else:
+        cfg.pop("target", None)
+        if cfg.get("improvement_over_control") is None:
+            cfg["improvement_over_control"] = "0.5"
+        share = config_dollars(cfg, "improvement_over_control")
+        if not 0 < share <= 1:
+            raise ConfigError("improvement_over_control must be greater than 0 and at most 1.")
+        cfg["improvement_over_control"] = str(share)
     budget = config_dollars(cfg, "budget_usd")
     if budget <= 0:
         raise ConfigError("budget_usd must be positive.")
@@ -227,8 +242,17 @@ def validate_run_counts(n: int, k: int) -> None:
         raise ConfigError(f"k ({k}) must not exceed n ({n}). Choose n at least as large as k, or reduce k.")
 
 
-def default_n(cohort_size: int) -> int:
-    return 10 if cohort_size < 10 else 5 if cohort_size <= 50 else 3
+def rigor_runs(rigor: str, cohort_size: int) -> tuple[int, int]:
+    """Return the default (n, k) for the selected Rigor and cohort size."""
+    if cohort_size < 10:
+        presets = {"low": (3, 1), "medium": (5, 2), "high": (10, 3)}
+    elif cohort_size <= 50:
+        presets = {"low": (2, 1), "medium": (4, 2), "high": (6, 3)}
+    else:
+        presets = {"low": (2, 1), "medium": (3, 2), "high": (5, 3)}
+    if rigor not in presets:
+        raise ConfigError("rigor must be low, medium, or high.")
+    return presets[rigor]
 
 
 def complete_run_limit(cfg: dict) -> int:
@@ -302,8 +326,8 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
     `stop_incomplete`. A failed start of a Loop task is not a Run, so this module does not see it.
 
     Each Experiment gets its n complete Runs (SC-611, ADR 0010 point 3): a failed session does not end it,
-    and an incomplete Run gets a retry. Then its mean pass^k decides. The target is fixed at start and
-    defaults to 1.0 (SC-646). Both the score and target round to two decimals, with halfway values rounded
+    and an incomplete Run gets a retry. Then its mean pass^k decides. The Target is absolute or derived
+    from the Control score. Both the score and Target round to two decimals, with halfway values rounded
     up, for target comparisons only. Control meeting the target ends as `already_passing` without
     confirmation. Otherwise the first-change wait starts when the last Control Run is collected.
     A later Experiment whose mean reaches the target is
@@ -341,8 +365,8 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
         if current == "passed":
             return decision("stop_success", experiment=number)
         if current == "complete" and number == 0:
-            mean = experiment_scores(state, 0, cfg["k"])["mean"]
-            if reaches(mean, cfg["target"]):
+            mean, _ = control_mean(cfg, state)
+            if reaches(mean, effective_target(cfg, state)):
                 return decision("stop_success", experiment=number)
         if current == "incomplete" and experiment_state(cfg, state, number - 1) == "incomplete":
             return decision("stop_incomplete", reason=TWO_EXPERIMENTS_INCOMPLETE)
@@ -488,9 +512,9 @@ def experiment_state(cfg: dict, state: dict, number: int) -> str:
     ended = number > 0 and two_incomplete_in_a_row(state["experiments"][number]["runs"])
     if len(first) < cfg["n"]:
         return "incomplete" if ended else "running"
-    target = cfg["target"]
     if number == 0:
         return "complete"
+    target = effective_target(cfg, state)
     if not reaches(experiment_scores(state, number, cfg["k"], first)["mean"], target):
         return "complete"
     if len(confirmation) < cfg["n"]:
@@ -499,16 +523,27 @@ def experiment_state(cfg: dict, state: dict, number: int) -> str:
     return "passed" if confirmed else "not_passed"
 
 
+def _hundredths(value: Fraction) -> int:
+    """Round to hundredths, half up, without a prior decimal conversion."""
+    return (200 * value.numerator + value.denominator) // (2 * value.denominator)
+
+
+def effective_target(cfg: dict, state: dict) -> Decimal | None:
+    """Return the absolute Target or derive it from the first n complete Control Runs."""
+    if "target" in cfg:
+        return Decimal(cfg["target"])
+    mean, _ = control_mean(cfg, state)
+    if mean is None:
+        return None
+    control = Fraction(_hundredths(mean), 100)
+    share = Fraction(cfg["improvement_over_control"])
+    whole, cents = divmod(_hundredths(control + share * (1 - control)), 100)
+    return Decimal(f"{whole}.{cents:02d}")
+
+
 def reaches(mean: Fraction | None, target) -> bool:
-    """Compare score and target at two decimals, rounding halfway up without a prior decimal conversion.
-
-    Integer arithmetic keeps exact halfway values and arbitrarily precise targets independent of the
-    Decimal context. A mean of None (no session counts) reaches no target.
-    """
-    def hundredths(value: Fraction) -> int:
-        return (200 * value.numerator + value.denominator) // (2 * value.denominator)
-
-    return mean is not None and hundredths(mean) >= hundredths(Fraction(target))
+    """Compare score and Target at two decimals, rounding halfway up."""
+    return mean is not None and target is not None and _hundredths(mean) >= _hundredths(Fraction(target))
 
 
 def pass_k(passes: int, runs: int, k: int) -> Fraction:

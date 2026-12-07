@@ -1459,7 +1459,7 @@ class TargetAtStartTest(StepsTest):
         loop_id = self.control("pass", "fail")
         detail = self.status(loop_id)
         self.assertEqual(detail["next"]["action"], "needs_change")
-        self.assertEqual(Decimal(detail["setup"]["target"]), Decimal("1.0"))
+        self.assertEqual(Decimal(detail["setup"]["effective_target"]), Decimal("0.75"))
         self.assertIsNotNone(detail["needs"]["idle_deadline"])
         self.assertEqual(detail["experiments"][0]["mean"], "0.5000")
         self.assertEqual([session["group"] for session in detail["experiments"][0]["sessions"]],

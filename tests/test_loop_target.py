@@ -17,24 +17,32 @@ class LoopTargetTest(StepsTest):
         })
         return self.status(loop_id)
 
-    def test_omitted_null_and_explicit_default_targets_reuse_the_same_start_without_preflight(self):
+    def test_omitted_null_and_explicit_default_shares_reuse_the_same_start_without_preflight(self):
         reply = self.start()
         self.assertEqual(reply.status_code, 201, reply.text)
         loop_id = reply.json()["loop_id"]
-        for target in (None, "1.0", 1, "1.000"):
-            with self.subTest(target=target):
+        for settings in ({"target": None}, {"improvement_over_control": "0.50"}):
+            with self.subTest(settings=settings):
                 before = len(self.kitaru.requests)
-                retry = self.start({"target": target})
+                retry = self.start(settings)
                 self.assertEqual(retry.status_code, 200, retry.text)
                 self.assertEqual(retry.json()["loop_id"], loop_id)
-                self.assertEqual(Decimal(retry.json()["setup"]["target"]), Decimal(1))
+                self.assertIsNone(retry.json()["setup"]["effective_target"])
                 self.assertEqual(len(self.kitaru.requests) - before, 1)
+        self.assertEqual(self.start({"target": "1.0"}).status_code, 409)
         self.assertEqual(len(self.kitaru.runs), 1)
 
-    def test_an_explicit_null_target_is_persisted_before_control_starts(self):
-        loop_id = self.started(target=None)
-        self.assertEqual(Decimal(self.stored(loop_id)["config"]["target"]), Decimal(1))
-        self.assertEqual(Decimal(self.status(loop_id)["setup"]["target"]), Decimal(1))
+    def test_a_relative_target_is_exposed_after_control_scores(self):
+        loop_id = self.start_cohort(2, target=None)
+        self.assertNotIn("target", self.stored(loop_id)["config"])
+        setup = self.status(loop_id)["setup"]
+        self.assertIsNone(setup["target"])
+        self.assertIsNone(setup["effective_target"])
+        self.assertEqual(setup["improvement_over_control"], "0.5")
+        self.assertEqual(setup["rigor"], "medium")
+        detail = self.collect_score(loop_id, 1)
+        self.assertEqual(detail["setup"]["effective_target"], "0.75")
+        self.assertEqual(detail["next"]["action"], "needs_change")
         self.assertEqual(len(self.kitaru.runs), 1)
 
     def test_a_zero_target_is_met_by_a_control_score_of_zero(self):
@@ -45,12 +53,21 @@ class LoopTargetTest(StepsTest):
         self.assertIsNone(detail["winner"])
         self.assertEqual(len(self.kitaru.runs), 1)
 
+    def test_a_stored_absolute_target_without_rigor_still_controls_the_loop(self):
+        loop_id = self.start_cohort(2, target="1.0")
+        del self.store._loops[loop_id]["config"]["rigor"]
+        setup = self.status(loop_id)["setup"]
+        self.assertIsNone(setup["rigor"])
+        self.assertIsNone(setup["improvement_over_control"])
+        self.assertEqual(Decimal(setup["effective_target"]), Decimal(1))
+        self.assertEqual(self.collect_score(loop_id, 2)["outcome"], "already_passing")
+
     def test_control_at_99_point_6_percent_meets_the_default_and_reports_its_actual_score(self):
         loop_id = self.start_cohort(250)
         detail = self.collect_score(loop_id, 249)
         self.assertEqual((detail["status"], detail["outcome"]), ("completed", "already_passing"))
         self.assertEqual(detail["experiments"][0]["mean"], "0.9960")
-        self.assertEqual(Decimal(detail["setup"]["target"]), Decimal(1))
+        self.assertEqual(Decimal(detail["setup"]["effective_target"]), Decimal(1))
         self.assertIsNone(detail["experiments"][0]["confirmation_mean"])
         self.assertIsNone(detail["winner"])
         self.assertEqual(len(self.kitaru.runs), 1)
@@ -92,8 +109,8 @@ class LoopTargetTest(StepsTest):
         self.assertEqual((detail["winner"]["mean"], detail["winner"]["confirmation_mean"]), ("0.9960", "0.9960"))
         self.assertEqual(len(self.kitaru.runs), 6)
 
-    def test_a_confirmation_that_still_misses_the_default_asks_for_the_next_change(self):
-        loop_id = self.start_cohort(250)
+    def test_a_confirmation_that_misses_an_absolute_target_asks_for_the_next_change(self):
+        loop_id = self.start_cohort(250, target="1.0")
         self.collect_score(loop_id, 200)
         self.assertEqual(self.propose(loop_id).status_code, 201)
         detail = self.collect_score(loop_id, 249)
@@ -145,7 +162,7 @@ class LoopTargetTest(StepsTest):
         self.assertEqual(detail["needs"]["mean"], "0.6666666666666666666666666667")
         self.assertEqual(detail["needs"]["mean"], detail["experiments"][0]["mean"])
 
-    def test_the_contract_has_no_later_target_route_or_wait_and_returns_a_required_resolved_target(self):
+    def test_the_contract_has_no_later_target_route_or_wait_and_exposes_a_nullable_effective_target(self):
         schema = self.api.app.openapi()
         self.assertNotIn(f"{LOOPS}/{{loop_id}}/target", schema["paths"])
         models = schema["components"]["schemas"]
@@ -153,5 +170,4 @@ class LoopTargetTest(StepsTest):
         self.assertNotIn("NeedsTarget", models)
         self.assertNotIn("needs_target", models["LoopDetail"]["properties"])
         self.assertNotIn("needs_target", models["LoopNext"]["properties"]["action"]["enum"])
-        self.assertIn("target", models["LoopSetup"]["required"])
-        self.assertNotIn("anyOf", models["LoopSetup"]["properties"]["target"])
+        self.assertIn({"type": "null"}, models["LoopSetup"]["properties"]["effective_target"]["anyOf"])

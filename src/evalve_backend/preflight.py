@@ -228,9 +228,11 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     if cfg.get("server_url") is not None and cfg["server_url"] != kitaru_url:
         raise PreflightRejected("server_url names a different Kitaru server from the one this backend uses.")
     agent_id, members = await _cohort_members(api, cfg["cohort_version_id"])
-    n = cfg.get("n") if cfg.get("n") is not None else loop_rules.default_n(len(members))
+    default_n, default_k = loop_rules.rigor_runs(cfg.get("rigor", "medium"), len(members))
+    n = cfg.get("n", default_n)
+    k = cfg.get("k", default_k)
     try:
-        loop_rules.validate_run_counts(n, cfg["k"])
+        loop_rules.validate_run_counts(n, k)
     except loop_rules.ConfigError as error:
         raise PreflightRejected(str(error)) from None
 
@@ -263,7 +265,7 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
         "server_url": kitaru_url, "agent_id": agent_id, "agent_version": ref,
         "agent_version_id": version["id"], "run_spec_hash": run_spec_hash(version),
         "agent_name": agent["name"], "source_commit": commit,
-        "cohort_version_id": cfg["cohort_version_id"], "cohort_size": len(members), "n": n,
+        "cohort_version_id": cfg["cohort_version_id"], "cohort_size": len(members), "n": n, "k": k,
         "members": {m["id"]: m.get("name") or m["id"] for m in members},
         # The store keeps the preflight as jsonb, which does not keep the order of the keys of `members`.
         "member_order": [m["id"] for m in members],
