@@ -16,6 +16,7 @@ from evalve_backend.loop_tasks import agent_image, hash_secret
 from evalve_backend.settings import Settings
 from evalve_backend.store import LIVE_TASK_STATES, Store
 from evalve_backend.task_failures import RUN_TASK_LIMIT, LoopTaskUnavailable, terminal_failure_reason
+from evalve_backend.task_sizing import read_task_size
 
 logger = logging.getLogger(__name__)
 CONTAINER = "supervisor"
@@ -177,7 +178,7 @@ class FargateLoopTaskLifecycle:
             ):
                 raise LaunchFailed
             reason = "ECS did not confirm the Loop task launch."
-            task_arn = self._run_task(ecs, definition, loop_id, number, secret)
+            task_arn = self._run_task(ecs, definition, loop, number, secret)
             if not self._store.record_loop_task_arns(loop_id, number, task_arn=task_arn):
                 raise LaunchFailed
             return number
@@ -279,15 +280,24 @@ class FargateLoopTaskLifecycle:
                 return current["taskDefinitionArn"]
         return ecs.register_task_definition(**definition)["taskDefinition"]["taskDefinitionArn"]
 
-    def _run_task(self, ecs, definition: str, loop_id: str, attempt: int, secret: str) -> str:
+    def _run_task(self, ecs, definition: str, loop: dict, attempt: int, secret: str) -> str:
         settings = self._settings
+        loop_id = loop["loop_id"]
+        size = read_task_size(loop, settings)
         environment = {
             "EVALVE_BACKEND_URL": settings.public_url, "EVALVE_LOOP_ID": loop_id, "EVALVE_LOOP_TASK_SECRET": secret,
-            "KITARU_API_URL": settings.kitaru_public_url, "EVALVE_MAX_REPLAYS": str(settings.max_replays),
+            "KITARU_API_URL": settings.kitaru_public_url, "EVALVE_MAX_REPLAYS": str(size.max_replays),
             "EVALVE_POLL_INTERVAL_SECONDS": str(settings.poll_interval_seconds),
             "EVALVE_IDLE_TIMEOUT_SECONDS": str(settings.idle_timeout_seconds),
             "EVALVE_SOFT_LIFETIME_SECONDS": str(settings.soft_lifetime_seconds),
         }
+        overrides = {"containerOverrides": [{"name": CONTAINER, "environment": [
+            {"name": name, "value": value} for name, value in environment.items()
+        ]}]}
+        # The image's task definition already carries the configured defaults.
+        # https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_TaskOverride.html
+        if (size.cpu, size.memory) != (settings.cpu, settings.memory):
+            overrides.update(cpu=str(size.cpu), memory=str(size.memory))
         result = ecs.run_task(
             cluster=settings.cluster, taskDefinition=definition, launchType="FARGATE", count=1,
             networkConfiguration={"awsvpcConfiguration": {
@@ -295,9 +305,7 @@ class FargateLoopTaskLifecycle:
             }},
             clientToken=sha256(f"{loop_id}:{attempt}".encode()).hexdigest(),
             tags=[{"key": "evalve:loop", "value": loop_id}, {"key": "evalve:attempt", "value": str(attempt)}],
-            overrides={"containerOverrides": [{"name": CONTAINER, "environment": [
-                {"name": name, "value": value} for name, value in environment.items()
-            ]}]},
+            overrides=overrides,
         )
         tasks = result.get("tasks", [])
         if result.get("failures"):

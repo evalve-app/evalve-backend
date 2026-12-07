@@ -113,8 +113,8 @@ class KitaruLoopSteps:
     async def submit_pending(self, owner: str, loop_id: str, experiment: int, credential: Credential) -> None:
         await self._locked(owner, loop_id, credential, lambda step: step.submit_pending(experiment))
 
-    async def advance(self, owner: str, loop_id: str, credential: Credential) -> None:
-        await self._locked(owner, loop_id, credential, lambda step: step.advance())
+    async def advance(self, owner: str, loop_id: str, credential: Credential, *, start_next: bool = True) -> None:
+        await self._locked(owner, loop_id, credential, lambda step: step.advance(start_next=start_next))
 
     async def refresh(self, owner: str, loop_id: str, credential: Credential) -> None:
         await self._locked(owner, loop_id, credential, lambda step: step.refresh())
@@ -245,11 +245,14 @@ class _Step:
         await self.delete_workers()
         return decision
 
-    async def advance(self) -> None:
+    async def advance(self, *, start_next: bool) -> None:
         """Drive the Loop: do what a refresh does, then start the Run that the rules ask for."""
-        if self.loop_task_workers:
+        if self.loop_task_workers or not start_next:
             if not await self.load():
                 return
+            if not start_next and self.loop["experiments"][0]["runs"][0]["result"] is not None:
+                return
+        if self.loop_task_workers:
             tasks = await to_thread(self.store.list_loop_tasks, self.loop_id)
             if reason := terminal_failure_reason(tasks):
                 raise LoopTaskUnavailable(reason, terminal=True)
@@ -269,7 +272,7 @@ class _Step:
             await self.register_workers(experiment["number"], run)
         elif decision["action"] == "resume_start":
             await self.submit(decision["experiment"])
-        elif decision["action"] in ("replay", "retry"):
+        elif start_next and decision["action"] in ("replay", "retry"):
             await self.next_run()
 
     async def delete_leftover_workers(self) -> None:

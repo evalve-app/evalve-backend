@@ -80,6 +80,7 @@ class FakeSteps:
         self.lost_submit_reply = False
         self.cancel_unavailable = False
         self.preflight_error = None
+        self.cohort_size = 1
         self.accepted_runs = {}
 
     async def preflight(self, config, account, credential):
@@ -87,7 +88,7 @@ class FakeSteps:
         self.calls.append(("preflight", account.id, authorization))
         if self.preflight_error:
             raise self.preflight_error
-        preflight = {"agent_version_id": "agent-v2", "control_estimate_usd": "0.20",
+        preflight = {"agent_version_id": "agent-v2", "control_estimate_usd": "0.20", "cohort_size": self.cohort_size,
                      "control_model": config.get("control_model"), "n": config.get("n", 2),
                      "members": {"original": "Refund outside the window"},
                      "evaluator_specs": [{"evaluator": "refund_policy", "version": 3, "version_id": "refund-policy-v3",
@@ -106,7 +107,7 @@ class FakeSteps:
             raise StepUnavailable(authorization)
         self.store.record_run_id(owner, loop_id, experiment, 1, run_id)
 
-    async def advance(self, owner, loop_id, credential):
+    async def advance(self, owner, loop_id, credential, *, start_next=True):
         authorization = credential.headers.get("Authorization") or dict(credential.headers)
         self.calls.append(("advance", owner, authorization))
 

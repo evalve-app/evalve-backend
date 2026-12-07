@@ -175,6 +175,9 @@ MIGRATIONS = (
     (7, """
         ALTER TABLE loops ADD COLUMN draft_pr jsonb;
     """),
+    (8, """
+        ALTER TABLE loops ADD COLUMN task_size jsonb;
+    """),
 )
 
 

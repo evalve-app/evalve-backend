@@ -97,9 +97,12 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
     def test_the_health_route_is_in_the_contract(self):
         operation("GET", "/evalve/health")
 
-    def test_the_start_parameters_are_the_fields_of_the_start_body(self):
+    def test_the_start_parameters_match_the_start_body_except_the_operator_override(self):
         route = operation("POST", "/evalve/v1/loops")
-        self.assertEqual(self.tool_shape("evalve_loop_start"), shape(body_schema(route), CONTRACT))
+        start = shape(body_schema(route), CONTRACT)
+        self.assertIn("task_size", start["fields"])
+        self.assertNotIn("task_size", start["required"])
+        self.assertEqual(self.tool_shape("evalve_loop_start"), without(start, "task_size"))
         self.assertIn("Idempotency-Key", parameters(route, "header"))
 
     def test_the_propose_parameters_are_the_fields_of_the_propose_body(self):

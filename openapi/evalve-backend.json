@@ -149,6 +149,56 @@
         "title": "BaselineSelectors",
         "type": "object"
       },
+      "BenchmarkTaskAttempt": {
+        "properties": {
+          "attempt": {
+            "minimum": 1.0,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "first_poll_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Poll At"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "task_arn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Arn"
+          }
+        },
+        "required": [
+          "attempt",
+          "task_arn",
+          "state",
+          "created_at",
+          "first_poll_at"
+        ],
+        "title": "BenchmarkTaskAttempt",
+        "type": "object"
+      },
       "BestExperiment": {
         "properties": {
           "change": {
@@ -1157,6 +1207,21 @@
             "description": "The name of the agent at the start of the Loop. Null for a Loop that was stored before this field.",
             "title": "Agent Name"
           },
+          "benchmark_task_attempts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/BenchmarkTaskAttempt"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Task attempts for an authenticated owner polling in benchmark mode.",
+            "title": "Benchmark Task Attempts"
+          },
           "best_experiment": {
             "anyOf": [
               {
@@ -1305,6 +1370,9 @@
             "title": "Status",
             "type": "string"
           },
+          "task_size": {
+            "$ref": "#/components/schemas/LoopTaskSize"
+          },
           "updated_at": {
             "format": "date-time",
             "title": "Updated At",
@@ -1340,6 +1408,7 @@
           "reason",
           "created_at",
           "updated_at",
+          "task_size",
           "setup",
           "next",
           "needs",
@@ -1927,6 +1996,21 @@
             "description": "The name of the agent at the start of the Loop. Null for a Loop that was stored before this field.",
             "title": "Agent Name"
           },
+          "benchmark_task_attempts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/BenchmarkTaskAttempt"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Task attempts for an authenticated owner polling in benchmark mode.",
+            "title": "Benchmark Task Attempts"
+          },
           "best_experiment": {
             "anyOf": [
               {
@@ -2075,6 +2159,9 @@
             "title": "Status",
             "type": "string"
           },
+          "task_size": {
+            "$ref": "#/components/schemas/LoopTaskSize"
+          },
           "updated_at": {
             "format": "date-time",
             "title": "Updated At",
@@ -2113,6 +2200,7 @@
           "reason",
           "created_at",
           "updated_at",
+          "task_size",
           "setup",
           "next",
           "needs",
@@ -2125,6 +2213,46 @@
           "worst_case"
         ],
         "title": "LoopStarted",
+        "type": "object"
+      },
+      "LoopTaskSize": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu": {
+            "description": "Task CPU in ECS CPU units (1024 per vCPU).",
+            "minimum": 1.0,
+            "title": "Cpu",
+            "type": "integer"
+          },
+          "max_replays": {
+            "description": "Maximum concurrent Replays on the Loop task.",
+            "minimum": 1.0,
+            "title": "Max Replays",
+            "type": "integer"
+          },
+          "memory": {
+            "description": "Task memory in MiB.",
+            "minimum": 1.0,
+            "title": "Memory",
+            "type": "integer"
+          },
+          "reason": {
+            "enum": [
+              "default",
+              "sized",
+              "override"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cpu",
+          "memory",
+          "max_replays",
+          "reason"
+        ],
+        "title": "LoopTaskSize",
         "type": "object"
       },
       "LoopTaskStatus": {
@@ -3176,6 +3304,17 @@
             "description": "Fixed mean pass^k target. Omitted or null uses 1.0; zero is valid. For target comparisons only, round both score and target to two decimals on the 0\u20131 scale, with halfway values rounded up. This applies to Control, candidate qualification and fresh confirmation, including the default target. Responses preserve the original target and scores.",
             "title": "Target"
           },
+          "task_size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskSizeInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Operator override. Requires EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1."
+          },
           "tool_policy": {
             "$ref": "#/components/schemas/ToolPolicy"
           }
@@ -3241,6 +3380,36 @@
           "assignments"
         ],
         "title": "TaskPollReply",
+        "type": "object"
+      },
+      "TaskSizeInput": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu": {
+            "description": "Task CPU in ECS CPU units (1024 per vCPU).",
+            "minimum": 1.0,
+            "title": "Cpu",
+            "type": "integer"
+          },
+          "max_replays": {
+            "description": "Maximum concurrent Replays on the Loop task.",
+            "minimum": 1.0,
+            "title": "Max Replays",
+            "type": "integer"
+          },
+          "memory": {
+            "description": "Task memory in MiB.",
+            "minimum": 1.0,
+            "title": "Memory",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cpu",
+          "memory",
+          "max_replays"
+        ],
+        "title": "TaskSizeInput",
         "type": "object"
       },
       "ToolPolicy": {
@@ -3819,7 +3988,7 @@
     },
     "/evalve/v1/loops/{loop_id}": {
       "get": {
-        "description": "Read saved status. A call from the Loop owner also moves a running Loop.\n\nWith a Bearer credential, the call can drive the Loop: it records a finished Run and starts the\nnext Run. With a dashboard session, the call can only refresh the Loop: it records a finished Run\nand applies an end state, and it starts no Run. After a refresh, `next.action` can be\n`start_control`, `resume_start`, `replay` or `retry`: the Loop waits for a call that drives it.\nThe wait limit applies to the two types of credential.",
+        "description": "Read saved status. A call from the Loop owner also moves a running Loop.\n\nWith a Bearer credential, the call can drive the Loop: it records a finished Run and starts the\nnext Run. With a dashboard session, the call can only refresh the Loop: it records a finished Run\nand applies an end state, and it starts no Run. After a refresh, `next.action` can be\n`start_control`, `resume_start`, `replay` or `retry`: the Loop waits for a call that drives it.\nThe wait limit applies to the two types of credential.\nBenchmark modes require the owner's Bearer credential and EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1.\nBoth driving modes include Loop task attempts. Single-Run mode will recover the current Run\nand collect it but will not start the next Run. Observe mode only reads stored state.",
         "operationId": "loop_status_evalve_v1_loops__loop_id__get",
         "parameters": [
           {
@@ -3829,6 +3998,27 @@
             "schema": {
               "title": "Loop Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "benchmark",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "single_run",
+                    "full_loop",
+                    "observe"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Benchmark"
             }
           }
         ],
@@ -3852,6 +4042,16 @@
               }
             },
             "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {

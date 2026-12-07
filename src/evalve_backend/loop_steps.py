@@ -36,10 +36,10 @@ class LoopSteps(Protocol):
         """
         ...
 
-    async def advance(self, owner: str, loop_id: str, credential: Credential) -> None:
+    async def advance(self, owner: str, loop_id: str, credential: Credential, *, start_next: bool = True) -> None:
         """Drive the Loop under its lock: refresh it, then start the next Run if one is due.
 
-        Poll an in-flight Run at most once.
+        Poll an in-flight Run at most once. With start_next disabled, recover that Run without starting another.
         """
         ...
 

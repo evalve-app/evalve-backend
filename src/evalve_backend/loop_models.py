@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, field_validator
 
+from evalve_backend.task_sizing import TaskSizeReason
+
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
 LoopOutcome = Literal["passed", "already_passing", "max_experiments", "budget_reached", "stopped_idle", "stopped_by_user", "error"]
 NextAction = Literal["start_control", "resume_start", "collect", "replay", "retry", "needs_change",
@@ -45,7 +47,7 @@ class ToolPolicy(Input):
     tools: dict[str, ReplayPolicy] = Field(default_factory=dict)
 
 
-class StartLoop(Input):
+class LoopSettings(Input):
     name: Nonempty
     cohort_version_id: Nonempty
     evaluators: list[Evaluator]
@@ -80,6 +82,22 @@ class StartLoop(Input):
         "True when the Teammate asks for a draft PR at the end of a `passed` Loop. The start is then refused "
         "when the pinned agent version records no commit."
     ))
+
+
+class TaskSizeInput(Input):
+    cpu: PositiveCount = Field(description="Task CPU in ECS CPU units (1024 per vCPU).")
+    memory: PositiveCount = Field(description="Task memory in MiB.")
+    max_replays: PositiveCount = Field(description="Maximum concurrent Replays on the Loop task.")
+
+
+class LoopTaskSize(TaskSizeInput):
+    reason: TaskSizeReason
+
+
+class StartLoop(LoopSettings):
+    task_size: TaskSizeInput | None = Field(
+        default=None, description="Operator override. Requires EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1.",
+    )
 
 
 class ProposeExperiment(Input):
@@ -456,7 +474,7 @@ class LoopTaskStatus(BaseModel):
     message: str | None
 
 
-class LoopSetup(StartLoop):
+class LoopSetup(LoopSettings):
     target: Target = Field(description=(
         "The original fixed target before comparison rounding. Always resolved before Control starts; "
         "an omitted or null start target becomes 1.0."
@@ -503,7 +521,19 @@ class DraftPrReport(DraftPrRecord):
         return reason
 
 
+class BenchmarkTaskAttempt(BaseModel):
+    attempt: PositiveCount
+    task_arn: str | None
+    state: str
+    created_at: datetime
+    first_poll_at: datetime | None
+
+
 class LoopDetail(LoopSummary):
+    benchmark_task_attempts: list[BenchmarkTaskAttempt] | None = Field(
+        default=None, description="Task attempts for an authenticated owner polling in benchmark mode.",
+    )
+    task_size: LoopTaskSize
     loop_task: LoopTaskStatus | None = None
     setup: LoopSetup = Field(description="Loop settings. Once resolved, the control fields report the recorded baseline.")
     next: LoopNext | None

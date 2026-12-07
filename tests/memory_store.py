@@ -1,6 +1,7 @@
 """In-memory Store for API and Loop-step tests."""
 
 import json
+from dataclasses import asdict
 import threading
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -63,6 +64,7 @@ class MemoryStore(Store):
             "config": json.loads(dump_store_json(start.config)), "preflight": json.loads(dump_store_json(start.preflight)),
             "status": "running", "outcome": None, "reason": None, "pending_change": None, "waiting_since": None,
             "draft_pr": None,
+            "task_size": asdict(start.task_size) if start.task_size is not None else None,
             "created_at": now, "updated_at": now,
             "experiments": [self._experiment(loop_id, 0, {}, "Unchanged control", first_run)],
         }
