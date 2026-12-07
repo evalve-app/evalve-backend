@@ -187,7 +187,10 @@ class RunResult(BaseModel):
     failed: int = Field(description="The sessions in `sessions` with the result `fail`.")
     unscored: int
     missing_session_ids: list[str]
+    kitaru_cost_usd: Decimal = Field(description="Known model-call costs supplied by Kitaru.")
+    repriced_cost_usd: Decimal = Field(description="Model-call costs calculated by the backend from recorded usage.")
     recorded_cost_usd: Decimal
+    cost_usd: Decimal = Field(description="Run cost before any budget adjustment for incomplete cost or scoring.")
     cost_incomplete: bool
     sessions: list[RunSession] = Field(description="Each session of the cohort, in cohort order.")
 
@@ -382,6 +385,7 @@ NO_EXPERIMENT_DID_BETTER = (
 class Spend(BaseModel):
     recorded_usd: Decimal
     accounted_usd: Decimal
+    repriced_usd: Decimal = Field(description="Model-call costs calculated by the backend across collected Runs.")
     budget_usd: Decimal
 
 
@@ -563,6 +567,7 @@ class WorstCase(BaseModel):
     runs: int = Field(description="Maximum complete Runs: n * (1 + 2 * max_experiments). Incomplete retries do not count.")
     estimated_cost_usd: Decimal = Field(
         description="Planning estimate: runs times the initial Control Run estimate, independent of the budget. "
+        "The Control estimate uses recorded costs after filling missing model-call prices. "
         "Excludes incomplete retries, AWS infrastructure and LLM judge costs. Later prompts and models can cost more.",
     )
 

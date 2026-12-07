@@ -73,9 +73,30 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.run_preflight(control_estimate_usd="0.02")).first_run.estimated_cost_usd, Decimal("0.10"))
 
     async def test_a_supplied_estimate_covers_a_cohort_with_no_recorded_cost(self):
-        self.kitaru.sessions["recorded-1"]["cost"] = None
+        for member in self.kitaru.members:
+            self.kitaru.sessions[member]["cost"] = None
         await self.refused("Provide control_estimate_usd")
         self.assertEqual((await self.run_preflight(control_estimate_usd="0.25")).first_run.estimated_cost_usd, Decimal("0.25"))
+
+    async def test_control_estimate_prices_missing_session_totals_from_model_call_nodes(self):
+        for member in self.kitaru.members:
+            self.kitaru.sessions[member].update(cost=None, llm_call_count=1)
+            self.kitaru.session_nodes[member] = [{
+                "node_type": "llm_call", "model": "gpt-4o", "model_provider": "openai",
+                "tokens": {"input_tokens": 1_000, "output_tokens": 100},
+            }]
+        both_priced = (await self.run_preflight()).first_run.estimated_cost_usd
+        self.assertGreater(both_priced, 0)
+        self.kitaru.session_nodes["recorded-1"][0]["model"] = "unknown-model"
+        self.assertEqual((await self.run_preflight()).first_run.estimated_cost_usd, both_priced)
+
+    async def test_control_estimate_uses_the_mean_of_fully_priced_sessions_for_the_whole_cohort(self):
+        self.kitaru.sessions["recorded-1"]["cost"] = None
+        self.kitaru.session_nodes["recorded-1"] = [
+            {"node_type": "llm_call", "cost": "0.90"}, {"node_type": "llm_call", "cost": None},
+        ]
+        self.assertEqual((await self.run_preflight()).first_run.estimated_cost_usd, Decimal("0.10"))
+        self.assertEqual((await self.run_preflight(control_estimate_usd="0.12")).first_run.estimated_cost_usd, Decimal("0.12"))
 
     async def test_preflight_leaves_the_supplied_baseline_selectors_for_settlement(self):
         prepared = await self.run_preflight(control_model="gpt-large", control_prompt="Answer the customer.")
@@ -98,6 +119,7 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
     async def test_mixed_recorded_versions_need_an_agent_version(self):
         self.kitaru.sessions["recorded-1"]["agent_version_id"] = "agent-version-1"
         await self.refused("Set agent_version")
+        await self.refused("Provide control_estimate_usd", agent_version=f"{AGENT_ID}@2")
         for ref in ("support-bot@2", f"{AGENT_ID}@2"):
             with self.subTest(ref):
                 prepared = await self.run_preflight(agent_version=ref, control_estimate_usd="0.10")

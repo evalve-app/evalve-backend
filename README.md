@@ -102,11 +102,13 @@ Loop detail. For `n = 5`, `max_experiments = 6`, and an initial Run estimate of 
 
 `runs` is `n * (1 + 2 * max_experiments)`: the Control Experiment, plus an initial set and possible
 Confirmation for each changed Experiment. It counts complete Runs only. `estimated_cost_usd` multiplies
-that count by the initial Control Run estimate, which is the larger of the applicable recorded cost
-and the supplied estimate. It is a planning estimate, separate from the budget; later prompts and
-models can cost more. It excludes incomplete retries, AWS infrastructure, and LLM judge costs. There
-is no time estimate. `runs.max` in Loop details and reports gives the same complete-Run projection,
-so incomplete retries can make `runs.used` exceed it.
+that count by the initial Control Run estimate. Preflight fills missing model-call prices from the
+cohort's recorded usage. If every session was recorded on the selected agent version, Preflight scales
+the average of fully priced sessions to the full cohort and uses the supplied `control_estimate_usd`
+if it is higher. A cohort recorded on other versions, or one with no fully priced session, requires a
+supplied estimate. Later prompts and models can cost more. The projection excludes incomplete retries,
+AWS infrastructure, and LLM judge costs. There is no time estimate. `runs.max` in Loop details and
+reports gives the same complete-Run projection, so incomplete retries can make `runs.used` exceed it.
 
 Start retries keep the same `Idempotency-Key` and settings. A retry with omitted `n` returns the saved
 value and original projection without another preflight. Adding an explicit `n` to that retry changes
@@ -235,6 +237,18 @@ ADR 0010 points 24 and 25.
 - **The outcomes and their status.** `completed`: `passed`, `already_passing`, `budget_reached` and
   `max_experiments` (the Loop finished and has a result). `cancelled`: `stopped_by_user`, and
   `stopped_idle` at the wait limit for a change. `failed`: `error`.
+
+### Model-call spend
+
+When a Kitaru session total is missing, the backend uses recorded model-call prices and fills gaps from
+the recorded token counts. An empty list of model-call records counts as $0 only when Kitaru also
+reports zero model calls. Rates come from the bundled `genai-prices` catalog and the override table in
+`pricing.py`. A price override ships in a backend release.
+
+Each Run reports `kitaru_cost_usd` and `repriced_cost_usd`. Their sum is `recorded_cost_usd` and
+`cost_usd`. If any call stays unpriced, `cost_incomplete` stays true and the budget normally charges
+the larger of the known cost and the Run estimate. Missing prices alone leave the scoring outcome
+intact. `Spend.repriced_usd` sums the backend-calculated portion across collected Runs.
 
 ## Evalve MCP
 

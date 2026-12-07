@@ -415,9 +415,10 @@ class FakeKitaru:
     def _session_nodes(self, request: httpx.Request, session_id: str) -> httpx.Response:
         if session_id not in self.sessions:
             return httpx.Response(404, json={"detail": "Session not found."})
+        # Kitaru filters by node type independently of whether it returns payloads.
         payloads = request.url.params.get("include_payloads") == "true"
         return self._page(request, self.session_nodes.get(session_id, []),
-                          leave_out=set() if payloads else {"inputs", "outputs"})
+                          leave_out=set() if payloads else {"inputs", "outputs", "attributes"})
 
     def _page(self, request: httpx.Request, items, field=None, leave_out=frozenset()) -> httpx.Response:
         field = field or (lambda item, name: item.get(name))

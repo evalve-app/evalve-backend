@@ -12,6 +12,7 @@ import copy
 import json
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
@@ -101,6 +102,17 @@ def dollars(value) -> Decimal:
     if not result.is_finite() or result < 0:
         raise ValueError(f"Invalid dollar amount: {value!r}")
     return result
+
+
+@dataclass(frozen=True)
+class SessionCost:
+    kitaru: Decimal
+    repriced: Decimal
+    complete: bool
+
+    @property
+    def total(self) -> Decimal | None:
+        return self.kitaru + self.repriced if self.complete else None
 
 
 class CandidateError(ValueError):
@@ -235,8 +247,8 @@ def accounted_spend(state: dict) -> tuple[Decimal, Decimal]:
     for experiment in state["experiments"]:
         for run in experiment["runs"]:
             if result := run["result"]:
-                cost = dollars(result["recorded_cost_usd"])
-                recorded += cost
+                recorded += dollars(result["recorded_cost_usd"])
+                cost = dollars(result.get("cost_usd", result["recorded_cost_usd"]))
                 if result["outcome"] == "incomplete" and "claimed_agent_tasks" in result:
                     claimed = result["claimed_agent_tasks"]
                     if type(claimed) is int and claimed == 0:
@@ -266,7 +278,7 @@ def estimate_run(state: dict, override: dict) -> Decimal | None:
             for run in experiment["runs"]:
                 estimates.append(dollars(run["estimated_cost_usd"]))
                 if result := run["result"]:
-                    estimates.append(dollars(result["recorded_cost_usd"]))
+                    estimates.append(dollars(result.get("cost_usd", result["recorded_cost_usd"])))
     return max(estimates, default=None)
 
 
@@ -652,17 +664,20 @@ def decided_run(state: dict, number: int, run: dict) -> dict:
     each session agree. A row keeps its evaluations: a session with two replays has two rows, and neither
     passes or fails, because the session is `unscored`.
     """
-    if run.get("result") is None:
+    if (result := run.get("result")) is None:
         return run
-    sessions = run_sessions(state, number, run["result"])
+    sessions = run_sessions(state, number, result)
     results = [session["result"] for session in sessions]
-    decided = run | {"result": run["result"] | {
+    decided = run | {"result": result | {
+        "kitaru_cost_usd": result.get("kitaru_cost_usd", result["recorded_cost_usd"]),
+        "repriced_cost_usd": result.get("repriced_cost_usd", "0"),
+        "cost_usd": result.get("cost_usd", result["recorded_cost_usd"]),
         "sessions": sessions, "passed": results.count("pass"), "failed": results.count("fail"),
         "unscored": results.count("unscored"),
     }}
     if run.get("evidence") is not None:
         decision = {session["session_id"]: session["result"] for session in sessions}
-        counted = counted_evaluators(state, number, run["result"])
+        counted = counted_evaluators(state, number, result)
         decided["evidence"] = [
             _decided_row(row, decision.get(row["baseline_session_id"]), counted.get(row["baseline_session_id"], set()))
             for row in run["evidence"]
@@ -832,11 +847,13 @@ def missing_evaluation_reason(missing: list[tuple[str, str]]) -> str:
     return text + "."
 
 
-def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dict], sessions: dict[str, dict]) -> dict:
+def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dict], sessions: dict[str, dict],
+              filled_costs: dict[str, SessionCost] | None = None) -> dict:
     """Score one finished run from what Kitaru returned for it.
 
     `replays` and `evaluations` are the run's rows and `sessions` maps each result session id to its
-    session. The run is the last Run of the last Experiment of `state`.
+    session. `filled_costs` carries the known model spend for sessions whose cost Kitaru left null.
+    The run is the last Run of the last Experiment of `state`.
 
     Only the result of an evaluator that applies to a session counts (`applying`). In a Run of the
     Control Experiment, an N/A also stops the result from counting in that Run. In a later Run, an N/A
@@ -904,7 +921,19 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
         and len(result_ids) == len(expected_members) and not unscored_ids
     )
     scored_rows = [row for row in rows if row["baseline_session_id"] not in unscored_ids]
-    recorded = sum((dollars(s["cost"]) for s in sessions.values() if s.get("cost") is not None), Decimal(0))
+    filled_costs = filled_costs or {}
+    kitaru_cost = repriced_cost = Decimal(0)
+    cost_incomplete = len(sessions) != len(expected_members) or sessions.keys() != result_ids
+    for session_id, session in sessions.items():
+        if session.get("cost") is not None:
+            kitaru_cost += dollars(session["cost"])
+        elif (filled := filled_costs.get(session_id)) is not None:
+            kitaru_cost += filled.kitaru
+            repriced_cost += filled.repriced
+            cost_incomplete |= not filled.complete
+        else:
+            cost_incomplete = True
+    recorded = kitaru_cost + repriced_cost
     # A session of the cohort can have several replays, each with its own result session, and each was spent.
     spent: dict[str, dict[str, Decimal]] = {}
     for row in rows:
@@ -925,8 +954,8 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
                      for row in rows},
         "costs": {session: str(sum(by_result.values(), Decimal(0))) if by_result else None
                   for session, by_result in spent.items()},
-        "recorded_cost_usd": str(recorded),
-        "cost_incomplete": len(sessions) != len(expected_members) or any(s.get("cost") is None for s in sessions.values()),
+        "kitaru_cost_usd": str(kitaru_cost), "repriced_cost_usd": str(repriced_cost),
+        "recorded_cost_usd": str(recorded), "cost_usd": str(recorded), "cost_incomplete": cost_incomplete,
         "rows": rows,
     }
 

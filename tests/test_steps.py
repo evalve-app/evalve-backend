@@ -1590,6 +1590,65 @@ class SafetyLimitTest(StepsTest):
         self.assertEqual((Decimal(spend["recorded_usd"]), Decimal(spend["accounted_usd"])), (Decimal(0), Decimal("0.10")))
 
 
+class ModelSpendTest(StepsTest):
+    def set_model_calls(self, *calls):
+        session_ids = [session_id for session_id, session in self.kitaru.sessions.items()
+                       if session.get("experiment_run_id") == self.latest_run()]
+        priced, unpriced = session_ids
+        self.kitaru.sessions[unpriced].update(cost=None, llm_call_count=len(calls))
+        self.kitaru.session_nodes[unpriced] = list(calls)
+        return priced, unpriced
+
+    def test_collect_accounts_the_filled_cost_and_skips_sessions_with_a_total(self):
+        loop_id = self.started()
+        self.finish("pass", cost="0.02")
+        priced, unpriced = self.set_model_calls({
+            "node_type": "llm_call", "model": "gpt-4o", "model_provider": "openai",
+            "tokens": {"input_tokens": 1_000, "output_tokens": 100},
+        })
+
+        detail = self.status(loop_id)
+        result = self.stored(loop_id)["experiments"][0]["runs"][0]["result"]
+        self.assertFalse(result["cost_incomplete"])
+        self.assertEqual(Decimal(result["kitaru_cost_usd"]), Decimal("0.02"))
+        repriced = Decimal(result["repriced_cost_usd"])
+        self.assertGreater(repriced, 0)
+        self.assertEqual(Decimal(result["cost_usd"]), Decimal("0.02") + repriced)
+        self.assertEqual(detail["spend"]["repriced_usd"], result["repriced_cost_usd"])
+        self.assertEqual(detail["spend"]["accounted_usd"], result["cost_usd"])
+        self.assertLess(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.10"))
+        reads = [request.url.path for request in self.kitaru.requests if "filter" in request.url.params]
+        self.assertIn(f"/api/v1/sessions/{unpriced}/nodes", reads)
+        self.assertNotIn(f"/api/v1/sessions/{priced}/nodes", reads)
+
+    def test_collect_keeps_known_spend_on_a_scored_run_with_an_unpriced_model_call(self):
+        loop_id = self.started()
+        self.finish("pass", cost="0.02")
+        model_call = {"node_type": "llm_call", "model": "gpt-4o", "model_provider": "openai",
+                      "tokens": {"input_tokens": 1_000, "output_tokens": 100}}
+        self.set_model_calls(model_call | {"cost": "0.15"}, model_call, model_call | {"model": "unknown-model"})
+
+        detail = self.status(loop_id)
+        result = self.stored(loop_id)["experiments"][0]["runs"][0]["result"]
+        self.assertEqual((result["outcome"], result["cost_incomplete"]), ("complete", True))
+        self.assertEqual(result["kitaru_cost_usd"], "0.17")
+        self.assertGreater(Decimal(result["repriced_cost_usd"]), 0)
+        self.assertEqual(Decimal(result["cost_usd"]), Decimal("0.17") + Decimal(result["repriced_cost_usd"]))
+        self.assertEqual(detail["spend"]["accounted_usd"], result["cost_usd"])
+        self.assertEqual(detail["status"], "running")
+
+    def test_a_transient_model_call_read_failure_leaves_the_run_for_collection_to_retry(self):
+        loop_id = self.started()
+        self.finish("pass", cost="0.02")
+        _, unpriced = self.set_model_calls({"node_type": "llm_call", "cost": "0.01"})
+        self.kitaru.fail("GET", f"/api/v1/sessions/{unpriced}/nodes", 503)
+
+        self.assertEqual(self.api.get(f"{LOOPS}/{loop_id}", headers=OWNER).status_code, 503)
+        self.assertEqual(self.outcomes(loop_id), [[None]])
+        detail = self.status(loop_id)
+        self.assertEqual(detail["spend"]["accounted_usd"], "0.03")
+
+
 class KeyAndOwnerTest(StepsTest):
     def test_every_kitaru_request_uses_the_callers_key_and_the_key_is_never_kept(self):
         with self.assertLogs(level=logging.DEBUG) as logs:

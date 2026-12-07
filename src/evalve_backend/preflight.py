@@ -28,6 +28,7 @@ from evalve_backend.auth import Account
 from evalve_backend.control_baseline import recorded_calls
 from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected
 from evalve_backend.loop_steps import PreflightRejected, PreparedStart
+from evalve_backend.pricing import fill_session_cost
 from evalve_backend.store import RunPlan
 
 
@@ -148,11 +149,26 @@ async def _evaluators(api: KitaruApi, cfg: dict, agent_id: str) -> tuple[list[di
     return specs, parents
 
 
-def _estimate(cfg: dict, version: dict, members: list[dict]) -> Decimal:
-    # Recorded costs count only when every session ran on the version that the Loop replays.
+async def _estimate(api: KitaruApi, cfg: dict, version: dict, members: list[dict]) -> Decimal:
+    # The priced sessions estimate the whole cohort only when it ran on the version the Loop replays.
     estimates = []
-    if all(m.get("agent_version_id") == version["id"] and m.get("cost") is not None for m in members):
-        estimates.append(sum(loop_rules.dollars(m["cost"]) for m in members))
+    if all(member.get("agent_version_id") == version["id"] for member in members):
+        costs = []
+        for member in members:
+            nodes = []
+            if member.get("cost") is None:
+                try:
+                    nodes = await api.list_llm_call_nodes(member["id"])
+                except KitaruNotFound:
+                    continue
+                except KitaruRejected as error:
+                    raise PreflightRejected(f"Kitaru refused a preflight read ({error.describe()})") from None
+            cost = fill_session_cost(member, nodes).total
+            if cost is not None:
+                costs.append(cost)
+        if costs:
+            total = sum(costs)
+            estimates.append(total if len(costs) == len(members) else total * len(members) / len(costs))
     if cfg.get("control_estimate_usd") is not None:
         estimates.append(loop_rules.dollars(cfg["control_estimate_usd"]))
     if not estimates:
@@ -241,7 +257,7 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
             f"The agent version `{named}` records no commit, so the Loop cannot get a draft PR. "
             "Build the agent version again with the tool `evalve_agent_build`.")
     evaluators, parents = await _evaluators(api, cfg, agent_id)
-    estimate = _estimate(cfg, version, members)
+    estimate = await _estimate(api, cfg, version, members)
     if agent_images is not None:
         await _loop_task_checks(api, agent_images, named, version, evaluators, parents)
 
