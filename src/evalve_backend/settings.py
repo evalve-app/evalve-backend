@@ -24,6 +24,11 @@ class SettingsError(Exception):
     """A setting is missing or invalid. The message never includes a value."""
 
 
+DEFAULT_TASK_CPU = 1024
+DEFAULT_TASK_MEMORY = 4096
+DEFAULT_TASK_MAX_REPLAYS = 10
+
+
 @dataclass(frozen=True)
 class FargateSettings:
     public_url: str
@@ -33,9 +38,9 @@ class FargateSettings:
     security_group: str
     execution_role_arn: str
     log_group: str
-    cpu: int = 1024
-    memory: int = 4096
-    max_replays: int = 10
+    cpu: int = DEFAULT_TASK_CPU
+    memory: int = DEFAULT_TASK_MEMORY
+    max_replays: int = DEFAULT_TASK_MAX_REPLAYS
     poll_interval_seconds: int = 5
     idle_timeout_seconds: int = 900
     liveness_window_seconds: int = 30
@@ -70,6 +75,7 @@ class Settings:
     # The push-only role that the backend assumes to give `evalve build` an ECR token (sc-487).
     agent_image_push_role_arn: str | None = None
     fargate: FargateSettings | None = None
+    allow_task_size_override: bool = False
 
     @property
     def agent_image_registry(self) -> str | None:
@@ -130,6 +136,7 @@ class Settings:
             image=env.get("EVALVE_IMAGE") or None,
             session_cookie_name=cookie_name,
             executor=executor,
+            allow_task_size_override=env.get("EVALVE_ALLOW_TASK_SIZE_OVERRIDE") == "1",
             **aws,
         )
 

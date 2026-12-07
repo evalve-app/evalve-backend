@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from asyncio import to_thread
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -30,6 +30,7 @@ from evalve_backend.loop_steps import LoopSteps, PreflightRejected, StepUnavaila
 from evalve_backend.preflight import inspect_baseline
 from evalve_backend.store import LoopStart, RunPlan, Store
 from evalve_backend.task_failures import task_summary
+from evalve_backend.task_sizing import TaskSize, choose_task_size, read_task_size, supports_fargate_size
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +150,7 @@ def _decimal_string(amount: Decimal) -> str:
 def _setup(body: models.StartLoop) -> dict:
     # Serialize only validated fields. Defaults and equivalent money values are
     # identical for retry purposes. Keep list order and preserve prompt text.
-    cfg = body.model_dump(mode="json", exclude_none=True)
+    cfg = body.model_dump(mode="json", exclude_none=True, exclude={"task_size"})
     cfg["budget_usd"] = _decimal_string(body.budget_usd)
     if body.control_estimate_usd is not None:
         cfg["control_estimate_usd"] = _decimal_string(body.control_estimate_usd)
@@ -335,7 +336,7 @@ async def _worker_warnings(request: Request, caller: Caller, loop: dict) -> list
         return []
 
 
-async def _detail(store: Store, loop: dict, request: Request) -> dict:
+async def _detail(store: Store, loop: dict, request: Request, *, benchmark: bool = False) -> dict:
     decision = _choose(loop) if loop["status"] == "running" else None
     needs = None
     if decision and decision["action"] == "needs_change":
@@ -348,6 +349,7 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
         }
     settings = request.app.state.settings
     summary = None
+    tasks = []
     if settings.executor == "fargate" and settings.fargate is not None:
         tasks = await to_thread(store.list_loop_tasks, loop["loop_id"])
         summary = task_summary(tasks, datetime.now(timezone.utc), settings.fargate.liveness_window_seconds)
@@ -364,7 +366,11 @@ async def _detail(store: Store, loop: dict, request: Request) -> dict:
         setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
     best = loop_rules.named_best_experiment(loop["config"], loop, loop["outcome"])
     return {**loop, **_totals(loop), **best, "experiments": experiments, "setup": setup, "next": decision,
-            "needs": needs, "loop_task": summary,
+            "needs": needs, "loop_task": summary, "task_size": asdict(read_task_size(loop, settings.fargate)),
+            "benchmark_task_attempts": [
+                {key: task.get(key) for key in ("attempt", "task_arn", "state", "created_at", "first_poll_at")}
+                for task in tasks
+            ] if benchmark else None,
             # A Loop that was stored before these fields has neither.
             "source_commit": checked.get("source_commit"), "agent_name": checked.get("agent_name")}
 
@@ -433,9 +439,19 @@ async def start_loop(
     if not idempotency_key.strip() or not idempotency_key.isascii() or not idempotency_key.isprintable():
         raise HTTPException(422, "Idempotency-Key must be nonempty printable ASCII.")
     config = _setup(body)
-    request_hash = _request_hash(config)
+    settings = request.app.state.settings
+    override = body.task_size
+    hash_input = config if override is None else config | {"task_size": override.model_dump()}
+    request_hash = _request_hash(hash_input)
     result = await to_thread(store.find_start, caller.id, idempotency_key, request_hash)
     if result is None:
+        if override is not None:
+            if not settings.allow_task_size_override:
+                raise HTTPException(403, "Task size overrides require EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1.")
+            if request.app.state.executor != "fargate" or settings.fargate is None:
+                raise HTTPException(422, "Task size overrides require the Fargate executor.")
+            if not supports_fargate_size(override.cpu, override.memory):
+                raise HTTPException(422, "The requested task_size CPU and memory are not a supported Fargate pair.")
         try:
             prepared = await _step(_execution(steps).preflight(config, caller.account, caller.credential))
         except PreflightRejected as error:
@@ -446,8 +462,16 @@ async def start_loop(
         if "budget_stop" in affordability:
             raise HTTPException(422, affordability["budget_stop"])
         slug = re.sub(r"[^a-z0-9]+", "-", config["name"].lower()).strip("-")
+        task_size = (
+            choose_task_size(
+                prepared.preflight["cohort_size"],
+                settings.fargate if request.app.state.executor == "fargate" else None,
+            )
+            if override is None
+            else TaskSize(override.cpu, override.memory, override.max_replays, "override")
+        )
         start = LoopStart(caller.id, config["name"], slug, prepared.agent_id, config, prepared.preflight,
-                          idempotency_key, request_hash)
+                          idempotency_key, request_hash, task_size=task_size)
         result = await to_thread(store.start_loop, start, prepared.first_run)
     if result.disposition == "key_conflict":
         raise HTTPException(409, "This Idempotency-Key was already used with different Loop settings.")
@@ -505,8 +529,11 @@ async def list_loops(
     }
 
 
-@router.get("/{loop_id}", response_model=models.LoopDetail, responses=errors(404))
-async def loop_status(loop_id: str, request: Request, caller: SignedIn, store: LoopStore, steps: Steps):
+@router.get("/{loop_id}", response_model=models.LoopDetail, responses=errors(403, 404))
+async def loop_status(
+    loop_id: str, request: Request, caller: SignedIn, store: LoopStore, steps: Steps,
+    benchmark: Literal["single_run", "full_loop", "observe"] | None = None,
+):
     """Read saved status. A call from the Loop owner also moves a running Loop.
 
     With a Bearer credential, the call can drive the Loop: it records a finished Run and starts the
@@ -514,8 +541,16 @@ async def loop_status(loop_id: str, request: Request, caller: SignedIn, store: L
     and applies an end state, and it starts no Run. After a refresh, `next.action` can be
     `start_control`, `resume_start`, `replay` or `retry`: the Loop waits for a call that drives it.
     The wait limit applies to the two types of credential.
+    Benchmark modes require the owner's Bearer credential and EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1.
+    Both driving modes include Loop task attempts. Single-Run mode will recover the current Run
+    and collect it but will not start the next Run. Observe mode only reads stored state.
     """
     loop = await _load(store, loop_id)
+    if benchmark is not None:
+        if not request.app.state.settings.allow_task_size_override or not can_drive(caller, loop):
+            raise HTTPException(403, "Benchmark status requires the Loop owner's Bearer credential and task size overrides.")
+        if benchmark == "observe":
+            return await _detail(store, loop, request, benchmark=True)
     owned = loop["owner_account_id"] == caller.id
     moved = False
     if owned and loop["status"] == "running":
@@ -525,14 +560,18 @@ async def loop_status(loop_id: str, request: Request, caller: SignedIn, store: L
             loop = await _load(store, loop_id)
             moved = True
         elif steps is not None and decision["action"] != "needs_change":
-            move = steps.advance if can_drive(caller, loop) else steps.refresh
-            await _step(move(caller.id, loop_id, caller.credential))
+            if benchmark == "single_run":
+                await _step(steps.advance(caller.id, loop_id, caller.credential, start_next=False))
+            else:
+                move = steps.advance if can_drive(caller, loop) else steps.refresh
+                await _step(move(caller.id, loop_id, caller.credential))
             loop = await _load(store, loop_id)
             moved = True
     if owned and steps is not None and not moved:
         # A drive or a refresh also does this. It changes nothing that the status shows.
         await _step(steps.delete_workers(caller.id, loop_id, caller.credential))
-    return {**await _detail(store, loop, request), "warnings": await _worker_warnings(request, caller, loop)}
+    return {**await _detail(store, loop, request, benchmark=benchmark is not None),
+            "warnings": await _worker_warnings(request, caller, loop)}
 
 
 @router.get(

@@ -273,6 +273,27 @@ class DriveAndRefreshTest(StepsTest):
         self.assertEqual(self.propose(loop_id).status_code, 201)
         self.assertEqual(len(self.kitaru.runs), 3)
 
+    def test_benchmark_status_collects_one_run_without_starting_another(self):
+        self.api = self.enterContext(client(self.kitaru, store=self.store, app_settings={"allow_task_size_override": True}))
+        loop_id = self.started(n=3)
+        self.finish("pass")
+        for headers in (TEAMMATE, SESSION):
+            response = self.api.get(f"{LOOPS}/{loop_id}", params={"benchmark": "single_run"}, headers=headers)
+            self.assertEqual(response.status_code, 403, response.text)
+        observed = self.api.get(f"{LOOPS}/{loop_id}", params={"benchmark": "observe"}, headers=OWNER)
+        self.assertIsNone(observed.json()["experiments"][0]["runs"][0]["result"])
+        result = self.api.get(f"{LOOPS}/{loop_id}", params={"benchmark": "single_run"}, headers=OWNER)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["next"]["action"], "replay")
+        self.assertEqual(self.outcomes(loop_id), [["complete"]])
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+        self.assertEqual(self.api.post(f"{LOOPS}/{loop_id}/cancel", headers=OWNER).status_code, 200)
+
+    def test_benchmark_status_requires_the_operator_flag(self):
+        loop_id = self.started()
+        response = self.api.get(f"{LOOPS}/{loop_id}", params={"benchmark": "observe"}, headers=OWNER)
+        self.assertEqual(response.status_code, 403)
+
     def test_a_refresh_records_a_finished_run_and_the_next_drive_starts_run_2(self):
         loop_id = self.started(n=3)
         self.finish("pass")
@@ -758,9 +779,9 @@ class FargateLaunchTest(StepsTest):
             "EVALVE_AGENT_IMAGE_DIGEST": "sha256:" + "f" * 64, "EVALVE_SUPERVISOR_CONTRACT_VERSION": "1",
         }
 
-    def configure_fargate(self, ecs):
+    def configure_fargate(self, ecs, **settings_overrides):
         clients = {"ecr": EcrWithEachImage(), "ecs": ecs}
-        self.api = self.enterContext(client(self.kitaru, store=self.store, app_settings=FARGATE,
+        self.api = self.enterContext(client(self.kitaru, store=self.store, app_settings=FARGATE | settings_overrides,
                                             make_aws_client=lambda service, region, credentials: clients[service]))
 
     def start_with_a_refused_launch(self, stub: Stubber, body: dict, key: str) -> str:
@@ -841,9 +862,11 @@ class FargateLaunchTest(StepsTest):
             self.assertEqual(task["task_definition_arn"], definition_arn)
             self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
             self.assertEqual(kwargs["networkConfiguration"]["awsvpcConfiguration"]["assignPublicIp"], "ENABLED")
+            self.assertEqual(set(kwargs["overrides"]), {"containerOverrides"})
             override, = kwargs["overrides"]["containerOverrides"]
             environment = {item["name"]: item["value"] for item in override["environment"]}
             self.assertEqual(len(environment), 8)
+            self.assertEqual(environment["EVALVE_MAX_REPLAYS"], "10")
             self.assertEqual(environment["EVALVE_LOOP_ID"], loop_id)
             secret = environment["EVALVE_LOOP_TASK_SECRET"]
             self.assertEqual(task["secret_hash"], hash_secret(secret))
@@ -918,18 +941,21 @@ class FargateLaunchTest(StepsTest):
         replacement_arn = "arn:aws:ecs:us-east-1:123456789012:task/evalve/replacement"
         self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_AGENT_IMAGE_DIGEST"] = digest
         ecs = boto3.client("ecs", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
-        self.configure_fargate(ecs)
+        self.configure_fargate(ecs, allow_task_size_override=True)
+        size = {"cpu": 4096, "memory": 8192, "max_replays": 12}
 
         def poll(secret):
             return self.api.post(f"{LOOPS}/{loop_id}/task/poll", json={"contract_version": 1},
                                  headers={"Authorization": f"EvalveLoopTask {secret}"})
 
-        with Stubber(ecs) as stub, patch.object(ecs, "register_task_definition", wraps=ecs.register_task_definition) as register, \
-                patch("evalve_backend.fargate_loop_tasks.token_urlsafe", side_effect=["old-secret", "new-secret"]):
+        with (Stubber(ecs) as stub,
+              patch.object(ecs, "register_task_definition", wraps=ecs.register_task_definition) as register,
+              patch.object(ecs, "run_task", wraps=ecs.run_task) as launch,
+              patch("evalve_backend.fargate_loop_tasks.token_urlsafe", side_effect=["old-secret", "new-secret"])):
             stub.add_client_error("describe_task_definition", "ClientException", "Unable to describe task definition.")
             stub.add_response("register_task_definition", {"taskDefinition": {"taskDefinitionArn": definition_arn}})
             stub.add_response("run_task", {"tasks": [{"taskArn": task_arn}]})
-            loop_id = self.started()
+            loop_id = self.started(task_size=size)
             run_id = self.latest_run()
             first_poll = poll("old-secret")
             self.assertEqual(first_poll.status_code, 200, first_poll.text)
@@ -955,6 +981,15 @@ class FargateLaunchTest(StepsTest):
             stub.add_response("run_task", {"tasks": [{"taskArn": replacement_arn}]})
             self.status(loop_id)
             stub.assert_no_pending_responses()
+
+        register.assert_called_once()
+        self.assertEqual(launch.call_count, 2)
+        for call in launch.call_args_list:
+            self.assertEqual(call.kwargs["taskDefinition"], definition_arn)
+            overrides = call.kwargs["overrides"]
+            self.assertEqual((overrides["cpu"], overrides["memory"]), ("4096", "8192"))
+            environment = overrides["containerOverrides"][0]["environment"]
+            self.assertIn({"name": "EVALVE_MAX_REPLAYS", "value": "12"}, environment)
 
         self.assertEqual(first["state"], "stopped")
         self.assertEqual(poll("old-secret").status_code, 401)

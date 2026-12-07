@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal, Protocol
@@ -23,6 +23,7 @@ from psycopg.types.json import Jsonb
 from evalve_backend import loop_rules
 from evalve_backend.database import connection_options
 from evalve_backend.settings import Settings
+from evalve_backend.task_sizing import TaskSize
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class LoopStart:
     preflight: dict
     idempotency_key: str
     request_hash: str
+    task_size: TaskSize | None = None
 
 
 @dataclass(frozen=True)
@@ -395,12 +397,13 @@ class PostgresStore:
             loop_id = str(uuid4())
             inserted = connection.execute("""
                 INSERT INTO loops (id, owner_account_id, name, slug, agent_id,
-                                   config, preflight, idempotency_key, request_hash)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                   config, preflight, idempotency_key, request_hash, task_size)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT DO NOTHING
                 RETURNING id
             """, (loop_id, start.owner_account_id, start.name, start.slug, start.agent_id,
-                  _jsonb(start.config), _jsonb(start.preflight), start.idempotency_key, start.request_hash))
+                  _jsonb(start.config), _jsonb(start.preflight), start.idempotency_key, start.request_hash,
+                  _jsonb(asdict(start.task_size)) if start.task_size is not None else None))
             if inserted.fetchone() is None:
                 # A concurrent start may have committed while the INSERT waited.
                 return _find_start(
@@ -420,7 +423,7 @@ class PostgresStore:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             loop = connection.execute("""
                 SELECT id AS loop_id, owner_account_id, name, slug, agent_id, status, outcome, reason,
-                       config, preflight, pending_change, waiting_since, draft_pr, created_at, updated_at
+                       config, preflight, pending_change, waiting_since, draft_pr, task_size, created_at, updated_at
                 FROM loops WHERE (%s::text IS NULL OR owner_account_id = %s) AND id = %s
             """, (owner, owner, loop_id)).fetchone()
             if loop is None:
@@ -467,7 +470,7 @@ class PostgresStore:
             connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             loops = list(connection.execute("""
                 SELECT id AS loop_id, owner_account_id, name, slug, agent_id, status, outcome, reason,
-                       config, preflight, pending_change, waiting_since, draft_pr, created_at, updated_at
+                       config, preflight, pending_change, waiting_since, draft_pr, task_size, created_at, updated_at
                 FROM loops
                 WHERE (%(owner)s::text IS NULL OR owner_account_id = %(owner)s)
                   AND (%(status)s::text IS NULL OR status = %(status)s)
