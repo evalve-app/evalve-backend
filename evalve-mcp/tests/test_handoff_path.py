@@ -8,7 +8,7 @@ import httpx
 
 from helpers import START, FakeBackend, answer, session, text
 
-BOTH = ("evalve_loop_baseline_preview", "evalve_loop_start")
+PREVIEW_AND_START = ("evalve_loop_baseline_preview", "evalve_loop_start")
 ROOT = Path(__file__).resolve().parents[2]
 PREFLIGHT = ROOT / "src" / "evalve_backend" / "preflight.py"
 RUNBOOK = ROOT / "docs" / "runbooks" / "handoff-path-check.md"
@@ -45,7 +45,7 @@ class HandoffPathGuidanceTest(unittest.IsolatedAsyncioTestCase):
 
     async def assert_in_the_preview_and_the_start(self, *phrases: str) -> None:
         descriptions = await self.descriptions()
-        for name in BOTH:
+        for name in PREVIEW_AND_START:
             for words in phrases:
                 with self.subTest(tool=name, words=words):
                     self.assertIn(words, descriptions[name])
@@ -60,7 +60,7 @@ class HandoffPathGuidanceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_handoff_block_ends_the_two_descriptions_so_that_its_rules_apply_to_no_other_path(self):
         descriptions = await self.descriptions()
-        for name in BOTH:
+        for name in PREVIEW_AND_START:
             with self.subTest(tool=name):
                 _, _, block = descriptions[name].partition("There are two paths.")
                 self.assertIn("The rest of this description applies to the Handoff path only.", block)
@@ -78,9 +78,13 @@ class HandoffPathGuidanceTest(unittest.IsolatedAsyncioTestCase):
             "Never start with a different agent version, cohort version, evaluator, limit or scope of change.",
         )
 
-    async def test_the_handoff_path_sends_no_models_for_a_prompt_only_loop_and_blocks_on_a_missing_models_line(self):
+    async def test_the_handoff_path_sends_no_models_for_a_prompt_only_loop(self):
         await self.assert_in_the_preview_and_the_start(
             "Send `allowed_models: []` when Allowed changes has no `model`.",
+        )
+
+    async def test_a_model_change_with_no_allowed_models_line_is_a_blocker(self):
+        await self.assert_in_the_preview_and_the_start(
             "When it has `model` and the handoff prompt has no `Allowed models` line, that is a blocker.",
         )
 
@@ -106,7 +110,7 @@ class HandoffPathGuidanceTest(unittest.IsolatedAsyncioTestCase):
             "If they do not, that is a blocker.",
         )
 
-    async def test_the_handoff_path_reports_the_two_kinds_of_blocker_in_one_message_and_starts_nothing(self):
+    async def test_the_handoff_path_has_two_kinds_of_blocker(self):
         await self.assert_in_the_preview_and_the_start(
             "A blocker is a reason for which you do not start the Loop.",
             "the agent version is not available, there is no pricing evidence, a draft PR was asked for and the "
@@ -114,8 +118,16 @@ class HandoffPathGuidanceTest(unittest.IsolatedAsyncioTestCase):
             "Only a new approval in New Loop and a new handoff prompt allow a start.",
             "a value outside the approved setup is not resolved",
             "The Teammate's answer in the same conversation allows the start.",
+        )
+
+    async def test_the_handoff_path_reports_the_known_blockers_in_one_message(self):
+        await self.assert_in_the_preview_and_the_start(
             "Report each blocker that is known before the start in one message, with what allows a later start. "
             "Then stop.",
+        )
+
+    async def test_the_handoff_path_makes_no_start_call_to_get_past_a_blocker(self):
+        await self.assert_in_the_preview_and_the_start(
             "Make no start call to find more blockers.",
             "After a refused start, report the refusal and do not try again with changed values.",
         )

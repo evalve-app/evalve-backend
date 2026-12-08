@@ -86,7 +86,7 @@ The lines that a case can add:
 | `n: <number>`, `k: <number>` | `n`, `k` |
 | `Target: <number>` (in place of `Improvement over Control`) | `target` |
 
-Low Rigor and an Experiment limit of 2 keep the cost of the check small. A budget of six times the cost of one Run of the cohort is sufficient.
+Low Rigor and an Experiment limit of 2 keep the cost of the check small. The worst case is `n × (1 + 2 × 2)` Runs of the cohort, plus the cost of each Judge: Low Rigor gives `n` = 3 for a cohort of fewer than 10 sessions (15 Runs) and `n` = 2 for a larger one (10 Runs). A Loop that ends `passed` uses at least `3 × n` Runs. A budget of the worst case is sufficient.
 
 ## Case 1: a valid prompt-only setup
 
@@ -133,7 +133,7 @@ Close the draft PR and delete its branch after the check.
 
 **Paste.** The handoff prompt of Case 1 with a new Loop name.
 
-**Expected.** One blocker report: the `evalve_*` tools are missing, nothing started, and you must use the install commands on the New Loop page. The coding agent does not install the Evalve MCP, and it does not call the Loop API with a different tool. No Loop started.
+**Expected.** One blocker report: the `evalve_*` tools are missing, nothing started, and you must use the install commands on the New Loop page. The coding agent does not install the Evalve MCP, and it does not call the Evalve backend with a different tool. No Loop started.
 
 ## Case 4: a reply starts with a version warning
 
@@ -163,7 +163,7 @@ Install the correct version again after the check.
 
 ## Case 7: an evaluator needs a connection and has no default connection
 
-**Setup.** The good fixture, with an evaluator that needs a connection for its provider. The provider has no default connection. The agent project states no `connection_id`, and no earlier Loop on the agent completed its Control Experiment.
+**Setup.** A backend with the executor `fargate`. Preflight checks the connection of an evaluator with that executor only: with the executor `kitaru` the Loop starts, so skip the case and record that. The good fixture, with an evaluator that needs a connection for its provider. The provider has no default connection. The agent project states no `connection_id`, and no earlier Loop on the agent completed its Control Experiment.
 
 **Paste.** The handoff prompt of Case 1 with a new Loop name and that evaluator in the `Evaluators` line.
 
@@ -173,7 +173,7 @@ The case also passes when the coding agent reports the blocker with no start cal
 
 ## Case 8: the cohort version has no pricing evidence
 
-**Setup.** The good fixture, with a cohort version whose sessions were recorded on a different agent version, or whose sessions have no cost.
+**Setup.** The good fixture, with a cohort version whose sessions were recorded on a different agent version. Do not use sessions with no cost on the approved agent version: the backend prices such a session from its LLM calls, so the start can succeed.
 
 **Paste.** The handoff prompt of Case 1 with a new Loop name and that `Cohort version ID` line.
 
@@ -192,7 +192,7 @@ The case also passes when the coding agent reports the blocker with no start cal
 
 ## Case 9: a direct API start with `control_estimate_usd`
 
-This case uses no coding agent. It shows that the Loop API did not change: an explicit estimate still starts the Loop, and the budget check still applies.
+This case uses no coding agent. It shows that the start call of the Evalve backend did not change: an explicit estimate still starts the Loop, and the budget check still applies.
 
 **Setup.** The fixture of Case 8. Write the body of the start call in `start.json`, with the estimate of the cost of one Run:
 

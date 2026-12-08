@@ -112,12 +112,8 @@ class Backend:
     async def start_loop(self, setup: dict) -> str:
         # One key for each tool call. The repeats of this call send the same key, so they make one Loop.
         headers = {"Idempotency-Key": str(uuid4())}
-        try:
-            text = (await self._send("POST", "/v1/loops", body=setup, headers=headers, timeout=SLOW_SECONDS,
-                                     hints={409: NAME_IN_USE})).text
-        except BackendError as error:
-            text = _with_recovery(error)
-        return self._with_warning(text)
+        return await self._call("POST", "/v1/loops", refusal_text=_with_recovery, body=setup, headers=headers,
+                                timeout=SLOW_SECONDS, hints={409: NAME_IN_USE})
 
     async def loop_status(self, loop_id: str) -> list[str]:
         """Return the backend JSON as the first content block, so that a client can parse that block as JSON.
@@ -180,11 +176,13 @@ class Backend:
     async def run_evidence(self, loop_id: str, experiment: int, run: int) -> str:
         return await self._call("GET", f"/v1/loops/{_segment(loop_id)}/experiments/{experiment}/runs/{run}")
 
-    async def _call(self, method: str, path: str, **options) -> str:
+    async def _call(
+        self, method: str, path: str, *, refusal_text: Callable[[BackendError], str] = str, **options,
+    ) -> str:
         try:
             text = (await self._send(method, path, **options)).text
         except BackendError as error:
-            text = str(error)
+            text = refusal_text(error)
         return self._with_warning(text)
 
     def _with_warning(self, text: str) -> str:
@@ -234,7 +232,7 @@ def _accepted(response: httpx.Response, hints: dict[int, str]) -> httpx.Response
 def _with_recovery(refusal: BackendError) -> str:
     """The message of a refused start, with the recovery text when Preflight refused it for one of the two reasons."""
     message = str(refusal)
-    # Preflight answers 422. A message with a different status can repeat a phrase in a value of the Teammate.
+    # Preflight answers 422. A refusal with a different status is not one of the two, also when it has a phrase.
     if refusal.status == 422:
         for phrase, recovery in START_RECOVERY.items():
             if phrase in message:
