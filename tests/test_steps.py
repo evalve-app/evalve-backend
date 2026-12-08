@@ -23,6 +23,7 @@ from evalve_backend import loop_rules
 from evalve_backend.executor import RunEvidence
 from evalve_backend.loop_steps import StepUnavailable
 from evalve_backend.loop_tasks import hash_secret
+from evalve_backend.pricing import judge_cost
 from evalve_backend.settings import FargateSettings
 from evalve_backend.steps import _run_judge_cost
 from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, FakeKitaru
@@ -1630,12 +1631,18 @@ class ModelSpendTest(StepsTest):
         self.assertEqual(result["judge_cost_unknown"], ["policy@1"])
 
     def test_collect_adds_judge_estimates_to_accounted_spend(self):
-        loop_id = self.started(judge_models={"policy@1": "gpt-4o"})
+        # policy@1 is a Judge; tone@1 has no provider and no model, so it is deterministic and costs $0.
+        config = {"judge_models": {"policy@1": "gpt-4o"}}
+        loop_id = self.started(**TWO_EVALUATORS, **config)
+        run_id = self.latest_run()
         self.finish("pass", cost="0.02")
         detail = self.status(loop_id)
         result = self.stored(loop_id)["experiments"][0]["runs"][0]["result"]
         judge_estimate = Decimal(result["judge_estimate_usd"])
         self.assertGreater(judge_estimate, 0)
+        policy_only = sum(judge_cost(session, {"ref": "policy@1", "provider": None}, None, config)
+                          for session in self.kitaru.sessions.values() if session.get("experiment_run_id") == run_id)
+        self.assertEqual(judge_estimate, policy_only)
         self.assertEqual(result["judge_cost_unknown"], [])
         self.assertEqual(Decimal(result["cost_usd"]), Decimal(result["recorded_cost_usd"]) + judge_estimate)
         self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal(result["cost_usd"]))

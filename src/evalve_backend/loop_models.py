@@ -564,7 +564,12 @@ class LoopDetail(LoopSummary):
     best_experiment: BestExperiment | None = Field(description=BEST_EXPERIMENT)
     no_experiment_did_better: bool = Field(description=NO_EXPERIMENT_DID_BETTER)
     warnings: list[str] = Field(
-        default_factory=list, description="Advisory warnings about unknown Judge costs or workers outside the Loop.",
+        default_factory=list, description=(
+            "Warnings to show the person. The Loop continues. Two kinds: (1) each live worker outside this Loop "
+            "that can take its tasks (sc-578), none when the Loop has ended, when the executor is not `fargate`, "
+            "or when the worker list could not be read; (2) each evaluator whose Judge cost is unknown at "
+            "Preflight or in a collected Run, counted as $0 (sc-699)."
+        ),
     )
     source_commit: str | None = Field(default=None, description=(
         "The commit that the pinned agent version was built from: 40 hexadecimal characters. Null when the agent "
