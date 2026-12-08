@@ -320,9 +320,9 @@ class RunbookTest(unittest.TestCase):
         self.assertTrue(template.startswith("Start this approved Evalve Loop from the root of the agent project"))
         self.assertIn("I approved this setup in New Loop: use these exact values", template)
 
-    def test_the_runbook_has_the_nine_checks_in_order(self):
+    def test_the_runbook_has_the_eleven_checks_in_order(self):
         headings = [line for line in RUNBOOK.read_text().splitlines() if line.startswith("## Case ")]
-        self.assertEqual([heading.split(":")[0] for heading in headings], [f"## Case {n}" for n in range(1, 10)])
+        self.assertEqual([heading.split(":")[0] for heading in headings], [f"## Case {n}" for n in range(1, 12)])
 
 
 if __name__ == "__main__":
