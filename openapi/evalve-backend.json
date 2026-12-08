@@ -287,7 +287,7 @@
           "id": {
             "maxLength": 512,
             "minLength": 1,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$",
+            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
             "title": "Id",
             "type": "string"
           }

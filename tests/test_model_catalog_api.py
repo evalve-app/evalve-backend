@@ -81,6 +81,13 @@ class TestModelCatalog(unittest.TestCase):
         self.assertEqual(len(metadata_reads), 3)
         self.assertTrue(all(not request.url.query for request in metadata_reads))
 
+    def test_discovered_model_ids_preserve_the_providers_punctuation(self):
+        path, _ = self.attempt()
+        ids = ["ft:gpt-4o-mini:my-org:custom_suffix:id", "gpt-example+2026"]
+        discovered = DISCOVERED | {"models": [{"id": model_id} for model_id in ids]}
+        self.assertEqual(self.publish(path, discovered).status_code, 204)
+        self.assertEqual([model["id"] for model in self.read()["models"]], ids)
+
     def test_each_read_requires_live_access_and_publication_requires_the_owners_bearer_credential(self):
         self.assertEqual(self.client.get(CATALOG).status_code, 401)
         self.kitaru.fail("GET", VERSION_PATH, 403)
