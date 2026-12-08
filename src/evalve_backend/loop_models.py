@@ -570,7 +570,7 @@ class LoopDetail(LoopSummary):
             "Warnings to show the person. The Loop continues. Two kinds: (1) each live worker outside this Loop "
             "that can take its tasks (sc-578), none when the Loop has ended, when the executor is not `fargate`, "
             "or when the worker list could not be read; (2) each evaluator whose Judge cost is unknown at "
-            "Preflight or in a collected Run, counted as $0 (sc-699)."
+            "Preflight or in a collected Run, whose cost is not included in the spend (sc-699)."
         ),
     )
     source_commit: str | None = Field(default=None, description=(
