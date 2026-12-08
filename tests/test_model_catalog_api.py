@@ -155,6 +155,17 @@ class TestModelCatalog(unittest.TestCase):
         self.assertEqual(self.publish(path, revised | {"credential_revision": "2026-12-08T17:00:00Z"}).status_code, 204)
         self.assertEqual(self.publish(path, UNAVAILABLE).status_code, 409)
 
+    def test_a_replay_secret_that_disappears_after_reservation_is_a_binding_conflict(self):
+        initial, _ = self.attempt()
+        self.assertEqual(self.publish(initial).status_code, 204)
+        refresh, reservation = self.attempt()
+        self.assertTrue(reservation["can_publish_models"])
+        del self.kitaru.secrets[SECRET]
+        response = self.publish(refresh)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json(), {"detail": "An attached replay secret is missing. Start discovery again."})
+        self.assert_blocked("stale", "binding_changed")
+
     def test_restoring_secret_order_does_not_accept_a_result_checked_with_a_different_binding(self):
         attached_secrets = self.version["run_spec"]["secret_ids"]
         attached_secrets.append(OTHER_SECRET)

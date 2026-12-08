@@ -221,7 +221,9 @@ async def _verify_publication(api: KitaruApi, version: dict, attempt: dict, resu
         raise HTTPException(403, "The reported binding is not attached to this agent version.")
     try:
         revisions = await _binding_revisions(api, ids)
-    except (KitaruForbidden, KitaruNotFound):
+    except KitaruNotFound:
+        raise HTTPException(409, "An attached replay secret is missing. Start discovery again.") from None
+    except KitaruForbidden:
         raise HTTPException(403, "Kitaru denied access to an attached replay secret.") from None
     except (KitaruTransient, KitaruRejected):
         raise HTTPException(503, "Kitaru could not verify the replay binding.") from None
