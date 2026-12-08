@@ -267,6 +267,37 @@
         "title": "BestExperiment",
         "type": "object"
       },
+      "CatalogModel": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "CatalogModel",
+        "type": "object"
+      },
       "ChangeSample": {
         "properties": {
           "baseline_session_id": {
@@ -408,6 +439,108 @@
           "reply_truncated"
         ],
         "title": "ChangeSample",
+        "type": "object"
+      },
+      "DiscoveryResult": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt_number": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "title": "Attempt Number",
+            "type": "integer"
+          },
+          "binding_id": {
+            "format": "uuid",
+            "title": "Binding Id",
+            "type": "string"
+          },
+          "credential_revision": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Revision"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogModel"
+            },
+            "maxItems": 4000,
+            "title": "Models",
+            "type": "array"
+          },
+          "provider": {
+            "const": "openai",
+            "title": "Provider",
+            "type": "string"
+          },
+          "run_spec_fingerprint": {
+            "description": "SHA-256 of the Kitaru run spec and capabilities used to resolve the replay binding.",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Run Spec Fingerprint",
+            "type": "string"
+          },
+          "status": {
+            "const": "discovered",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt_number",
+          "status",
+          "provider",
+          "run_spec_fingerprint",
+          "binding_id",
+          "models"
+        ],
+        "title": "DiscoveryResult",
+        "type": "object"
+      },
+      "DiscoveryUnavailable": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt_number": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "title": "Attempt Number",
+            "type": "integer"
+          },
+          "provider": {
+            "const": "openai",
+            "title": "Provider",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "ambiguous_binding",
+              "unsupported_provider",
+              "binding_unreadable",
+              "credential_restricted",
+              "provider_unavailable"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "const": "unavailable",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attempt_number",
+          "status",
+          "provider",
+          "reason"
+        ],
+        "title": "DiscoveryUnavailable",
         "type": "object"
       },
       "DraftPrRecord": {
@@ -2370,6 +2503,154 @@
         "title": "LoopTaskStatus",
         "type": "object"
       },
+      "ModelCatalog": {
+        "properties": {
+          "agent_version_id": {
+            "format": "uuid",
+            "title": "Agent Version Id",
+            "type": "string"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogModel"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "const": "openai",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ambiguous_binding",
+                  "unsupported_provider",
+                  "binding_unreadable",
+                  "credential_restricted",
+                  "provider_unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "not_checked",
+                  "run_spec_changed",
+                  "binding_changed",
+                  "binding_verification_unavailable",
+                  "expired",
+                  "no_compatible_models"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "empty",
+              "missing",
+              "stale",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_version_id",
+          "status"
+        ],
+        "title": "ModelCatalog",
+        "type": "object"
+      },
+      "ModelCatalogAttempt": {
+        "properties": {
+          "attempt_number": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "title": "Attempt Number",
+            "type": "integer"
+          },
+          "can_publish_models": {
+            "description": "Whether this reservation can accept a discovered result.",
+            "title": "Can Publish Models",
+            "type": "boolean"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "run_spec_fingerprint": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Run Spec Fingerprint",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "attempt_number",
+          "run_spec_fingerprint",
+          "started_at",
+          "can_publish_models"
+        ],
+        "title": "ModelCatalogAttempt",
+        "type": "object"
+      },
       "NeedsChange": {
         "properties": {
           "allowed_changes": {
@@ -3821,6 +4102,335 @@
         "summary": "Create Push Credential",
         "tags": [
           "Agent images"
+        ]
+      }
+    },
+    "/evalve/v1/agent-versions/{agent_version_id}/model-catalog": {
+      "get": {
+        "description": "Read the current catalog using the caller's access to the selected Kitaru version.",
+        "operationId": "read_model_catalog_evalve_v1_agent_versions__agent_version_id__model_catalog_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Agent Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelCatalog"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "CsrfToken": [],
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Read Model Catalog",
+        "tags": [
+          "Model catalog"
+        ]
+      }
+    },
+    "/evalve/v1/agent-versions/{agent_version_id}/model-catalog/attempts/{request_id}": {
+      "put": {
+        "description": "Reserve an ordered discovery attempt before the CLI queries OpenAI. Retry with the same UUID.",
+        "operationId": "begin_model_catalog_discovery_evalve_v1_agent_versions__agent_version_id__model_catalog_attempts__request_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Agent Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelCatalogAttempt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Begin Model Catalog Discovery",
+        "tags": [
+          "Model catalog"
+        ]
+      }
+    },
+    "/evalve/v1/agent-versions/{agent_version_id}/model-catalog/attempts/{request_id}/result": {
+      "put": {
+        "description": "Publish one result for a reserved attempt. An exact retry accepts the saved result.",
+        "operationId": "publish_model_catalog_result_evalve_v1_agent_versions__agent_version_id__model_catalog_attempts__request_id__result_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Agent Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "discovered": "#/components/schemas/DiscoveryResult",
+                    "unavailable": "#/components/schemas/DiscoveryUnavailable"
+                  },
+                  "propertyName": "status"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/DiscoveryResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DiscoveryUnavailable"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Publish Model Catalog Result",
+        "tags": [
+          "Model catalog"
         ]
       }
     },

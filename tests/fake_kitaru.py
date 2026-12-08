@@ -79,6 +79,7 @@ class FakeKitaru:
         }
         # A provider has at most one connection with `default`. A connection never shows its secret values.
         self.connections: dict[str, dict] = {}
+        self.secrets: dict[str, dict] = {}
         self.evaluator_versions = {
             (EVALUATOR_ID, 1): {"id": EVALUATOR_VERSION_ID, "evaluator_id": EVALUATOR_ID, "version": 1},
             (TONE_EVALUATOR_ID, 1): {"id": TONE_EVALUATOR_VERSION_ID, "evaluator_id": TONE_EVALUATOR_ID, "version": 1},
@@ -289,6 +290,7 @@ class FakeKitaru:
             ("GET", r"/api/v1/agents/([^/]+)", lambda r, i: self._one(self.agents, i)),
             ("GET", r"/api/v1/agents/([^/]+)/versions", self._agent_versions),
             ("GET", r"/api/v1/agent-versions/([^/]+)", lambda r, i: self._one(self.agent_versions, i)),
+            ("GET", r"/api/v1/secrets/([^/]+)", self._secret),
             ("GET", r"/api/v1/sessions", self._sessions),
             ("GET", r"/api/v1/sessions/([^/]+)/nodes", self._session_nodes),
             ("GET", r"/api/v1/evaluators", lambda r: self._page(r, self.evaluators.values())),
@@ -389,6 +391,15 @@ class FakeKitaru:
             return httpx.Response(409, json={"detail": "Experiment run is not running."})
         run["status"] = "canceled"
         return httpx.Response(200, json=run)
+
+    def _secret(self, request: httpx.Request, secret_id: str) -> httpx.Response:
+        # Kitaru returns metadata by default, even when a secret has values.
+        secret = self.secrets.get(secret_id)
+        if secret is None:
+            return httpx.Response(404, json={"detail": "Not found."})
+        include_values = request.url.params.get("include_values") == "true"
+        return httpx.Response(200, json={key: value for key, value in secret.items()
+                                        if key != "values" or include_values})
 
     @staticmethod
     def _one(table: dict, key) -> httpx.Response:

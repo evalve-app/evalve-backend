@@ -17,7 +17,9 @@ from psycopg.types.json import Jsonb
 
 from evalve_backend import database, loop_rules, migrations
 from evalve_backend.__main__ import main
-from evalve_backend.store import LoopStart, PostgresStore, RunPlan, RunWorker, StartResult, PollResult
+from evalve_backend.store import (
+    CATALOG_ATTEMPT_RETENTION, LoopStart, PollResult, PostgresStore, RunPlan, RunWorker, StartResult,
+)
 from evalve_backend.task_sizing import TaskSize, read_task_size
 from helpers import create_database, settings
 from memory_store import MemoryStore
@@ -67,6 +69,66 @@ def race(*actions):
 
 
 class StoreContract:
+    def test_a_catalog_attempt_preserves_the_original_order_and_receipt_on_retry(self):
+        version, older, newer, other = (uuid4() for _ in range(4))
+        start = self.store.begin_model_catalog_attempt(version, older, OWNER, "spec", {}, STARTED)
+        second = self.store.begin_model_catalog_attempt(version, newer, OWNER, "spec", {}, COLLECTED)
+        self.assertLess(start["number"], second["number"])
+        self.assertEqual(self.store.begin_model_catalog_attempt(version, older, OWNER, "retry", {}, COLLECTED),
+                         start)
+        self.assertIsNone(self.store.get_model_catalog(version))
+        self.assertEqual(self.store.publish_model_catalog(other, newer, second["number"], {"models": []}, "new",
+                                                          COLLECTED), "missing")
+
+        result = {"models": [{"id": "gpt-4.1"}]}
+        self.assertEqual(self.store.publish_model_catalog(version, newer, second["number"], result, "new",
+                                                          COLLECTED), "saved")
+        self.assertEqual(self.store.publish_model_catalog(version, older, start["number"], {"models": []}, "older",
+                                                          COLLECTED), "superseded")
+        self.assertEqual(self.store.publish_model_catalog(version, newer, second["number"], result, "new",
+                                                          COLLECTED), "replayed")
+        self.assertEqual(self.store.publish_model_catalog(version, newer, second["number"], {"models": []}, "changed",
+                                                          COLLECTED), "conflict")
+        stored = self.store.get_model_catalog(version)
+        self.assertEqual((stored["started_at"], stored["result"]), (COLLECTED, result))
+        self.assertIsNone(self.store.get_model_catalog(other))
+
+    def test_concurrent_catalog_publications_always_leave_the_newest_attempt_current(self):
+        version, older, newer = uuid4(), uuid4(), uuid4()
+        first = self.store.begin_model_catalog_attempt(version, older, OWNER, "spec", {}, STARTED)
+        second = self.store.begin_model_catalog_attempt(version, newer, OWNER, "spec", {}, COLLECTED)
+        old, new = race(
+            lambda: self.store.publish_model_catalog(
+                version, older, first["number"], {"models": [{"id": "old"}]}, "older", COLLECTED,
+            ),
+            lambda: self.store.publish_model_catalog(
+                version, newer, second["number"], {"models": [{"id": "new"}]}, "newer", COLLECTED,
+            ),
+        )
+        self.assertIn(old, ("saved", "superseded"))
+        self.assertEqual(new, "saved")
+        self.assertEqual(self.store.get_model_catalog(version)["result"], {"models": [{"id": "new"}]})
+
+    def test_expired_catalog_attempts_are_pruned_across_versions_and_current_receipts_survive(self):
+        version, other_version, abandoned_id, superseded_id, current_id = (uuid4() for _ in range(5))
+        abandoned = self.store.begin_model_catalog_attempt(other_version, abandoned_id, OWNER, "spec", {}, STARTED)
+        older = self.store.begin_model_catalog_attempt(version, superseded_id, OWNER, "spec", {}, STARTED)
+        current = self.store.begin_model_catalog_attempt(version, current_id, OWNER, "spec", {}, COLLECTED)
+        result = {"models": []}
+        self.assertEqual(self.store.publish_model_catalog(version, superseded_id, older["number"], result, "old",
+                                                          STARTED), "saved")
+        self.assertEqual(self.store.publish_model_catalog(version, current_id, current["number"], result, "current",
+                                                          COLLECTED), "saved")
+        now = COLLECTED + CATALOG_ATTEMPT_RETENTION
+        self.assertEqual(self.store.publish_model_catalog(other_version, abandoned_id, abandoned["number"], result,
+                                                          "late", now), "missing")
+        self.store.begin_model_catalog_attempt(uuid4(), uuid4(), OWNER, "spec", {}, now)
+        self.assertIsNone(self.store.get_model_catalog_attempt(other_version, abandoned_id))
+        self.assertIsNone(self.store.get_model_catalog_attempt(version, superseded_id))
+        self.assertEqual(self.store.get_model_catalog(version)["result"], result)
+        self.assertEqual(self.store.publish_model_catalog(version, current_id, current["number"], result, "current",
+                                                          now), "replayed")
+
     def start(self):
         created = self.store.start_loop(START, PLAN)
         self.assertEqual(created.disposition, "created")
@@ -765,7 +827,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:7]):
             migrations.migrate(self.settings)
         legacy_id = self.seed_legacy_loop()
-        self.assertEqual(migrations.migrate(self.settings), (8,))
+        self.assertEqual(migrations.migrate(self.settings), (8, 9))
         self.assertIsNone(self.store.get_loop(OWNER, legacy_id)["task_size"])
         self.assertEqual(read_task_size(self.store.get_loop(OWNER, legacy_id), None),
                          TaskSize(1024, 4096, 10, "default"))
@@ -784,10 +846,10 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
             connection.execute("CREATE TABLE evalve_loops (slug text PRIMARY KEY)")
             connection.execute("INSERT INTO evalve_loops VALUES ('pilot')")
         results = race(lambda: migrations.migrate(self.settings), lambda: migrations.migrate(self.settings))
-        self.assertCountEqual(results, [(1, 2, 3, 4, 5, 6, 7, 8), ()])
+        self.assertCountEqual(results, [(1, 2, 3, 4, 5, 6, 7, 8, 9), ()])
         with self.connect() as connection:
             versions = connection.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()
-            self.assertEqual(versions, [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,)])
+            self.assertEqual(versions, [(1,), (2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,)])
             self.assertEqual(connection.execute("SELECT slug FROM evalve_loops").fetchone(), ("pilot",))
 
     def test_upgrade_indexes_existing_loops_across_owners(self):
@@ -797,7 +859,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
             self.assertEqual(migrations.migrate(self.settings), (1,))
         loop_id = self.seed_legacy_loop()
         other = self.seed_legacy_loop(replace(START, owner_account_id="account-2", slug="other"))
-        self.assertEqual(migrations.migrate(self.settings), (2, 3, 4, 5, 6, 7, 8))
+        self.assertEqual(migrations.migrate(self.settings), (2, 3, 4, 5, 6, 7, 8, 9))
         self.assertEqual(migrations.migrate(self.settings), ())
         with self.connect() as connection:
             index, = connection.execute("SELECT pg_get_indexdef('loops_created'::regclass)").fetchone()
@@ -813,7 +875,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         with patch.object(migrations, "MIGRATIONS", migrations.MIGRATIONS[:3]):
             self.assertEqual(migrations.migrate(self.settings), (1, 2, 3))
         loop_id = self.seed_legacy_loop()
-        self.assertEqual(migrations.migrate(self.settings), (4, 5, 6, 7, 8))
+        self.assertEqual(migrations.migrate(self.settings), (4, 5, 6, 7, 8, 9))
         # The store reads and writes the new tables, so it reads the Loop only after the migration.
         self.assertIsNone(self.store.get_loop(OWNER, loop_id)["experiments"][0]["runs"][0]["deadline_at"])
         self.collect_control(loop_id)
@@ -833,7 +895,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
         self.store.record_run_id(OWNER, loop_id, 0, 1, "existing-kitaru-run")
         self.store.add_loop_task(OWNER, loop_id, "b" * 64, experiment=0, run=1)
         self.store.add_loop_task(OWNER, loop_id, "c" * 64, experiment=0, run=1)
-        self.assertEqual(migrations.migrate(self.settings), (5, 6, 7, 8))
+        self.assertEqual(migrations.migrate(self.settings), (5, 6, 7, 8, 9))
         reopened = PostgresStore(self.settings)
         self.assertEqual(reopened.get_run(OWNER, loop_id, 0, 1)["loop_task_start_attempt"], 1)
         self.assertEqual(len(reopened.list_loop_tasks(loop_id)), 3)
@@ -852,7 +914,7 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
                         for table in ("loops", "experiments", "runs")]
 
         before = rows()
-        self.assertEqual(migrations.migrate(self.settings), (7, 8))
+        self.assertEqual(migrations.migrate(self.settings), (7, 8, 9))
         after = rows()
         (loop,), = after[0]
         self.assertIsNone(loop.pop("draft_pr"))

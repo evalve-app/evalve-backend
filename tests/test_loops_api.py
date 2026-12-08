@@ -714,7 +714,7 @@ class OpenApiTest(unittest.TestCase):
         parameters = {p["name"] for p in schema["paths"][LOOPS]["get"]["parameters"]}
         self.assertLessEqual({"agent_id", "status", "owner_account_id", "cursor", "limit"}, parameters)
 
-    def test_each_signed_in_route_declares_both_ways_to_sign_in(self):
+    def test_each_signed_in_route_declares_the_credentials_it_accepts(self):
         schema = create_app(settings()).openapi()
         schemes = schema["components"]["securitySchemes"]
         self.assertEqual((schemes["SessionCookie"]["in"], schemes["SessionCookie"]["name"]), ("cookie", "evalve_session"))
@@ -730,6 +730,8 @@ class OpenApiTest(unittest.TestCase):
                     self.assertEqual(operation["security"], [{"LoopTaskSecret": []}])
                     self.assertEqual((schemes["LoopTaskSecret"]["in"], schemes["LoopTaskSecret"]["name"]),
                                      ("header", "Authorization"))
+                elif "/model-catalog/attempts/" in path:
+                    self.assertEqual(operation["security"], [{"HTTPBearer": []}], path)
                 else:
                     self.assertEqual(operation["security"], both, path)
                     signed_in += 1

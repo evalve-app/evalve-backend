@@ -107,8 +107,8 @@ ONLY_OWNER_RECORDS_DRAFT_PR = (
 def can_drive(caller: Caller, loop: dict | None) -> bool:
     """True when this caller can start a Run of the Loop: a Bearer credential of the Loop owner.
 
-    `loop` is None for the Loop that the call would start, which the caller would own. Read the
-    type of a credential only through this function.
+    `loop` is None for the Loop that the call would start, which the caller would own. Loop routes
+    use this check to decide whether the caller may drive a Loop.
     """
     return caller.kind == "bearer" and (loop is None or loop["owner_account_id"] == caller.id)
 

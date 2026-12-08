@@ -5,10 +5,12 @@ from dataclasses import asdict
 import threading
 from copy import deepcopy
 from datetime import datetime, timezone
+from itertools import count
 from uuid import uuid4
 
 from evalve_backend import loop_rules
 from evalve_backend.store import (
+    CATALOG_ATTEMPT_PRUNE_BATCH, CATALOG_ATTEMPT_RETENTION,
     LIVE_TASK_STATES, LoopStart, RunPlan, RunWorker, StartResult, Store, PollResult, dump_store_json, run_is_open,
     task_accepts,
     validate_task_end, validate_transition,
@@ -34,6 +36,53 @@ class MemoryStore(Store):
         self._draft_pr_write = threading.Lock()
         self._tasks: dict[str, list[dict]] = {}
         self._workers: dict[tuple[str, int, int], list[dict]] = {}
+        self._catalog_lock = threading.Lock()
+        self._catalog_attempts = {}
+        self._catalog_numbers = count(1)
+        self._catalogs = {}
+
+    def begin_model_catalog_attempt(self, version_id, request_id, owner, run_spec_fingerprint,
+                                    binding_revisions, started_at):
+        with self._catalog_lock:
+            cutoff = started_at - CATALOG_ATTEMPT_RETENTION
+            current_numbers = {saved["number"] for saved in self._catalogs.values()}
+            expired = sorted(
+                (key for key, attempt in self._catalog_attempts.items()
+                 if attempt["started_at"] <= cutoff and attempt["number"] not in current_numbers),
+                key=lambda key: (self._catalog_attempts[key]["started_at"], self._catalog_attempts[key]["number"]),
+            )
+            for key in expired[:CATALOG_ATTEMPT_PRUNE_BATCH]:
+                del self._catalog_attempts[key]
+            attempt = self._catalog_attempts.setdefault((version_id, request_id), {
+                "number": next(self._catalog_numbers), "request_id": request_id, "owner_account_id": owner,
+                "run_spec_fingerprint": run_spec_fingerprint, "binding_revisions": deepcopy(binding_revisions),
+                "started_at": started_at, "result_hash": None,
+            })
+            return deepcopy(attempt)
+
+    def get_model_catalog_attempt(self, version_id, request_id):
+        with self._catalog_lock:
+            return deepcopy(self._catalog_attempts.get((version_id, request_id)))
+
+    def get_model_catalog(self, version_id):
+        with self._catalog_lock:
+            return deepcopy(self._catalogs.get(version_id))
+
+    def publish_model_catalog(self, version_id, request_id, attempt_number, result, result_hash, now):
+        with self._catalog_lock:
+            attempt = self._catalog_attempts.get((version_id, request_id))
+            if attempt is None or attempt["number"] != attempt_number:
+                return "missing"
+            if attempt["result_hash"] is not None:
+                return "replayed" if attempt["result_hash"] == result_hash else "conflict"
+            if attempt["started_at"] <= now - CATALOG_ATTEMPT_RETENTION:
+                return "missing"
+            current = self._catalogs.get(version_id)
+            if current is not None and current["number"] > attempt["number"]:
+                return "superseded"
+            attempt["result_hash"] = result_hash
+            self._catalogs[version_id] = deepcopy(attempt) | {"result": deepcopy(result)}
+            return "saved"
 
     def lock_loop(self, loop_id):
         with self._locks_guard:

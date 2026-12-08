@@ -1,4 +1,4 @@
-"""Synchronous Loop storage. Async routes call the store through asyncio.to_thread.
+"""Synchronous Evalve storage. Async routes call the store through asyncio.to_thread.
 
 An omitted owner scope (None) permits shared reads. Every write to a Loop requires the Loop owner.
 A Loop task has no account: its functions take the Loop ID, and a poll proves itself with the hash
@@ -11,10 +11,10 @@ import hashlib
 import hmac
 import json
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal, Protocol
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.rows import dict_row
@@ -103,7 +103,24 @@ class LoopLock(Protocol):
     def release(self) -> None: ...
 
 
+CatalogWrite = Literal["saved", "replayed", "conflict", "superseded", "missing"]
+CATALOG_ATTEMPT_RETENTION = timedelta(days=7)
+CATALOG_ATTEMPT_PRUNE_BATCH = 100
+
+
 class Store(Protocol):
+    def begin_model_catalog_attempt(
+        self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,
+        binding_revisions: dict[str, str | None] | None, started_at: datetime,
+    ) -> dict: ...
+
+    def get_model_catalog_attempt(self, version_id: UUID, request_id: UUID) -> dict | None: ...
+    def get_model_catalog(self, version_id: UUID) -> dict | None: ...
+
+    def publish_model_catalog(
+        self, version_id: UUID, request_id: UUID, attempt_number: int, result: dict, result_hash: str, now: datetime,
+    ) -> CatalogWrite: ...
+
     def lock_loop(self, loop_id: str) -> LoopLock | None:
         """Take the Loop's step lock without waiting. None when another call holds it."""
         ...
@@ -370,6 +387,85 @@ class PostgresStore:
 
     def _connect(self):
         return psycopg.connect(**self._options, row_factory=dict_row)
+
+    def begin_model_catalog_attempt(
+        self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,
+        binding_revisions: dict[str, str | None] | None, started_at: datetime,
+    ) -> dict:
+        with self._connect() as connection:
+            expired = connection.execute("""
+                SELECT a.number FROM model_catalog_attempts a
+                WHERE a.started_at <= %s AND NOT EXISTS (
+                    SELECT 1 FROM model_catalogs c
+                    WHERE c.agent_version_id = a.agent_version_id AND c.attempt_number = a.number
+                )
+                ORDER BY a.started_at, a.number
+                LIMIT %s FOR UPDATE OF a SKIP LOCKED
+            """, (started_at - CATALOG_ATTEMPT_RETENTION, CATALOG_ATTEMPT_PRUNE_BATCH)).fetchall()
+            if expired:
+                # Recheck the current catalog after locking candidates. A publication could
+                # have made an attempt current after the earlier statement's snapshot.
+                connection.execute("""
+                    DELETE FROM model_catalog_attempts a WHERE a.number = ANY(%s) AND NOT EXISTS (
+                        SELECT 1 FROM model_catalogs c
+                        WHERE c.agent_version_id = a.agent_version_id AND c.attempt_number = a.number
+                    )
+                """, ([attempt["number"] for attempt in expired],))
+            connection.execute("""
+                INSERT INTO model_catalog_attempts (
+                    agent_version_id, request_id, owner_account_id, run_spec_fingerprint,
+                    binding_revisions, started_at
+                ) VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (agent_version_id, request_id) DO NOTHING
+            """, (version_id, request_id, owner, run_spec_fingerprint,
+                  _jsonb(binding_revisions) if binding_revisions is not None else None, started_at))
+            return connection.execute("""
+                SELECT * FROM model_catalog_attempts WHERE agent_version_id = %s AND request_id = %s
+            """, (version_id, request_id)).fetchone()
+
+    def get_model_catalog_attempt(self, version_id: UUID, request_id: UUID) -> dict | None:
+        with self._connect() as connection:
+            return connection.execute("""
+                SELECT * FROM model_catalog_attempts WHERE agent_version_id = %s AND request_id = %s
+            """, (version_id, request_id)).fetchone()
+
+    def get_model_catalog(self, version_id: UUID) -> dict | None:
+        with self._connect() as connection:
+            return connection.execute("""
+                SELECT a.run_spec_fingerprint, a.binding_revisions, a.started_at, c.result
+                FROM model_catalogs c JOIN model_catalog_attempts a
+                    ON a.agent_version_id = c.agent_version_id AND a.number = c.attempt_number
+                WHERE c.agent_version_id = %s
+            """, (version_id,)).fetchone()
+
+    def publish_model_catalog(
+        self, version_id: UUID, request_id: UUID, attempt_number: int, result: dict, result_hash: str, now: datetime,
+    ) -> CatalogWrite:
+        with self._connect() as connection:
+            attempt = connection.execute("""
+                SELECT number, result_hash, started_at FROM model_catalog_attempts
+                WHERE agent_version_id = %s AND request_id = %s AND number = %s FOR UPDATE
+            """, (version_id, request_id, attempt_number)).fetchone()
+            if attempt is None:
+                return "missing"
+            if attempt["result_hash"] is not None:
+                return "replayed" if attempt["result_hash"] == result_hash else "conflict"
+            if attempt["started_at"] <= now - CATALOG_ATTEMPT_RETENTION:
+                return "missing"
+            # The upsert locks the current catalog and compares attempt numbers in the same transaction.
+            saved = connection.execute("""
+                INSERT INTO model_catalogs (agent_version_id, attempt_number, result)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (agent_version_id) DO UPDATE
+                    SET attempt_number = excluded.attempt_number, result = excluded.result
+                    WHERE model_catalogs.attempt_number < excluded.attempt_number
+            """, (version_id, attempt["number"], _jsonb(result)))
+            if not saved.rowcount:
+                return "superseded"
+            connection.execute("""
+                UPDATE model_catalog_attempts SET result_hash = %s WHERE number = %s
+            """, (result_hash, attempt["number"]))
+            return "saved"
 
     def lock_loop(self, loop_id: str) -> LoopLock | None:
         key = loop_lock_key(loop_id)

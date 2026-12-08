@@ -187,6 +187,8 @@ class LoopTaskPollTest(unittest.TestCase):
     def test_the_secret_gets_401_on_each_other_route(self):
         self.add_task()
         detail = f"{LOOPS}/{self.loop_id}"
+        catalog = "/evalve/v1/agent-versions/690c52c4-1ba8-4594-9680-719f51875024/model-catalog"
+        attempt = f"{catalog}/attempts/d49ce32d-f85f-4bc8-85c2-385cf7b505b0"
         requests = [
             ("GET", "/evalve/v1/me", {}), ("GET", LOOPS, {}), ("GET", detail, {}), ("GET", f"{detail}/report", {}),
             ("GET", f"{LOOPS}/baseline-preview", {}),
@@ -195,6 +197,7 @@ class LoopTaskPollTest(unittest.TestCase):
             ("POST", f"{detail}/cancel", {}),
             ("PUT", f"{detail}/draft-pr", {"json": {}}),
             ("POST", "/evalve/v1/agent-images/push-credential", {}),
+            ("GET", catalog, {}), ("PUT", attempt, {}), ("PUT", f"{attempt}/result", {"json": {}}),
         ]
         paths = {path for path, operations in self.api.app.openapi()["paths"].items() if path != "/evalve/health"}
         # Each route of the API is in the list, except the poll route itself.
