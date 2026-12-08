@@ -9,6 +9,7 @@ from uuid import uuid4
 import httpx
 
 from evalve_mcp.draft_pr import draft_pr_instruction, wants_draft_pr
+from evalve_mcp.loop_text import rigor_and_target_lines
 
 # The backend runs the preflight and starts a run before it answers a start or a proposal.
 # The 60 seconds is an estimate with no measurement.
@@ -97,15 +98,18 @@ class Backend:
             text = (await self._send("GET", f"/v1/loops/{_segment(loop_id)}")).text
         except BackendError as error:
             return self._with_warning(str(error))
-        instruction = await self._draft_pr_instruction(text)
-        # The JSON stays as the backend sent it. The instruction comes after it.
-        return self._with_warning(text if instruction is None else f"{text}\n\n{instruction}")
+        status = _json_object(text)
+        if status is None:
+            return self._with_warning(text)
+        # The JSON stays as the backend sent it, so a coding agent that reads the JSON reads what the backend sent.
+        lines = "\n".join(rigor_and_target_lines(status))
+        parts = [text, lines, await self._draft_pr_instruction(status)]
+        return self._with_warning("\n\n".join(part for part in parts if part))
 
-    async def _draft_pr_instruction(self, text: str) -> str | None:
+    async def _draft_pr_instruction(self, status: dict) -> str | None:
         """The instruction for the Loop owner, or None. A status that the MCP cannot read or check has none."""
         try:
-            status = json.loads(text)
-            if not isinstance(status, dict) or not wants_draft_pr(status):
+            if not wants_draft_pr(status):
                 return None
             # The last check, because it can need a call. The backend refuses the report of another account.
             if status["owner_account_id"] != await self._caller_account_id():
@@ -194,6 +198,15 @@ def _accepted(response: httpx.Response, hints: dict[int, str]) -> httpx.Response
     if response.status_code == 401:
         raise BackendError(BAD_KEY)
     raise BackendError(" ".join(filter(None, (_detail(response), hints.get(response.status_code)))))
+
+
+def _json_object(text: str) -> dict | None:
+    """Return None for a text that is not a JSON object, because only a Loop status gets the added lines."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _segment(value: str) -> str:

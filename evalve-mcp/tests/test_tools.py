@@ -52,13 +52,30 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(first)
         self.assertEqual(first, second)
 
-    async def test_start_omits_n_and_target_so_the_backend_can_choose_n(self):
-        body = {key: value for key, value in START.items() if key not in ("n", "k")}
-        fake = FakeBackend(answer(201))
+    async def test_start_sends_the_rigor_and_target_fields_unchanged_and_omits_each_one_not_given(self):
+        fields = ("rigor", "improvement_over_control", "n", "k", "target")
+        bare = {key: value for key, value in START.items() if key not in fields}
+        given = [
+            {"rigor": "high", "n": 7, "k": 1, "improvement_over_control": "0.250000000000000001"},
+            {"rigor": "low", "improvement_over_control": 0.75},
+            {"target": "0.9"},
+        ]
+        fake = FakeBackend(answer(201), *(answer(201) for _ in given))
         async with session(fake) as client:
-            result = await client.call_tool("evalve_loop_start", body)
-        self.assertFalse(result.isError)
-        self.assertEqual(fake.bodies(), [body | {"k": 3, "allow_live_tools": False, "draft_pr": False}])
+            for fields in ({}, *given):
+                result = await client.call_tool("evalve_loop_start", bare | fields)
+                self.assertFalse(result.isError, text(result))
+        defaults = {"allow_live_tools": False, "draft_pr": False}
+        self.assertEqual(fake.bodies(), [bare | defaults, *(bare | fields | defaults for fields in given)])
+
+    async def test_start_refuses_a_rigor_that_is_not_low_medium_or_high_with_no_request(self):
+        fake = FakeBackend()
+        async with session(fake) as client:
+            for rigor in ("Medium", "extreme", 2):
+                with self.subTest(rigor=rigor):
+                    result = await client.call_tool("evalve_loop_start", START | {"rigor": rigor})
+                    self.assertTrue(result.isError)
+        self.assertEqual(fake.requests, [])
 
     async def test_start_sends_the_opt_in_to_a_draft_pr(self):
         fake = FakeBackend(answer(201))
@@ -255,6 +272,45 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
                 for phrase in ("idle limit", "moves a running loop forward"):
                     self.assertNotIn(phrase, description)
                 self.assertNotRegex(description, r"\bcases?\b")
+
+    async def test_the_start_description_tells_the_coding_agent_to_ask_for_a_rigor_and_report_the_target_rule(self):
+        async with session(FakeBackend()) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        for words in (
+            "ask the Teammate for a Rigor", "recommend Medium", "Do not ask for `n`, `k` or a Target",
+            "`worst_case.runs`", "the `n` and `k` that Preflight resolved",
+            "Target: Control + 50% of the shortfall from 100%",
+        ):
+            self.assertIn(words, tools["evalve_loop_start"].description)
+
+    async def test_the_start_parameters_say_that_n_k_and_target_override_the_rigor_and_the_rule(self):
+        async with session(FakeBackend()) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        properties = tools["evalve_loop_start"].inputSchema["properties"]
+        self.assertEqual(properties["rigor"]["anyOf"][0]["enum"], ["low", "medium", "high"])
+        for words in ("k = 1", "the default, k = 2", "k = 3"):
+            self.assertIn(words, properties["rigor"]["description"])
+        for name in ("n", "k"):
+            self.assertIn("Overrides the", properties[name]["description"])
+        self.assertIn("overrides the rule; do not give it together with `improvement_over_control`",
+                      properties["target"]["description"])
+        self.assertIn("0.5 by default", properties["improvement_over_control"]["description"])
+
+    async def test_no_tool_text_says_the_target_defaults_to_100_percent(self):
+        for tool, words in (await self.tool_texts()).items():
+            with self.subTest(tool=tool):
+                for phrase in ("defaults to 100%", "uses 1.0", "fixed target", "the fixed mean"):
+                    self.assertNotIn(phrase, words)
+
+    async def test_no_tool_text_calls_the_shortfall_a_gap(self):
+        for tool, words in (await self.tool_texts()).items():
+            with self.subTest(tool=tool):
+                self.assertNotRegex(words, r"\bgap\b")
+
+    async def tool_texts(self) -> dict[str, str]:
+        async with session(FakeBackend()) as client:
+            tools = (await client.list_tools()).tools
+        return {tool.name: (tool.description + json.dumps(tool.inputSchema)).lower() for tool in tools}
 
     async def test_start_advertises_the_pre_start_baseline_check_to_the_coding_agent(self):
         async with session(FakeBackend()) as client:

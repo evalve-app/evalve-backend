@@ -1,0 +1,62 @@
+"""The Rigor and the Target lines that evalve_loop_status adds after the backend JSON."""
+
+import json
+import unittest
+
+from helpers import FakeBackend, answer, session, text
+
+SETUP = {"name": "Refund policy", "rigor": "medium", "n": 5, "k": 2, "improvement_over_control": "0.5",
+         "effective_target": None}
+RUNNING = {"loop_id": "loop-1", "status": "running", "setup": SETUP,
+           "experiments": [{"number": 0, "change": "Control", "mean": None}]}
+
+
+def scored(mean: str, effective_target: str, **setup) -> dict:
+    return RUNNING | {"setup": SETUP | {"effective_target": effective_target} | setup,
+                      "experiments": [{"number": 0, "change": "Control", "mean": mean}]}
+
+
+async def status_lines(status: dict) -> list[str]:
+    async with session(FakeBackend(answer(body=status))) as client:
+        reply = text(await client.call_tool("evalve_loop_status", {"loop_id": "loop-1"}))
+    body, lines = reply.split("\n\n", 1)
+    assert json.loads(body) == status, "the backend JSON comes first, with no change"
+    return lines.split("\n")
+
+
+class StatusRigorAndTargetTest(unittest.IsolatedAsyncioTestCase):
+    async def test_before_the_control_experiment_is_scored_the_target_is_the_rule(self):
+        self.assertEqual(await status_lines(RUNNING), [
+            "Rigor: Medium (n 5, k 2)",
+            "Target: Control + 50% of the shortfall, set after the Control Experiment",
+        ])
+
+    async def test_after_the_control_experiment_is_scored_the_target_is_the_number_with_the_rule(self):
+        self.assertEqual(await status_lines(scored("0.6200", "0.81")), [
+            "Rigor: Medium (n 5, k 2)", "Target: 81% (Control 62% + 50% of the shortfall)",
+        ])
+        lines = await status_lines(scored("0.1000", "0.78", improvement_over_control="0.75", rigor="high", n=10, k=3))
+        self.assertEqual(lines, ["Rigor: High (n 10, k 3)", "Target: 78% (Control 10% + 75% of the shortfall)"])
+
+    async def test_the_control_mean_in_the_target_is_rounded_to_hundredths_half_up_as_the_backend_does(self):
+        lines = await status_lines(scored("0.6250", "0.82"))
+        self.assertEqual(lines[1], "Target: 82% (Control 63% + 50% of the shortfall)")
+
+    async def test_an_absolute_target_says_absolute(self):
+        setup = SETUP | {"rigor": "low", "n": 3, "k": 1, "target": "0.9", "improvement_over_control": None,
+                         "effective_target": "0.9"}
+        self.assertEqual(await status_lines(RUNNING | {"setup": setup}), [
+            "Rigor: Low (n 3, k 1)", "Target: 90% (absolute)",
+        ])
+        setup |= {"target": "0.875", "effective_target": "0.875"}
+        self.assertEqual((await status_lines(RUNNING | {"setup": setup}))[1], "Target: 87.5% (absolute)")
+
+    async def test_a_loop_stored_before_rigor_keeps_its_absolute_target_of_100_percent(self):
+        setup = {"name": "Refund policy", "n": 5, "k": 3, "target": "1.0"}
+        self.assertEqual(await status_lines(RUNNING | {"setup": setup}), [
+            "Rigor: not recorded (n 5, k 3)", "Target: 100% (absolute)",
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

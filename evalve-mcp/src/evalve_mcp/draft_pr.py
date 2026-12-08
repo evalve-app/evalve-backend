@@ -4,6 +4,8 @@ The MCP makes no GitHub call and runs no `git` or `gh`. The coding agent does th
 result with `evalve_loop_record_draft_pr`.
 """
 
+from evalve_mcp.loop_text import target_text
+
 STEPS = """\
 Do these steps in this order.
 1. Work in the checkout of the agent repo. Do not change the Teammate's current branch or uncommitted work. For example, use `git worktree`.
@@ -149,7 +151,8 @@ def _body(status, setup, winner, experiments, control, agent_name, model, prompt
         "  " + ", ".join(sessions),
         "**Evaluators:** " + (", ".join(evaluators) or "none"),
         f"**Result:** Winner is Experiment {winner['experiment']}. Mean pass^k: Control Experiment "
-        f"{control.get('mean')}, Winner {winner.get('mean')}. Target: {setup.get('target')}."
+        f"{control.get('mean')}, Winner {winner.get('mean')}. "
+        f"{target_text(status) or 'Target: not recorded in the Loop status'}."
         + (f" The Winner also changed the model to `{model}`; this PR does not." if model and prompt_changed else ""),
         "**Prompt change:** WRITE a short summary of the change from the Control prompt to the winning prompt.",
         "**Loop narrative:** these lines, then WRITE a few sentences about how the Loop went:",
