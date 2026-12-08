@@ -10,6 +10,7 @@ import time
 
 import psycopg
 import uvicorn
+from genai_prices import UpdatePrices
 
 from evalve_backend import database, setup_database
 from evalve_backend.app import create_app
@@ -17,6 +18,7 @@ from evalve_backend.migrations import migrate
 from evalve_backend.settings import Settings, SettingsError
 
 logger = logging.getLogger("evalve_backend")
+PRICE_REFRESH_SECONDS = 24 * 60 * 60
 
 
 def wait_for_database(settings: Settings, timeout: float, sleep=time.sleep, clock=time.monotonic) -> None:
@@ -65,7 +67,9 @@ def main() -> int:
         return 1
     if applied:
         logger.info("Applied database schema versions: %s.", ", ".join(map(str, applied)))
-    uvicorn.run(create_app(settings), host=settings.host, port=settings.port)
+    app = create_app(settings)
+    with UpdatePrices(update_interval=PRICE_REFRESH_SECONDS):
+        uvicorn.run(app, host=settings.host, port=settings.port)
     return 0
 
 

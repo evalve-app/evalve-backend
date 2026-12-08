@@ -52,6 +52,14 @@ class LoopSettings(Input):
     name: Nonempty
     cohort_version_id: Nonempty
     evaluators: list[Evaluator]
+    judge_models: dict[str, Nonempty] | None = Field(default=None, description=(
+        "Judge model IDs keyed by selected evaluator reference. The coding agent fills these in from the evaluator configs."
+    ))
+    judge_estimate_usd: Money | None = Field(
+        default=None, description=(
+            "Fixed cost in USD per evaluation for a Judge whose model is unknown or has no price in the catalog."
+        ),
+    )
     tool_policy: ToolPolicy
     allowed_changes: list[ChangeType]
     allowed_models: list[Nonempty]
@@ -192,6 +200,8 @@ class RunResult(BaseModel):
     missing_session_ids: list[str]
     kitaru_cost_usd: Decimal = Field(description="Known model-call costs supplied by Kitaru.")
     repriced_cost_usd: Decimal = Field(description="Model-call costs calculated by the backend from recorded usage.")
+    judge_estimate_usd: Decimal = Field(default=Decimal(0), description="Estimated Judge cost for this Run.")
+    judge_cost_unknown: list[str] = Field(default_factory=list, description="Evaluator references with unknown Judge cost.")
     recorded_cost_usd: Decimal
     cost_usd: Decimal = Field(description="Run cost before any budget adjustment for incomplete cost or scoring.")
     cost_incomplete: bool
@@ -389,6 +399,8 @@ class Spend(BaseModel):
     recorded_usd: Decimal
     accounted_usd: Decimal
     repriced_usd: Decimal = Field(description="Model-call costs calculated by the backend across collected Runs.")
+    judge_estimate_usd: Decimal = Field(default=Decimal(0), description="Estimated Judge cost across collected Runs.")
+    judge_cost_unknown: list[str] = Field(default_factory=list, description="Evaluator references with unknown Judge cost across collected Runs.")
     budget_usd: Decimal
 
 
@@ -553,7 +565,14 @@ class LoopDetail(LoopSummary):
     winner: WinningChange | None
     best_experiment: BestExperiment | None = Field(description=BEST_EXPERIMENT)
     no_experiment_did_better: bool = Field(description=NO_EXPERIMENT_DID_BETTER)
-    warnings: list[str] = Field(default_factory=list, description=WORKER_WARNINGS)
+    warnings: list[str] = Field(
+        default_factory=list, description=(
+            "Warnings to show the person. The Loop continues. Two kinds: (1) each live worker outside this Loop "
+            "that can take its tasks (sc-578), none when the Loop has ended, when the executor is not `fargate`, "
+            "or when the worker list could not be read; (2) each evaluator whose Judge cost is unknown at "
+            "Preflight or in a collected Run, counted as $0 (sc-699)."
+        ),
+    )
     source_commit: str | None = Field(default=None, description=(
         "The commit that the pinned agent version was built from: 40 hexadecimal characters. Null when the agent "
         "version records no valid commit, and for a Loop that was stored before this field."
@@ -572,8 +591,8 @@ class WorstCase(BaseModel):
     runs: int = Field(description="Maximum complete Runs: n * (1 + 2 * max_experiments). Incomplete retries do not count.")
     estimated_cost_usd: Decimal = Field(
         description="Planning estimate: runs times the initial Control Run estimate, independent of the budget. "
-        "The Control estimate uses recorded costs after filling missing model-call prices. "
-        "Excludes incomplete retries, AWS infrastructure and LLM judge costs. Later prompts and models can cost more.",
+        "The Control estimate uses recorded costs after filling missing model-call prices and includes the Judge cost estimate. "
+        "Excludes incomplete retries and AWS infrastructure. Later prompts and models can cost more.",
     )
 
 

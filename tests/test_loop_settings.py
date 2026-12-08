@@ -49,6 +49,22 @@ class LoopSettingsTest(unittest.TestCase):
         self.assertEqual(reply.status_code, 201, reply.text)
         self.assertEqual(reply.json()["setup"]["n"], 7)
 
+    def test_judge_settings_are_saved_and_returned(self):
+        judge_models = {"policy@1": "custom-judge"}
+        reply = self.start(START | {"judge_models": judge_models, "judge_estimate_usd": "0.0020"})
+        self.assertEqual(reply.status_code, 201, reply.text)
+        detail = reply.json()
+        saved = self.store.get_loop(None, detail["loop_id"])
+        for settings in (detail["setup"], saved["config"]):
+            self.assertEqual(settings["judge_models"], judge_models)
+            self.assertEqual(settings["judge_estimate_usd"], "0.002")
+
+    def test_judge_model_for_unselected_evaluator_is_refused(self):
+        reply = self.start(START | {"judge_models": {"other@1": "custom-judge"}})
+        self.assertEqual(reply.status_code, 422, reply.text)
+        self.assertIn("other@1", reply.json()["detail"])
+        self.assertEqual(len(self.kitaru.requests), 1)
+
     def test_k_larger_than_an_explicit_n_is_refused_before_preflight(self):
         reply = self.start(START | {"n": 2, "k": 3})
         self.assertEqual(reply.status_code, 422, reply.text)

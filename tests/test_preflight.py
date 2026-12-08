@@ -14,7 +14,7 @@ from evalve_backend.preflight import preflight, run_spec_hash
 from fake_kitaru import (
     AGENT_ID, AGENT_VERSION_ID, COHORT_VERSION_ID, EVALUATOR_ID, EVALUATOR_VERSION_ID, FakeKitaru,
 )
-from helpers import KITARU_URL, TOKEN
+from helpers import KITARU_URL, REFRESHED_JUDGE, TOKEN, refreshed_catalog
 
 AUTHORIZATION = f"Bearer {TOKEN}"
 ACCOUNT = Account(id="account-1", name="jack")
@@ -44,6 +44,7 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(message, str(caught.exception))
 
     async def test_a_runnable_setup_is_stored_with_the_first_run(self):
+        self.kitaru.evaluators[EVALUATOR_ID]["provider"] = "custom"
         prepared = await self.run_preflight()
         checked = prepared.preflight
         self.assertEqual(prepared.agent_id, AGENT_ID)
@@ -52,6 +53,7 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(checked["members"], {"recorded-1": "Case 1", "recorded-2": "Case 2"})
         self.assertEqual(checked["member_order"], ["recorded-1", "recorded-2"])
         self.assertEqual(checked["evaluators"], ["policy@1"])
+        self.assertEqual(checked["evaluator_providers"], {"policy@1": "custom"})
         self.assertEqual(checked["evaluator_specs"], [{
             "evaluator": "policy", "version": 1, "version_id": EVALUATOR_VERSION_ID,
             "params": {"strict": True}, "connection_id": None,
@@ -62,6 +64,27 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         plan = prepared.first_run
         self.assertEqual((plan.estimated_cost_usd, plan.cohort_version_id, plan.agent_version_id),
                          (Decimal("0.10"), COHORT_VERSION_ID, AGENT_VERSION_ID))
+
+    async def test_judge_cost_is_added_to_the_control_estimate(self):
+        prepared = await self.run_preflight(judge_models={"policy@1": "gpt-4o"})
+        self.assertGreater(prepared.first_run.estimated_cost_usd, Decimal("0.10"))
+        self.assertEqual(prepared.preflight["judge_cost_unknown"], [])
+
+    async def test_unpriced_judge_keeps_the_control_estimate_and_records_its_reference(self):
+        prepared = await self.run_preflight(judge_models={"policy@1": "unknown-model"})
+        self.assertEqual(prepared.first_run.estimated_cost_usd, Decimal("0.10"))
+        self.assertEqual(prepared.preflight["judge_cost_unknown"], ["policy@1"])
+        self.assertEqual(prepared.preflight["warnings"], [
+            "Judge cost unknown for evaluator policy@1: counted as $0. Give `judge_models` or `judge_estimate_usd`.",
+        ])
+
+    async def test_judge_is_priced_from_the_refreshed_catalog(self):
+        before = await self.run_preflight(judge_models={"policy@1": REFRESHED_JUDGE})
+        self.assertEqual(before.preflight["judge_cost_unknown"], ["policy@1"])
+        with refreshed_catalog():
+            after = await self.run_preflight(judge_models={"policy@1": REFRESHED_JUDGE})
+        self.assertEqual(after.preflight["judge_cost_unknown"], [])
+        self.assertGreater(after.first_run.estimated_cost_usd, before.first_run.estimated_cost_usd)
 
     async def test_rigor_defaults_and_independent_overrides(self):
         for settings, expected in (

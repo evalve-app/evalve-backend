@@ -20,11 +20,14 @@ from botocore.exceptions import ReadTimeoutError
 from botocore.stub import ANY, Stubber
 
 from evalve_backend import loop_rules
+from evalve_backend.executor import RunEvidence
 from evalve_backend.loop_steps import StepUnavailable
 from evalve_backend.loop_tasks import hash_secret
+from evalve_backend.pricing import judge_cost
 from evalve_backend.settings import FargateSettings
-from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, FakeKitaru
-from helpers import TOKEN, client
+from evalve_backend.steps import _run_judge_cost
+from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, EVALUATOR_ID, FakeKitaru
+from helpers import REFRESHED_JUDGE, TOKEN, client, refreshed_catalog
 from memory_store import MemoryStore
 
 LOOPS = "/evalve/v1/loops"
@@ -1254,6 +1257,15 @@ class RestartSafetyTest(StepsTest):
         self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["run_status"], "missing")
         self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 2)
 
+    def test_a_run_that_is_gone_keeps_the_preflight_judge_warning(self):
+        # Nothing was priced for the missing Run, so the warning from Preflight stays.
+        loop_id = self.started(judge_models={"policy@1": "unknown-model"})
+        del self.kitaru.runs[self.latest_run()]
+        detail = self.status(loop_id)
+        self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["run_status"], "missing")
+        self.assertIn("Judge cost unknown for evaluator policy@1: counted as $0. Give `judge_models` or "
+                      "`judge_estimate_usd`.", detail["warnings"])
+
     def test_a_changed_run_spec_fails_the_loop(self):
         loop_id = self.started()
         self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["OPENAI_MODEL"] = "gpt-other"
@@ -1590,7 +1602,105 @@ class SafetyLimitTest(StepsTest):
         self.assertEqual((Decimal(spend["recorded_usd"]), Decimal(spend["accounted_usd"])), (Decimal(0), Decimal("0.10")))
 
 
+class RunJudgeCostTest(unittest.TestCase):
+    def test_only_judge_evaluations_of_result_sessions_are_charged(self):
+        evidence = RunEvidence(
+            replays=[{"result_session_id": "replay-result"}],
+            evaluations=[
+                {"session_id": "replay-result", "evaluator_version_id": version}
+                for version in ("judge", "unknown", "deterministic")
+            ] + [{"session_id": "other", "evaluator_version_id": "judge"}],
+            sessions={"replay-result": {"tokens": {"input_tokens": 100, "output_tokens": 25}, "llm_call_count": 1}},
+        )
+        state = {
+            "config": {"judge_models": {"judge@1": "gpt-4o", "unknown@1": "unknown-model"}},
+            "preflight": {},
+            "evaluators": [{"evaluator": name, "version": 1, "version_id": name}
+                           for name in ("judge", "unknown", "deterministic")],
+        }
+        estimate, unknown, evaluated = _run_judge_cost(evidence, state)
+        self.assertEqual(unknown, ["unknown@1"])
+        self.assertEqual(evaluated, ["deterministic@1", "judge@1", "unknown@1"])
+        # One evaluator task can write several named results for a session: the Judge ran once.
+        evidence.evaluations.append({"session_id": "replay-result", "evaluator_version_id": "judge"})
+        self.assertEqual(_run_judge_cost(evidence, state), (estimate, ["unknown@1"], evaluated))
+        evidence.evaluations.pop()
+        with patch("evalve_backend.steps.judge_cost", return_value=Decimal("0.1")) as cost:
+            _run_judge_cost(evidence, state)
+        self.assertEqual(cost.call_count, 3)
+        self.assertGreater(estimate, 0)
+
+
 class ModelSpendTest(StepsTest):
+    def test_unknown_judge_warns_at_start_and_after_collection(self):
+        warning = "Judge cost unknown for evaluator policy@1: counted as $0. Give `judge_models` or `judge_estimate_usd`."
+        reply = self.start({"judge_models": {"policy@1": "unknown-model"}})
+        self.assertEqual(reply.status_code, 201, reply.text)
+        self.assertIn(warning, reply.json()["warnings"])
+        self.finish("pass", cost="0.02")
+        detail = self.status(reply.json()["loop_id"])
+        self.assertEqual(detail["warnings"].count(warning), 1)
+        self.assertEqual(detail["spend"]["judge_cost_unknown"], ["policy@1"])
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["judge_cost_unknown"], ["policy@1"])
+
+    def test_collect_adds_judge_estimates_to_accounted_spend(self):
+        # policy@1 is a Judge; tone@1 has no provider and no model, so it is deterministic and costs $0.
+        config = {"judge_models": {"policy@1": "gpt-4o"}}
+        loop_id = self.started(**TWO_EVALUATORS, **config)
+        run_id = self.latest_run()
+        self.finish("pass", cost="0.02")
+        detail = self.status(loop_id)
+        result = self.stored(loop_id)["experiments"][0]["runs"][0]["result"]
+        judge_estimate = Decimal(result["judge_estimate_usd"])
+        self.assertGreater(judge_estimate, 0)
+        policy_only = sum(judge_cost(session, {"ref": "policy@1", "provider": None}, None, config)
+                          for session in self.kitaru.sessions.values() if session.get("experiment_run_id") == run_id)
+        self.assertEqual(judge_estimate, policy_only)
+        self.assertEqual(result["judge_cost_unknown"], [])
+        self.assertEqual(Decimal(result["cost_usd"]), Decimal(result["recorded_cost_usd"]) + judge_estimate)
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal(result["cost_usd"]))
+
+    def test_collect_prices_judges_from_the_refreshed_catalog(self):
+        loop_id = self.started(judge_models={"policy@1": REFRESHED_JUDGE})
+        self.finish("pass", cost="0.02")
+        with refreshed_catalog():
+            detail = self.status(loop_id)
+        result = self.stored(loop_id)["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["judge_cost_unknown"], [])
+        self.assertGreater(Decimal(result["judge_estimate_usd"]), 0)
+        self.assertEqual(detail["spend"]["judge_cost_unknown"], [])
+        # Preflight could not price policy@1, but the collected Run could: no warning is left.
+        self.assertFalse([warning for warning in detail["warnings"] if warning.startswith("Judge cost unknown")])
+
+    def test_a_judge_that_wrote_no_result_keeps_its_preflight_warning(self):
+        # Both Judges are unknown at Preflight. After the refresh, tone@1 is priced, but policy@1 failed before
+        # writing a result: only policy@1 keeps its warning.
+        judges = {"policy@1": REFRESHED_JUDGE, "tone@1": REFRESHED_JUDGE}
+        loop_id = self.started(**TWO_EVALUATORS, judge_models=judges)
+        self.kitaru.finish(self.latest_run(), "pass", results={(0, "policy"): [], (1, "policy"): []})
+        with refreshed_catalog():
+            detail = self.status(loop_id)
+        warnings = [warning for warning in detail["warnings"] if warning.startswith("Judge cost unknown")]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("policy@1", warnings[0])
+
+    def test_a_typesafe_judge_keeps_the_jev_model_chosen_at_preflight(self):
+        # policy@1 is a TypeSafe Judge with no model: Preflight picks the newest jev model and the Loop keeps it,
+        # even after a refreshed catalog lists a newer one.
+        self.kitaru.evaluators[EVALUATOR_ID]["provider"] = "typesafe"
+        loop_id = self.started()
+        self.assertEqual(self.stored(loop_id)["preflight"]["judge_default_models"], {"policy@1": "jev-1.14.0"})
+        run_id = self.latest_run()
+        self.finish("pass", cost="0.02")
+        with refreshed_catalog():
+            self.status(loop_id)
+        result = self.stored(loop_id)["experiments"][0]["runs"][0]["result"]
+        evaluator = {"ref": "policy@1", "provider": "typesafe"}
+        at_preflight = sum(judge_cost(session, evaluator, None, {})
+                           for session in self.kitaru.sessions.values() if session.get("experiment_run_id") == run_id)
+        self.assertEqual(Decimal(result["judge_estimate_usd"]), at_preflight)
+
     def set_model_calls(self, *calls):
         session_ids = [session_id for session_id, session in self.kitaru.sessions.items()
                        if session.get("experiment_run_id") == self.latest_run()]

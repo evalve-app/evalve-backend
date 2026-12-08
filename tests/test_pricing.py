@@ -1,11 +1,131 @@
 import unittest
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from evalve_backend.pricing import MODEL_PRICES, fill_session_cost, price_call
+import httpx2
+from genai_prices import UpdatePrices, update_prices
+from genai_prices.data_snapshot import get_snapshot
+
+from evalve_backend.__main__ import PRICE_REFRESH_SECONDS, main
+from evalve_backend.pricing import MODEL_PRICES, fill_session_cost, judge_cost, judge_model, judge_tokens, price_call
+from helpers import REFRESHED_JUDGE, refreshed_catalog
 
 TOKENS = {"input_tokens": 1_000, "output_tokens": 100, "cached_input_tokens": 200}
 CALL = {"node_type": "llm_call", "model": "gpt-4o", "model_provider": "openai", "tokens": TOKENS}
+
+
+class PriceRefreshTest(unittest.TestCase):
+    def test_backend_starts_a_daily_updater_and_stops_it_on_exit(self):
+        settings = SimpleNamespace(host="127.0.0.1", port=8100)
+        with (
+            patch("sys.argv", ["evalve-backend"]),
+            patch("evalve_backend.__main__.Settings.from_environment", return_value=settings),
+            patch("evalve_backend.__main__.wait_for_database"),
+            patch("evalve_backend.__main__.migrate", return_value=[]),
+            patch("evalve_backend.__main__.create_app") as create_app,
+            patch("evalve_backend.__main__.UpdatePrices") as update_prices,
+            patch("evalve_backend.__main__.uvicorn.run") as serve,
+        ):
+            updater = update_prices.return_value
+            serve.side_effect = lambda *args, **kwargs: updater.__enter__.assert_called_once()
+            self.assertEqual(main(), 0)
+        update_prices.assert_called_once_with(update_interval=86_400)
+        serve.assert_called_once_with(create_app.return_value, host=settings.host, port=settings.port)
+        updater.__exit__.assert_called_once_with(None, None, None)
+
+
+class OfflineUpdate(UpdatePrices):
+    """The real background updater, with a price server that cannot be reached."""
+
+    def fetch(self):
+        raise httpx2.ConnectError("price server unreachable")
+
+
+class PriceRefreshFailureTest(unittest.TestCase):
+    evaluator = {"ref": "policy@1", "provider": "typesafe"}
+
+    def fail_one_fetch(self):
+        updater = OfflineUpdate(update_interval=PRICE_REFRESH_SECONDS)
+        with self.assertLogs("genai-prices", "ERROR"), updater:
+            with self.assertRaises(httpx2.ConnectError):
+                updater.wait(timeout=5)
+            thread = update_prices._shared_updater.thread
+        if thread is not None:
+            thread.join(timeout=5)
+
+    def test_a_failed_fetch_keeps_the_bundled_catalog(self):
+        bundled = get_snapshot()
+        self.fail_one_fetch()
+        self.assertIs(get_snapshot(), bundled)
+        self.assertEqual(judge_model(self.evaluator, None, {}), "jev-1.14.0")
+        self.assertIsNotNone(price_call("gpt-4o", "openai", TOKENS))
+
+    def test_a_failed_fetch_keeps_the_last_successful_catalog(self):
+        with refreshed_catalog() as fetched:
+            self.fail_one_fetch()
+            self.assertIs(get_snapshot(), fetched)
+            self.assertEqual(judge_model(self.evaluator, None, {}), REFRESHED_JUDGE)
+            self.assertGreater(judge_cost({}, self.evaluator, None, {}), 0)
+
+
+class JudgePricingTest(unittest.TestCase):
+    evaluator = {"ref": "policy@1", "provider": "typesafe"}
+
+    def test_model_override_then_configured_model_then_newest_priced_jev(self):
+        models = [
+            SimpleNamespace(id=model_id, prices=prices)
+            for model_id, prices in (
+                ("jev-1.9.0", True), ("jev-1.14.0", True), ("jev-2.0.0", False), ("jev-latest", True)
+            )
+        ]
+        snapshot = SimpleNamespace(providers=[SimpleNamespace(id="typesafe", models=models)])
+        with patch("evalve_backend.pricing.get_snapshot", return_value=snapshot):
+            self.assertEqual(judge_model(self.evaluator, {"model": "configured"}, {
+                "judge_models": {"policy@1": "override"},
+            }), "override")
+            self.assertEqual(judge_model(self.evaluator, {"model": "configured"}, {}), "configured")
+            self.assertEqual(judge_model(self.evaluator, None, {}), "jev-1.14.0")
+
+    def test_deterministic_evaluator_has_no_judge_model_and_costs_zero(self):
+        evaluator = {"ref": "policy@1", "provider": "custom"}
+        self.assertIsNone(judge_model(evaluator, {"model": "gpt-4o"}, {}))
+        self.assertEqual(judge_cost({}, evaluator, {"model": "gpt-4o"}, {"judge_estimate_usd": "0.002"}), 0)
+
+    def test_custom_judge_prices_estimated_whole_token_counts(self):
+        session = {"tokens": TOKENS, "llm_call_count": 3}
+        evaluator = {"ref": "policy@1", "provider": "openai"}
+        expected = {"input_tokens": 1766, "output_tokens": 300}
+        self.assertEqual(judge_tokens(session), expected)
+        self.assertEqual(judge_tokens({"tokens": TOKENS, "llm_call_count": 0}),
+                         {"input_tokens": 3100, "output_tokens": 300})
+        config = {"judge_models": {"policy@1": "gpt-4o"}}
+        result = judge_cost(session, evaluator, None, config)
+        self.assertGreater(result, 0)
+        self.assertEqual(result, price_call("gpt-4o", "openai", expected))
+
+    def test_flat_estimate_applies_when_no_model_can_be_resolved(self):
+        with patch("evalve_backend.pricing.get_snapshot", return_value=SimpleNamespace(providers=[])):
+            self.assertEqual(judge_cost({}, self.evaluator, None, {"judge_estimate_usd": "0.002"}), Decimal("0.002"))
+            self.assertIsNone(judge_cost({}, self.evaluator, None, {}))
+
+    def test_an_llm_provider_marks_a_judge_without_a_model(self):
+        evaluator = {"ref": "professional@1", "provider": "openai"}
+        self.assertEqual(judge_cost({}, evaluator, None, {"judge_estimate_usd": "0.002"}), Decimal("0.002"))
+        self.assertIsNone(judge_cost({}, evaluator, None, {}))
+        session = {"tokens": TOKENS, "llm_call_count": 1}
+        self.assertEqual(judge_cost(session, evaluator, {"model": "gpt-4o"}, {}),
+                         price_call("gpt-4o", "openai", judge_tokens(session)))
+
+    def test_a_named_model_without_a_rate_uses_the_flat_estimate_or_has_unknown_cost(self):
+        params = {"model": "unknown-model"}
+        self.assertEqual(judge_cost({}, self.evaluator, params, {"judge_estimate_usd": "0.002"}), Decimal("0.002"))
+        self.assertIsNone(judge_cost({}, self.evaluator, params, {}))
+
+    def test_a_priced_model_ignores_the_flat_estimate(self):
+        session = {"tokens": TOKENS, "llm_call_count": 1}
+        cost = judge_cost(session, self.evaluator, {"model": "gpt-4o"}, {"judge_estimate_usd": "0.002"})
+        self.assertEqual(cost, price_call("gpt-4o", "typesafe", judge_tokens(session)))
 
 
 class PricingTest(unittest.TestCase):
