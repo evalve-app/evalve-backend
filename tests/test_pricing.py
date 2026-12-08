@@ -87,6 +87,13 @@ class JudgePricingTest(unittest.TestCase):
             self.assertEqual(judge_model(self.evaluator, {"model": "configured"}, {}), "configured")
             self.assertEqual(judge_model(self.evaluator, None, {}), "jev-1.14.0")
 
+    def test_a_typesafe_provider_with_capitals_or_spaces_gets_the_typesafe_model(self):
+        for provider in ("TypeSafe", " typesafe ", "TYPESAFE"):
+            with self.subTest(provider=provider):
+                evaluator = {"ref": "policy@1", "provider": provider}
+                self.assertEqual(judge_model(evaluator, None, {}), judge_model(self.evaluator, None, {}))
+                self.assertIsNotNone(judge_model(evaluator, None, {}))
+
     def test_deterministic_evaluator_has_no_judge_model_and_costs_zero(self):
         evaluator = {"ref": "policy@1", "provider": "custom"}
         self.assertIsNone(judge_model(evaluator, {"model": "gpt-4o"}, {}))

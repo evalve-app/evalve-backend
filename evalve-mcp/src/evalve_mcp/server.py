@@ -43,10 +43,23 @@ POLL = (
 )
 
 WARNINGS = (
-    "The reply has `warnings`: each names a live worker outside this Loop that can take its tasks, with "
-    "its claims and its platform. Show each warning to the Teammate as it is, with what it says to do. "
-    "The Loop continues: do not cancel it because of a warning. A warning does not prevent an outside "
-    "worker from taking its tasks. An empty list means no such worker was seen."
+    "The reply has `warnings`, of two kinds. A worker warning names a live worker outside this Loop that can "
+    "take its tasks, with its claims and its platform; it does not prevent that worker from taking them. "
+    "A Judge cost warning names an evaluator whose Judge cost is not included in the spend, because its "
+    "model or price is unknown. Show each warning to the Teammate as it is, word for word, with what it says "
+    "to do. The Loop continues: do not cancel it because of a warning. An empty list means there is nothing "
+    "to warn about."
+)
+
+JUDGES = (
+    "Judge cost: for each selected evaluator that calls an LLM, find the model ID it calls in its config or "
+    "code and send it in `judge_models`, keyed by the same `ref` as in `evaluators`. Ask the Teammate only "
+    "when you cannot find the model. If neither of you knows it, still send the evaluator in `judge_models`, "
+    "with the value \"unknown\": otherwise the backend takes it for an evaluator that calls no LLM, and "
+    "leaves out its cost with no warning. Leave out evaluators that call no LLM: the backend prices every "
+    "evaluator in `judge_models` as a Judge. Leave out the bundled TypeSafe evaluators: the backend "
+    "already knows their model. Send `judge_estimate_usd` only when the Teammate gives a cost per grade "
+    "for a Judge whose model or price is unknown."
 )
 
 NO_CHANGE = (
@@ -166,7 +179,7 @@ def build_server(backend: Backend) -> FastMCP:
         "\"Target: Control + 50% of the shortfall from 100%\". " + TARGET_ROUNDING + " Once "
         "`setup.effective_target` is set, report that number. An absolute `target` overrides the rule. "
         "With an absolute `target`, report that Target at once, for example \"Target: 90% (absolute)\". "
-        + POLL + " " + WARNINGS
+        + JUDGES + " " + POLL + " " + WARNINGS
     )
     async def evalve_loop_start(
         name: Annotated[str, Field(description="The Loop name. It must be unique for the agent.")],
@@ -220,6 +233,14 @@ def build_server(backend: Backend) -> FastMCP:
             ),
         )] = None,
         control_estimate_usd: Money | None = None,
+        judge_models: Annotated[dict[str, Annotated[str, Field(min_length=1)]] | None, Field(description=(
+            "The model ID that each LLM Judge calls, keyed by its evaluator reference. Each key must be a "
+            "selected evaluator."
+        ))] = None,
+        judge_estimate_usd: Annotated[StrictFloat | str | None, Field(description=(
+            "A fixed cost in USD per grade, as a number or a decimal string, for a Judge whose model is unknown "
+            "or has no price."
+        ))] = None,
         hypothesis: str | None = None,
         allow_live_tools: bool = False,
         draft_pr: Annotated[StrictBool, Field(description=(
@@ -229,6 +250,7 @@ def build_server(backend: Backend) -> FastMCP:
     ) -> str:
         return await backend.start_loop(_body(
             name=name, cohort_version_id=cohort_version_id, evaluators=evaluators, tool_policy=tool_policy,
+            judge_models=judge_models, judge_estimate_usd=judge_estimate_usd,
             allowed_changes=allowed_changes, allowed_models=allowed_models,
             max_experiments=max_experiments, budget_usd=budget_usd, rigor=rigor,
             improvement_over_control=improvement_over_control, n=n, k=k, target=target,
@@ -261,7 +283,9 @@ def build_server(backend: Backend) -> FastMCP:
         "a requirement that every session improve. The first content block is the JSON. A version warning, "
         "when there is one, is a block after it. A further block "
         "gives the Rigor with `n` and `k`, and the Target: the rule while `setup.effective_target` is null, "
-        "then the number. Use these words when you tell the Teammate the Target. "
+        "then the number. Use these words when you tell the Teammate the Target. The block ends with the spend, "
+        "for example \"Spent $1.20 of $5.00 (includes $0.30 Judge cost estimate)\". When you report progress "
+        "to the Teammate, give that spend line as it is. "
         "For the Loop owner using a Bearer credential, this "
         "call can record a finished Run and start the next Run. "
         "When the Loop passed and the Teammate asked for a draft PR, the reply of the Loop owner has a "

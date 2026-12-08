@@ -9,7 +9,7 @@ from uuid import uuid4
 import httpx
 
 from evalve_mcp.draft_pr import draft_pr_instruction, wants_draft_pr
-from evalve_mcp.loop_text import rigor_and_target_lines
+from evalve_mcp.loop_text import status_lines
 
 # The backend runs the preflight and starts a run before it answers a start or a proposal.
 # The 60 seconds is an estimate with no measurement.
@@ -96,7 +96,7 @@ class Backend:
     async def loop_status(self, loop_id: str) -> list[str]:
         """Return the backend JSON as the first content block, so that a client can parse that block as JSON.
 
-        The version warning, the Rigor and Target lines and the draft PR instruction are text, so each one is a
+        The version warning, the Rigor, Target and spend lines and the draft PR instruction are text, so each one is a
         block of its own after the JSON.
         """
         try:
@@ -106,7 +106,7 @@ class Backend:
         status = _json_object(text)
         if status is None:
             return [self._with_warning(text)]
-        lines = "\n".join(rigor_and_target_lines(status))
+        lines = "\n".join(status_lines(status))
         blocks = [text, self.warning, lines, await self._draft_pr_instruction(status)]
         return [block for block in blocks if block]
 

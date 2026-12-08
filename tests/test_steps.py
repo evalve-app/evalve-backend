@@ -1263,8 +1263,8 @@ class RestartSafetyTest(StepsTest):
         del self.kitaru.runs[self.latest_run()]
         detail = self.status(loop_id)
         self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["run_status"], "missing")
-        self.assertIn("Judge cost unknown for evaluator policy@1: counted as $0. Give `judge_models` or "
-                      "`judge_estimate_usd`.", detail["warnings"])
+        self.assertIn("Judge cost is not included for evaluator policy@1: its model or price is unknown. "
+                      "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop.", detail["warnings"])
 
     def test_a_changed_run_spec_fails_the_loop(self):
         loop_id = self.started()
@@ -1633,7 +1633,8 @@ class RunJudgeCostTest(unittest.TestCase):
 
 class ModelSpendTest(StepsTest):
     def test_unknown_judge_warns_at_start_and_after_collection(self):
-        warning = "Judge cost unknown for evaluator policy@1: counted as $0. Give `judge_models` or `judge_estimate_usd`."
+        warning = ("Judge cost is not included for evaluator policy@1: its model or price is unknown. "
+                   "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop.")
         reply = self.start({"judge_models": {"policy@1": "unknown-model"}})
         self.assertEqual(reply.status_code, 201, reply.text)
         self.assertIn(warning, reply.json()["warnings"])
@@ -1671,7 +1672,7 @@ class ModelSpendTest(StepsTest):
         self.assertGreater(Decimal(result["judge_estimate_usd"]), 0)
         self.assertEqual(detail["spend"]["judge_cost_unknown"], [])
         # Preflight could not price policy@1, but the collected Run could: no warning is left.
-        self.assertFalse([warning for warning in detail["warnings"] if warning.startswith("Judge cost unknown")])
+        self.assertFalse([warning for warning in detail["warnings"] if warning.startswith("Judge cost is not included")])
 
     def test_a_judge_that_wrote_no_result_keeps_its_preflight_warning(self):
         # Both Judges are unknown at Preflight. After the refresh, tone@1 is priced, but policy@1 failed before
@@ -1681,7 +1682,7 @@ class ModelSpendTest(StepsTest):
         self.kitaru.finish(self.latest_run(), "pass", results={(0, "policy"): [], (1, "policy"): []})
         with refreshed_catalog():
             detail = self.status(loop_id)
-        warnings = [warning for warning in detail["warnings"] if warning.startswith("Judge cost unknown")]
+        warnings = [warning for warning in detail["warnings"] if warning.startswith("Judge cost is not included")]
         self.assertEqual(len(warnings), 1)
         self.assertIn("policy@1", warnings[0])
 

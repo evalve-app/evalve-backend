@@ -355,21 +355,23 @@ A successful `evalve_loop_status` reply has these content blocks, in this order;
 
 1. The backend JSON, unchanged.
 2. The version warning, when there is one (see Versions below).
-3. The Rigor and the Target in words, when the status gives them.
+3. The Rigor, the Target and the spend in words, when the status gives them.
 4. The `DRAFT PR INSTRUCTION`, when it applies (see [The draft PR of a passed Loop](#the-draft-pr-of-a-passed-loop)).
 
-The Rigor and Target block has these lines:
+The block has these lines:
 
 - `Rigor: Medium (n 5, k 2)`. A Loop stored before Rigor shows `Rigor: not recorded (n 5, k 3)`.
 - While `setup.effective_target` is null: `Target: Control + 50% of the shortfall, set after the Control Experiment`.
 - After the Control Experiment is scored: `Target: 81% (Control 62% + 50% of the shortfall)`.
 - With an absolute `target`: `Target: 90% (absolute)`. A Loop stored with `target: "1.0"` shows `Target: 100% (absolute)`.
+- `Spent $1.20 of $5.00 (includes $0.30 Judge cost estimate)`. A Loop with no Judge estimate, or one stored before Judge pricing, shows `Spent $1.20 of $5.00`. A Judge whose cost is not included is named in `warnings`, not in this line.
 
-The PR body of a draft PR gives the Target and the Rigor in the same words.
+The PR body of a draft PR gives the Target and the Rigor in the same words, with no spend line.
 
 `needs_change` gives text previews for Replay inputs, replies, and evaluator explanations. Each preview has its own truncation flag and a 1,200-character limit. Prompt text in `needs.overrides_tried` has the same limit. `needs.system_prompt` gives the full base prompt, and Run evidence returns the full original Replay values.
 
-- **Warnings.** Show each warning in a start, status or proposal reply to the Teammate as it is, including the suggested action. The Loop continues: do not cancel it because of a warning. A warning does not prevent an outside worker from taking its tasks. See [sc-578](https://app.shortcut.com/team-4-1/story/578) for the worker check and response field.
+- **Judge cost.** `evalve_loop_start` takes `judge_models`, the model ID that each LLM Judge calls, keyed by the same evaluator `ref` as in `evaluators`, and `judge_estimate_usd`, a fixed cost per grade for a Judge whose model or price is unknown. The coding agent finds each model in the evaluator's config or code and asks the Teammate only when it cannot. When neither knows the model, it still sends the evaluator in `judge_models` with the value `"unknown"`, because the backend takes an evaluator that is not in `judge_models` and has no LLM provider for one that calls no LLM, and leaves out its cost with no warning. It leaves out evaluators that call no LLM, because the backend prices every evaluator in `judge_models` as a Judge, and the bundled TypeSafe evaluators, whose model the backend knows. See [sc-701](https://app.shortcut.com/team-4-1/story/701).
+- **Warnings.** Show each warning in a start, status or proposal reply to the Teammate word for word, including the suggested action. There are two kinds: a live worker outside this Loop that can take its tasks, and a Judge whose cost is not included in the spend. The Loop continues: do not cancel it because of a warning. A warning does not prevent an outside worker from taking its tasks. See [sc-578](https://app.shortcut.com/team-4-1/story/578) for the worker check and response field.
 - **Repeats.** On a `503`, a connection error or a time limit, the server repeats the call after 2 seconds and then after 5 seconds. Then the tool returns a message that says the Loop is not lost. The time limit is 60 seconds for a start and a proposal, and 15 seconds for each other call.
 - **One Loop for each start call.** The repeats of one `evalve_loop_start` call send the same `Idempotency-Key`. A second tool call sends a new key, and the backend then answers `409` because the name is in use.
 - **Versions.** At startup the server reads `version` from the health route. When the major or minor number differs from its own, each tool result starts with one line that names the two versions and the install command. In a successful `evalve_loop_status` reply, that line is its own content block after the JSON instead. The server continues to work.

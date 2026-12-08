@@ -100,8 +100,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
     def test_the_start_parameters_match_the_start_body_except_backend_only_fields(self):
         route = operation("POST", "/evalve/v1/loops")
         start = shape(body_schema(route), CONTRACT)
-        # SC-701 exposes the Judge fields through the MCP tool.
-        for field in ("task_size", "judge_models", "judge_estimate_usd"):
+        for field in ("task_size",):
             self.assertIn(field, start["fields"])
             self.assertNotIn(field, start["required"])
             start = without(start, field)

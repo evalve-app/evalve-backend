@@ -28,7 +28,7 @@ from evalve_backend.auth import Account
 from evalve_backend.control_baseline import recorded_calls
 from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected
 from evalve_backend.loop_steps import PreflightRejected, PreparedStart
-from evalve_backend.pricing import fill_session_cost, judge_cost, newest_jev
+from evalve_backend.pricing import fill_session_cost, is_typesafe, judge_cost, newest_jev
 from evalve_backend.store import RunPlan
 
 
@@ -266,7 +266,7 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     judge_cost_unknown = []
     jev = newest_jev()
     judge_default_models = {
-        ref: jev for ref, provider in evaluator_providers.items() if provider == "typesafe" and jev is not None
+        ref: jev for ref, provider in evaluator_providers.items() if is_typesafe(provider) and jev is not None
     }
     for spec in evaluators:
         evaluator_ref = loop_rules.evaluator_ref(spec)

@@ -106,6 +106,31 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(result.isError)
         self.assertEqual(fake.requests, [])
 
+    async def test_start_forwards_the_judge_models_and_the_judge_estimate_without_change(self):
+        judges = {"judge_models": {"policy@1": "gpt-4o"}, "judge_estimate_usd": "0.01"}
+        fake = FakeBackend(answer(201))
+        async with session(fake) as client:
+            result = await client.call_tool("evalve_loop_start", START | judges)
+        self.assertFalse(result.isError)
+        body = fake.bodies()[0]
+        self.assertEqual({key: body[key] for key in judges}, judges)
+
+    async def test_start_refuses_a_judge_estimate_that_is_a_boolean_with_no_request(self):
+        fake = FakeBackend()
+        async with session(fake) as client:
+            for value in (True, False):
+                with self.subTest(value=value):
+                    result = await client.call_tool("evalve_loop_start", START | {"judge_estimate_usd": value})
+                    self.assertTrue(result.isError)
+        self.assertEqual(fake.requests, [])
+
+    async def test_start_omits_the_judge_fields_when_they_are_not_given(self):
+        fake = FakeBackend(answer(201))
+        async with session(fake) as client:
+            await client.call_tool("evalve_loop_start", START)
+        self.assertNotIn("judge_models", fake.bodies()[0])
+        self.assertNotIn("judge_estimate_usd", fake.bodies()[0])
+
     async def test_start_can_forward_only_the_selector_needed_to_identify_the_pair(self):
         fake = FakeBackend(answer(201), answer(201), answer(201))
         async with session(fake) as client:
@@ -255,11 +280,27 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         # sc-578: the three replies with `warnings` tell the coding agent to show each warning to the Teammate.
         for name in ("evalve_loop_start", "evalve_loop_status", "evalve_loop_propose_experiment"):
             with self.subTest(tool=name):
-                for words in ("`warnings`", "Show each warning to the Teammate", "The Loop continues"):
+                for words in (
+                    "`warnings`", "Show each warning to the Teammate", "word for word", "The Loop continues",
+                    "Judge cost warning",
+                ):
                     self.assertIn(words, tools[name].description)
         for name in ("evalve_loop_list", "evalve_loop_cancel", "evalve_loop_run_evidence", "evalve_loop_baseline_preview"):
             with self.subTest(tool=name):
                 self.assertNotIn("`warnings`", tools[name].description)
+
+        # sc-701: the start tells the coding agent how to fill in the Judge fields.
+        start = tools["evalve_loop_start"].description
+        for words in (
+            "`judge_models`", "same `ref` as in `evaluators`", "Ask the Teammate only when you cannot find the model",
+            "Leave out evaluators that call no LLM", "TypeSafe", "`judge_estimate_usd`",
+            "with the value \"unknown\"",
+        ):
+            self.assertIn(words, start)
+
+        # sc-701: the status tells the coding agent to give the spend line when it reports progress.
+        for words in ("Spent $1.20 of $5.00", "When you report progress", "give that spend line as it is"):
+            self.assertIn(words, tools["evalve_loop_status"].description)
 
         status = tools["evalve_loop_status"].description
         for words in (

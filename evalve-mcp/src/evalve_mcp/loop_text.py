@@ -1,5 +1,5 @@
 """This module puts the Rigor and the Target of a Loop status in words, so that the status reply and the draft PR
-body say them the same way.
+body say them the same way. It also puts the spend in words for the status reply.
 
 The backend derives the Target (`setup.effective_target`), so this text only reports it. A Loop stored before
 Rigor has no `rigor` and has the absolute target "1.0".
@@ -12,12 +12,50 @@ RIGOR_NAMES = {"low": "Low", "medium": "Medium", "high": "High"}
 MAX_FIXED_POINT_EXPONENT = 30
 
 
-def rigor_and_target_lines(status: dict) -> list[str]:
-    """Leave out a line whose values the status lacks, because a guessed Rigor or Target would mislead the Teammate."""
+def status_lines(status: dict) -> list[str]:
+    """Leave out a line whose values the status lacks, because a guessed value would mislead the Teammate."""
     setup = status.get("setup")
-    if not isinstance(setup, dict):
-        return []
-    return [line for line in (rigor_text(setup), target_text(status)) if line is not None]
+    lines = (rigor_text(setup), target_text(status)) if isinstance(setup, dict) else ()
+    return [line for line in (*lines, spend_text(status)) if line is not None]
+
+
+def spend_text(status: dict) -> str | None:
+    """Say how much of the spend is the Judge estimate: "Spent $1.20 of $5.00 (includes $0.30 Judge cost estimate)".
+
+    A Loop with no Judge estimate, or one stored before Judge pricing, gets no Judge text. The status `warnings` name
+    each Judge whose cost is not included, so this line does not repeat them.
+    """
+    spend = status.get("spend")
+    if not isinstance(spend, dict) or spend.get("accounted_usd") is None or spend.get("budget_usd") is None:
+        return None
+    text = f"Spent {_dollars(spend['accounted_usd'])} of {_dollars(spend['budget_usd'])}"
+    judges = spend.get("judge_estimate_usd")
+    if judges is not None and _is_positive(judges):
+        text += f" (includes {_dollars(judges)} Judge cost estimate)"
+    return text
+
+
+def _is_positive(value) -> bool:
+    try:
+        return Decimal(str(value)) > 0
+    except (InvalidOperation, TypeError):
+        return False
+
+
+def _dollars(value) -> str:
+    """Give cents at least, and each smaller digit the backend sent, because a Judge estimate can be under a cent."""
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, TypeError):
+        return f"${value}"
+    if not amount.is_finite():
+        return f"${value}"
+    sign, digits, exponent = amount.as_tuple()
+    if abs(exponent) > MAX_FIXED_POINT_EXPONENT:
+        return f"${amount}"
+    if exponent > -2:
+        amount = amount.quantize(Decimal("0.01"))
+    return f"${amount:f}"
 
 
 def rigor_text(setup: dict) -> str | None:
