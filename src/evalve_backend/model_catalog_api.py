@@ -6,15 +6,16 @@ from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from evalve_backend.auth import verify_account
 from evalve_backend.kitaru_api import KitaruApi, KitaruForbidden, KitaruNotFound, KitaruRejected, KitaruTransient, canonical
 from evalve_backend.loop_models import Input
-from evalve_backend.loops_api import Caller, LoopStore, SignedIn, errors
+from evalve_backend.loops_api import Caller, LoopStore, SignedIn, errors, get_caller
 from evalve_backend.preflight import run_spec_hash
 
 CATALOG_PATH = "/{agent_version_id}/model-catalog"
@@ -56,7 +57,12 @@ class ModelCatalogRoute(APIRoute):
             except RequestValidationError as error:
                 # Validation feedback must not echo arbitrary publisher input.
                 if error.errors()[0]["type"] == "json_invalid":
-                    await verify_account(request)
+                    await _authorize_malformed_publication(request)
+                raise HTTPException(422, "Invalid model catalog request.") from None
+            except StarletteHTTPException as error:
+                if error.status_code != 400 or not isinstance(error.__cause__, UnicodeDecodeError):
+                    raise
+                await _authorize_malformed_publication(request)
                 raise HTTPException(422, "Invalid model catalog request.") from None
             response.headers["Cache-Control"] = "no-store"
             return response
@@ -146,13 +152,26 @@ async def _version(api: KitaruApi, version_id: UUID) -> dict:
     return version
 
 
-async def _owned_version(api: KitaruApi, caller: Caller, version_id: UUID) -> dict:
+async def _owned_version(agent_version_id: UUID, request: Request, caller: SignedIn) -> dict:
     if caller.kind != "bearer":
         raise HTTPException(403, "A Kitaru Bearer credential is required to publish a model catalog.")
-    version = await _version(api, version_id)
+    version = await _version(_api(request, caller), agent_version_id)
     if version.get("owner_id") != caller.id:
         raise HTTPException(403, "Only the agent version owner can publish its model catalog.")
     return version
+
+
+OwnedVersion = Annotated[dict, Depends(_owned_version)]
+
+
+async def _authorize_malformed_publication(request: Request) -> None:
+    # FastAPI can reject malformed JSON before evaluating the publication dependencies.
+    caller = get_caller(request, await verify_account(request))
+    try:
+        version_id = UUID(request.path_params["agent_version_id"])
+    except ValueError:
+        return
+    await _owned_version(version_id, request, caller)
 
 
 def _secret_ids(version: dict) -> tuple[str, ...]:
@@ -182,10 +201,10 @@ async def _binding_revisions(api: KitaruApi, ids: tuple[str, ...]) -> dict[str, 
 @router.put(ATTEMPT_PATH, response_model=ModelCatalogAttempt, responses=errors(409), openapi_extra=BEARER_ONLY)
 async def begin_model_catalog_discovery(
     agent_version_id: UUID, request_id: UUID, request: Request, caller: SignedIn, store: LoopStore,
+    version: OwnedVersion,
 ) -> dict:
     """Reserve an ordered discovery attempt before the CLI queries OpenAI. Retry with the same UUID."""
     api = _api(request, caller)
-    version = await _owned_version(api, caller, agent_version_id)
     attempt = await to_thread(store.get_model_catalog_attempt, agent_version_id, request_id)
     if attempt is None:
         try:
@@ -234,10 +253,10 @@ async def _verify_publication(api: KitaruApi, version: dict, attempt: dict, resu
 @router.put(ATTEMPT_PATH + "/result", status_code=204, responses=errors(409), openapi_extra=BEARER_ONLY)
 async def publish_model_catalog_result(
     agent_version_id: UUID, request_id: UUID, body: Publication, request: Request, caller: SignedIn, store: LoopStore,
+    version: OwnedVersion,
 ) -> Response:
     """Publish one result for a reserved attempt. An exact retry accepts the saved result."""
     api = _api(request, caller)
-    version = await _owned_version(api, caller, agent_version_id)
     attempt = await to_thread(store.get_model_catalog_attempt, agent_version_id, request_id)
     if attempt is None or attempt["owner_account_id"] != caller.id:
         raise HTTPException(404, "Discovery attempt was not found for this agent version.")

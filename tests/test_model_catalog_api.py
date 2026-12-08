@@ -240,6 +240,22 @@ class TestModelCatalog(unittest.TestCase):
         self.assertEqual(self.publish(path, DISCOVERED | {"run_spec_fingerprint": "invalid"}).status_code, 422)
         self.assert_blocked("missing", "not_checked")
 
+    def test_malformed_publication_requires_the_version_owners_bearer_credential(self):
+        path, _ = self.attempt()
+        for payload in (b'{"broken":', b'{"non_utf8":"\xff"}', b"{}"):
+            for headers, status in (
+                ({}, 401), (TEAMMATE_HEADERS, 403), (DASHBOARD | {"Cookie": "evalve_session=owner"}, 403),
+                (OWNER_HEADERS, 422),
+            ):
+                with self.subTest(payload=payload, headers=headers):
+                    response = self.client.put(
+                        path + "/result", content=payload, headers=headers | {"Content-Type": "application/json"},
+                    )
+                    self.assertEqual(response.status_code, status, response.text)
+                    if status == 422:
+                        self.assertEqual(response.json(), {"detail": "Invalid model catalog request."})
+        self.assert_blocked("missing", "not_checked")
+
     def test_the_api_contract_advertises_session_reads_and_bearer_publication(self):
         paths = self.client.get("/evalve/openapi.json").json()["paths"]
         catalog = "/evalve/v1/agent-versions/{agent_version_id}/model-catalog"
