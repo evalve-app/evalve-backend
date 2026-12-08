@@ -195,6 +195,13 @@ def build_server(backend: Backend) -> FastMCP:
             ),
         )] = None,
         control_estimate_usd: Money | None = None,
+        judge_models: Annotated[dict[str, Annotated[str, Field(min_length=1)]] | None, Field(description=(
+            "The model ID that each LLM Judge calls, keyed by its evaluator reference. Each key must be a "
+            "selected evaluator."
+        ))] = None,
+        judge_estimate_usd: Annotated[Money | None, Field(description=(
+            "A fixed cost in USD per grade, for a Judge whose model is unknown or has no price."
+        ))] = None,
         hypothesis: str | None = None,
         allow_live_tools: bool = False,
         draft_pr: Annotated[StrictBool, Field(description=(
@@ -204,7 +211,7 @@ def build_server(backend: Backend) -> FastMCP:
     ) -> str:
         return await backend.start_loop(_body(
             name=name, cohort_version_id=cohort_version_id, evaluators=evaluators, tool_policy=tool_policy,
-            allowed_changes=allowed_changes, allowed_models=allowed_models,
+            judge_models=judge_models, judge_estimate_usd=judge_estimate_usd, allowed_changes=allowed_changes, allowed_models=allowed_models,
             max_experiments=max_experiments, budget_usd=budget_usd, n=n, k=k, target=target,
             agent_version=agent_version, control_model=control_model, control_prompt=control_prompt,
             control_estimate_usd=control_estimate_usd, hypothesis=hypothesis, allow_live_tools=allow_live_tools,

@@ -82,6 +82,22 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(result.isError)
         self.assertEqual(fake.requests, [])
 
+    async def test_start_forwards_the_judge_models_and_the_judge_estimate_without_change(self):
+        judges = {"judge_models": {"policy@1": "gpt-4o"}, "judge_estimate_usd": "0.01"}
+        fake = FakeBackend(answer(201))
+        async with session(fake) as client:
+            result = await client.call_tool("evalve_loop_start", START | judges)
+        self.assertFalse(result.isError)
+        body = fake.bodies()[0]
+        self.assertEqual({key: body[key] for key in judges}, judges)
+
+    async def test_start_omits_the_judge_fields_when_they_are_not_given(self):
+        fake = FakeBackend(answer(201))
+        async with session(fake) as client:
+            await client.call_tool("evalve_loop_start", START)
+        self.assertNotIn("judge_models", fake.bodies()[0])
+        self.assertNotIn("judge_estimate_usd", fake.bodies()[0])
+
     async def test_start_can_forward_only_the_selector_needed_to_identify_the_pair(self):
         fake = FakeBackend(answer(201), answer(201), answer(201))
         async with session(fake) as client:
