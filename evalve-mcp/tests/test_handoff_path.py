@@ -80,12 +80,24 @@ class HandoffPathGuidanceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_handoff_path_sends_no_models_for_a_prompt_only_loop(self):
         await self.assert_in_the_preview_and_the_start(
-            "Send `allowed_models: []` when Allowed changes has no `model`.",
+            "When `Allowed changes` has no `model`, send `allowed_models: []` "
+            "if the line is absent or contains an empty array.",
         )
 
-    async def test_a_model_change_with_no_allowed_models_line_is_a_blocker(self):
+    async def test_the_handoff_path_uses_the_model_ids_in_the_approved_order(self):
         await self.assert_in_the_preview_and_the_start(
-            "When it has `model` and the handoff prompt has no `Allowed models` line, that is a blocker.",
+            "The `Allowed models` line is a JSON array of nonblank model ID strings.",
+            "When `Allowed changes` includes `model`, send the nonempty array as `allowed_models`, "
+            "preserving each ID and its order.",
+            "Use only this list for model changes in the Loop.",
+        )
+
+    async def test_an_unusable_or_conflicting_model_list_requires_a_new_approval(self):
+        await self.assert_in_the_preview_and_the_start(
+            "A missing or empty list for a model change, a malformed list, or a nonempty list without "
+            "model changes is a blocker in the approved setup.",
+            "For that blocker, make no start call and tell the Teammate to approve the setup again in New Loop "
+            "and paste the new handoff prompt.",
         )
 
     async def test_the_handoff_path_finds_each_value_outside_the_approved_setup_in_a_fixed_order(self):
