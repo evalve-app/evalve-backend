@@ -4,7 +4,7 @@ The MCP makes no GitHub call and runs no `git` or `gh`. The coding agent does th
 result with `evalve_loop_record_draft_pr`.
 """
 
-from evalve_mcp.loop_text import target_text
+from evalve_mcp.loop_text import rigor_text, target_text
 
 STEPS = """\
 Do these steps in this order.
@@ -142,6 +142,7 @@ def _agent_version_id(setup: dict, control: dict) -> str:
 def _body(status, setup, winner, experiments, control, agent_name, model, prompt_changed) -> str:
     sessions = [row["session_id"] for row in control.get("sessions") or []]
     evaluators = [item["ref"] for item in setup.get("evaluators") or []]
+    rigor = rigor_text(setup)
     lines = [
         f"**Loop:** {setup['name']} ({status['loop_id']})",
         f"**Agent:** {agent_name} (id {status['agent_id']}), agent version id {_agent_version_id(setup, control)}, "
@@ -153,6 +154,7 @@ def _body(status, setup, winner, experiments, control, agent_name, model, prompt
         f"**Result:** Winner is Experiment {winner['experiment']}. Mean pass^k: Control Experiment "
         f"{control.get('mean')}, Winner {winner.get('mean')}. "
         f"{target_text(status) or 'Target: not recorded in the Loop status'}."
+        + (f" {rigor}." if rigor else "")
         + (f" The Winner also changed the model to `{model}`; this PR does not." if model and prompt_changed else ""),
         "**Prompt change:** WRITE a short summary of the change from the Control prompt to the winning prompt.",
         "**Loop narrative:** these lines, then WRITE a few sentences about how the Loop went:",

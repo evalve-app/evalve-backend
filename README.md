@@ -358,7 +358,7 @@ After the JSON, `evalve_loop_status` adds the Rigor and the Target in words. The
 - After the Control Experiment is scored: `Target: 81% (Control 62% + 50% of the shortfall)`.
 - With an absolute `target`: `Target: 90% (absolute)`. A Loop stored with `target: "1.0"` shows `Target: 100% (absolute)`.
 
-The PR body of a draft PR gives the Target in the same words.
+The PR body of a draft PR gives the Target and the Rigor in the same words.
 
 `needs_change` gives text previews for Replay inputs, replies, and evaluator explanations. Each preview has its own truncation flag and a 1,200-character limit. Prompt text in `needs.overrides_tried` has the same limit. `needs.system_prompt` gives the full base prompt, and Run evidence returns the full original Replay values.
 

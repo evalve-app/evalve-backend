@@ -80,6 +80,15 @@ class InstructionTest(unittest.IsolatedAsyncioTestCase):
         instruction = reply.split("DRAFT PR INSTRUCTION", 1)[1]
         self.assertIn("Target: 75% (Control 50% + 50% of the shortfall).", instruction)
 
+    async def test_the_pr_body_gives_the_rigor_with_n_and_k_after_the_target(self):
+        for setup, words in (
+            ({"rigor": "medium", "n": 5, "k": 2}, "Target: 100% (absolute). Rigor: Medium (n 5, k 2)."),
+            ({"n": 5, "k": 3}, "Target: 100% (absolute). Rigor: not recorded (n 5, k 3)."),
+        ):
+            with self.subTest(setup=setup):
+                reply, _ = await status_text(answer(body=with_(setup=PASSED["setup"] | setup)), answer(body=ACCOUNT))
+                self.assertIn(words, reply.split("DRAFT PR INSTRUCTION", 1)[1])
+
     async def test_a_prompt_only_winner_with_the_full_pair_does_not_claim_a_model_change(self):
         reply, _ = await status_text(answer(body=PASSED), answer(body=ACCOUNT))
         for words in ("changed the model", "changes the prompt only", "also changed the model"):
