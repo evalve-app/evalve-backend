@@ -17,6 +17,7 @@ from evalve_backend.fargate_loop_tasks import FargateLoopTaskLifecycle
 from evalve_backend.loop_task_api import SECURITY_SCHEME as LOOP_TASK_SECRET, router as loop_task_router
 from evalve_backend.loops_api import router as loops_router
 from evalve_backend.loop_steps import LoopSteps
+from evalve_backend.model_catalog_api import router as model_catalog_router
 from evalve_backend.settings import Executor, Settings
 from evalve_backend.steps import KitaruLoopSteps
 from evalve_backend.store import PostgresStore, Store
@@ -96,6 +97,7 @@ def create_app(
     app.include_router(loops_router, prefix=PREFIX)
     app.include_router(loop_task_router, prefix=PREFIX)
     app.include_router(agent_images_router, prefix=PREFIX)
+    app.include_router(model_catalog_router, prefix=PREFIX)
     build_contract = app.openapi
 
     def contract() -> dict:
@@ -128,7 +130,8 @@ def create_app(
             }
             for path in schema["paths"].values():
                 for operation in path.values():
-                    if operation.get("security") == BEARER_ONLY:
+                    bearer_only = operation.pop("x-evalve-bearer-only", False)
+                    if operation.get("security") == BEARER_ONLY and not bearer_only:
                         operation["security"] = SIGN_IN
         return schema
 

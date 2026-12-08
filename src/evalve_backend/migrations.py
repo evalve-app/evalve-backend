@@ -178,6 +178,28 @@ MIGRATIONS = (
     (8, """
         ALTER TABLE loops ADD COLUMN task_size jsonb;
     """),
+    (9, """
+        CREATE TABLE model_catalog_attempts (
+            number bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            agent_version_id uuid NOT NULL,
+            request_id uuid NOT NULL,
+            owner_account_id text NOT NULL,
+            run_spec_fingerprint text NOT NULL,
+            binding_revisions jsonb,
+            started_at timestamptz NOT NULL,
+            result_hash text,
+            UNIQUE (agent_version_id, request_id),
+            UNIQUE (agent_version_id, number)
+        );
+
+        CREATE TABLE model_catalogs (
+            agent_version_id uuid PRIMARY KEY,
+            attempt_number bigint NOT NULL,
+            result jsonb NOT NULL,
+            FOREIGN KEY (agent_version_id, attempt_number)
+                REFERENCES model_catalog_attempts (agent_version_id, number)
+        );
+    """),
 )
 
 

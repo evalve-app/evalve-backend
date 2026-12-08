@@ -14,9 +14,7 @@ A caller signs in one of two ways:
 When a request has an `Authorization` header, that header is the credential and
 the cookie is ignored. Kitaru uses the same order.
 
-The two ways have the same rights, with one exception: only a Bearer credential
-starts a Run. `Credential.kind` gives the type, and `loops_api.can_drive` is the
-one function that reads it.
+Starting a Run and publishing a model catalog require a Bearer credential.
 """
 
 import logging

@@ -14,6 +14,7 @@ Every route sits under `/evalve`, so one hostname can serve Kitaru and Evalve.
 | `GET /evalve/v1/me` | Kitaru credential or dashboard session | `200 {"id": "...", "name": "..."}` for the Kitaru account behind the credential. |
 | `POST /evalve/v1/loops/{loop_id}/task/poll` | Secret of the Loop task | The Assignments of the open Run of the Loop, for the Supervisor in the Loop task. See [The secret of a Loop task](#the-secret-of-a-loop-task). |
 | `POST /evalve/v1/agent-images/push-credential` | Kitaru credential or dashboard session | A short-lived ECR credential that can push to the one agent image repository, for `evalve build`. See [The push credential for agent images](#the-push-credential-for-agent-images). |
+| `GET /evalve/v1/agent-versions/{agent_version_id}/model-catalog` | Kitaru credential or dashboard session with access to the version | The compatible models and freshness status for New Loop. See [Model catalog](#model-catalog). |
 
 The [Loop API contract](openapi/evalve-backend.json) covers start, list, status, Run evidence, Experiment proposals, cancellation, the final report, and the [result of the draft PR](#the-result-of-the-draft-pr). Signed-in accounts can read all Loops. The list is newest first and supports an optional `owner_account_id` filter. Only the Loop owner (the account that started a Loop) can propose, cancel, drive or refresh it, or record the result of its draft PR. A status call with a Bearer credential of the Loop owner drives the Loop: it records a finished Run and starts the next Run. A status call with a dashboard session of the Loop owner refreshes the Loop: it records a finished Run and applies an end state, and it starts no Run. A status read by another account returns stored results.
 
@@ -393,6 +394,18 @@ The MCP has no code that calls GitHub, `git` or `gh`. The coding agent of the Lo
 ```
 
 The tests use a fake backend. They also check each path, method and field that the tools use against [`openapi/evalve-backend.json`](openapi/evalve-backend.json).
+
+## Model catalog
+
+The model catalog is attached to an agent-version UUID. During a build or a refresh, the deployment CLI resolves the effective first-party OpenAI binding, checks which models the credential can see, and filters them for compatibility. It uses a Kitaru Bearer credential of the agent-version owner. The owner can use an attached secret shared by another teammate when Kitaru grants access.
+
+1. Before discovery, send `PUT /evalve/v1/agent-versions/{agent_version_id}/model-catalog/attempts/{request_id}` with a new caller-generated UUID and an empty body. The response gives the start time and a fingerprint of the current run spec and capabilities. Use the same request UUID to retry a lost reply. The backend records the order of attempts and snapshots the Kitaru metadata of the attached secrets.
+2. To publish, send `PUT` to the same URL with `/result` appended. A successful check uses `status: discovered`, `provider: openai`, and the `run_spec_fingerprint` of the exact Kitaru version response the CLI used to resolve the binding. Set `binding_id` to the attached Kitaru secret UUID and `credential_revision` to the Kitaru `updated` timestamp seen when reading that secret, or null when unavailable. Supply `models` as objects with an exact `id` and optional `display_name`. An empty list records a successful check with zero compatible models. A failed check uses `status: unavailable`, `provider: openai`, and one of the [contract's failure reasons](openapi/evalve-backend.json). The failure report carries no binding ID or model IDs.
+3. A saved report or exact retry returns `204`. A report for an older attempt, a different report for the same attempt, or a report against a changed run spec returns `409`. For a successful check, the CLI's fingerprint must match both the reservation and the current Kitaru version. The attached secret revisions must also match at the start and end of discovery. After a binding or run spec conflict, start again with a new attempt UUID.
+
+Compute the fingerprint from the same Kitaru response used to resolve the binding. Use the lowercase hexadecimal SHA-256 of UTF-8 JSON containing just `run_spec` and `capabilities`, each set to null if absent. Use sorted object keys, compact separators, and ASCII escaping. Preserve array order, including the order of the run spec's `secret_ids`.
+
+Each read authorizes access through Kitaru for the requested version. A `ready` catalog gives the compatible model IDs and the time the discovery began. A pending refresh leaves the saved catalog available while it is fresh. A completed unavailable refresh blocks model changes. A change to the run spec or attached secret revisions makes the catalog stale. When Kitaru cannot report a revision for an attached secret, the catalog expires 24 hours after discovery began. The other read statuses are `missing`, `stale`, `unavailable`, and `empty`. Each gives a reason and an empty list of IDs. The read response exposes neither binding metadata nor provider credentials. The CLI uses the OpenAI key only during discovery, and the backend requests only Kitaru secret metadata.
 
 ## Sign-in
 

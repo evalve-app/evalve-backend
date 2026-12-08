@@ -1,4 +1,4 @@
-"""The Kitaru calls of the Loop steps. Each call uses the caller's credential.
+"""The Kitaru calls of the backend. Each call uses the caller's credential.
 
 The credential is an Authorization header, or the dashboard session cookie with its CSRF token.
 It is passed through for one request and is never stored or logged. Bodies are never logged
@@ -25,6 +25,10 @@ WORKER_PLATFORM = "fargate"
 
 class KitaruTransient(Exception):
     """Kitaru could not answer now. The same call can succeed later."""
+
+
+class KitaruForbidden(KitaruTransient):
+    """Kitaru denied this credential access to the requested resource."""
 
 
 class KitaruRejected(Exception):
@@ -132,10 +136,12 @@ class KitaruApi:
                 logger.warning("Kitaru answered a %s request with a body that is not JSON.", method)
                 raise KitaruTransient from None
         logger.warning("Kitaru answered a %s request with HTTP %d.", method, status)
+        if status == 403:
+            raise KitaruForbidden
         detail = _detail(response)
         # 401 and 403: the caller's credential stopped working during the step. That is not a fault
         # of the Loop, so the caller tries again after signing in. 408 and 429 come from a proxy.
-        if status >= 500 or status in (401, 403, 408, 429) or (status == 409 and IN_PROGRESS in detail):
+        if status >= 500 or status in (401, 408, 429) or (status == 409 and IN_PROGRESS in detail):
             raise KitaruTransient
         request = _route(method, path)
         if status == 404:
@@ -180,6 +186,10 @@ class KitaruApi:
 
     async def get_agent_version(self, agent_version_id: str) -> dict:
         return await self._get(f"/api/v1/agent-versions/{agent_version_id}")
+
+    async def get_secret_metadata(self, secret_id: str) -> dict:
+        """The default Kitaru response omits the secret values."""
+        return await self._get(f"/api/v1/secrets/{secret_id}")
 
     async def find_evaluator(self, name: str) -> dict | None:
         """Evaluator names are unique on the whole server, so there is at most one."""

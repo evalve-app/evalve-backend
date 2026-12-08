@@ -34,6 +34,41 @@ class MemoryStore(Store):
         self._draft_pr_write = threading.Lock()
         self._tasks: dict[str, list[dict]] = {}
         self._workers: dict[tuple[str, int, int], list[dict]] = {}
+        self._catalog_lock = threading.Lock()
+        self._catalog_attempts = {}
+        self._catalogs = {}
+
+    def begin_model_catalog_attempt(self, version_id, request_id, owner, run_spec_fingerprint,
+                                    binding_revisions, started_at):
+        with self._catalog_lock:
+            attempt = self._catalog_attempts.setdefault((version_id, request_id), {
+                "number": len(self._catalog_attempts) + 1, "request_id": request_id, "owner_account_id": owner,
+                "run_spec_fingerprint": run_spec_fingerprint, "binding_revisions": deepcopy(binding_revisions),
+                "started_at": started_at, "result_hash": None,
+            })
+            return deepcopy(attempt)
+
+    def get_model_catalog_attempt(self, version_id, request_id):
+        with self._catalog_lock:
+            return deepcopy(self._catalog_attempts.get((version_id, request_id)))
+
+    def get_model_catalog(self, version_id):
+        with self._catalog_lock:
+            return deepcopy(self._catalogs.get(version_id))
+
+    def publish_model_catalog(self, version_id, request_id, result, result_hash):
+        with self._catalog_lock:
+            attempt = self._catalog_attempts.get((version_id, request_id))
+            if attempt is None:
+                return "missing"
+            if attempt["result_hash"] is not None:
+                return "replayed" if attempt["result_hash"] == result_hash else "conflict"
+            current = self._catalogs.get(version_id)
+            if current is not None and current["number"] > attempt["number"]:
+                return "superseded"
+            attempt["result_hash"] = result_hash
+            self._catalogs[version_id] = deepcopy(attempt) | {"result": deepcopy(result)}
+            return "saved"
 
     def lock_loop(self, loop_id):
         with self._locks_guard:
