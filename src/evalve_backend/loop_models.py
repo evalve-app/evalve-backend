@@ -77,7 +77,7 @@ class LoopSettings(Input):
     )
     improvement_over_control: Target | None = Field(default=None, gt=0, description=(
         "Share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks "
-        "an Experiment to remove. 0.5 when neither this nor target is given."
+        "an Experiment to remove. 0.75 when neither this nor target is given."
     ))
     agent_version: Nonempty | None = None
     control_model: Nonempty | None = Field(

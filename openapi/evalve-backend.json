@@ -2078,7 +2078,7 @@
                 "type": "null"
               }
             ],
-            "description": "Share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks an Experiment to remove. 0.5 when neither this nor target is given.",
+            "description": "Share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks an Experiment to remove. 0.75 when neither this nor target is given.",
             "title": "Improvement Over Control"
           },
           "judge_estimate_usd": {
@@ -3677,7 +3677,7 @@
                 "type": "null"
               }
             ],
-            "description": "Share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks an Experiment to remove. 0.5 when neither this nor target is given.",
+            "description": "Share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks an Experiment to remove. 0.75 when neither this nor target is given.",
             "title": "Improvement Over Control"
           },
           "judge_estimate_usd": {

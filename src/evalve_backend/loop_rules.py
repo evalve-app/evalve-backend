@@ -187,7 +187,7 @@ def validate_config(form: dict) -> dict:
     else:
         cfg.pop("target", None)
         if cfg.get("improvement_over_control") is None:
-            cfg["improvement_over_control"] = "0.5"
+            cfg["improvement_over_control"] = "0.75"
         share = config_dollars(cfg, "improvement_over_control")
         if not 0 < share <= 1:
             raise ConfigError("improvement_over_control must be greater than 0 and at most 1.")
@@ -331,9 +331,10 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
 
     Each Experiment gets its n complete Runs (SC-611, ADR 0010 point 3): a failed session does not end it,
     and an incomplete Run gets a retry. Then its mean pass^k decides. The Target is absolute or derived
-    from the Control score. Both the score and Target round to two decimals, with halfway values rounded
-    up, for target comparisons only. Control meeting the target ends as `already_passing` without
-    confirmation. Otherwise the first-change wait starts when the last Control Run is collected.
+    from the Control score. Control and absolute Target comparisons round both values to two decimals,
+    halfway up. Candidate evaluation and Confirmation also use rounding for relative Targets below
+    1.00. At a relative Target of 1.00, both require an actual perfect score. Control meeting the
+    Target ends as `already_passing` without Confirmation. Otherwise the first-change wait starts when the last Control Run is collected.
     A later Experiment whose mean reaches the target is
     not a pass yet: it gets n confirmation Runs (SC-613, ADR 0010 point 5), and it passes only when the mean
     of those Runs alone also reaches the target. During confirmation only the budget can stop the Loop: the
@@ -519,11 +520,14 @@ def experiment_state(cfg: dict, state: dict, number: int) -> str:
     if number == 0:
         return "complete"
     target = effective_target(cfg, state)
-    if not reaches(experiment_scores(state, number, cfg["k"], first)["mean"], target):
+    require_perfect = "target" not in cfg and target == 1
+    if not reaches(experiment_scores(state, number, cfg["k"], first)["mean"], target,
+                   require_perfect=require_perfect):
         return "complete"
     if len(confirmation) < cfg["n"]:
         return "incomplete" if ended else "confirming"
-    confirmed = reaches(experiment_scores(state, number, cfg["k"], confirmation)["mean"], target)
+    confirmed = reaches(experiment_scores(state, number, cfg["k"], confirmation)["mean"], target,
+                        require_perfect=require_perfect)
     return "passed" if confirmed else "not_passed"
 
 
@@ -545,8 +549,10 @@ def effective_target(cfg: dict, state: dict) -> Decimal | None:
     return Decimal(f"{whole}.{cents:02d}")
 
 
-def reaches(mean: Fraction | None, target) -> bool:
-    """Compare score and Target at two decimals, rounding halfway up."""
+def reaches(mean: Fraction | None, target, *, require_perfect: bool = False) -> bool:
+    """Compare at two decimals, or require an exact perfect score for a relative 100% Target."""
+    if require_perfect:
+        return mean == 1
     return mean is not None and target is not None and _hundredths(mean) >= _hundredths(Fraction(target))
 
 

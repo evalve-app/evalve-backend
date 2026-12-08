@@ -337,7 +337,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(words, description)
 
     async def test_the_start_description_says_to_report_the_rule_until_control_is_scored(self):
-        self.assertIn("Target: Control + 50% of the shortfall from 100%", await self.start_description())
+        self.assertIn("Target: Control + 75% of the shortfall from 100%", await self.start_description())
 
     async def test_the_start_description_says_to_report_an_absolute_target_at_once(self):
         self.assertIn("With an absolute `target`, report that Target at once", await self.start_description())
@@ -348,7 +348,10 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         start = tools["evalve_loop_start"]
         share = start.inputSchema["properties"]["improvement_over_control"]["description"]
         for text in (start.description, share):
-            self.assertIn("a Control mean of 0.625 with a share of 0.5 gives a Target of 0.82", text)
+            self.assertIn("a Control mean of 0.625 with the default share of 0.75 gives a Target of 0.91", text)
+
+        for text in (start.description, share, tools["evalve_loop_status"].description):
+            self.assertIn("When a relative Target rounds to 1.00, candidate evaluation and Confirmation each require an actual score of 1.0.", text)
 
     async def test_the_start_parameters_say_that_n_k_and_target_override_the_rigor_and_the_rule(self):
         async with session(FakeBackend()) as client:
@@ -361,7 +364,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Overrides the", properties[name]["description"])
         self.assertIn("overrides the rule; do not give it together with `improvement_over_control`",
                       properties["target"]["description"])
-        self.assertIn("0.5 by default", properties["improvement_over_control"]["description"])
+        self.assertIn("0.75 when neither this nor target is given", properties["improvement_over_control"]["description"])
 
     async def test_no_tool_text_says_the_target_defaults_to_100_percent(self):
         for tool, words in (await self.tool_texts()).items():

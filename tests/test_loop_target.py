@@ -2,7 +2,9 @@
 
 from decimal import Decimal
 
-from test_steps import LOOPS, StepsTest
+from evalve_backend.loops_api import _request_hash, _setup
+from evalve_backend.loop_models import StartLoop
+from test_steps import LOOPS, START, StepsTest
 
 
 class LoopTargetTest(StepsTest):
@@ -21,7 +23,7 @@ class LoopTargetTest(StepsTest):
         reply = self.start()
         self.assertEqual(reply.status_code, 201, reply.text)
         loop_id = reply.json()["loop_id"]
-        for settings in ({"target": None}, {"improvement_over_control": "0.50"}):
+        for settings in ({"target": None}, {"improvement_over_control": "0.750"}):
             with self.subTest(settings=settings):
                 before = len(self.kitaru.requests)
                 retry = self.start(settings)
@@ -32,16 +34,40 @@ class LoopTargetTest(StepsTest):
         self.assertEqual(self.start({"target": "1.0"}).status_code, 409)
         self.assertEqual(len(self.kitaru.runs), 1)
 
+    def test_an_omitted_target_retries_the_legacy_default_without_preflight(self):
+        legacy = {"improvement_over_control": "0.5"}
+        loop_id = self.started(**legacy)
+        key = next(iter(self.store._starts))
+        legacy_hash = _request_hash(_setup(StartLoop.model_validate(START | legacy)))
+        self.store._starts[key] = loop_id, legacy_hash
+
+        before = len(self.kitaru.requests)
+        retry = self.start()
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(retry.json()["loop_id"], loop_id)
+        self.assertEqual(retry.json()["setup"]["improvement_over_control"], "0.5")
+        self.assertEqual(len(self.kitaru.requests) - before, 1)
+        self.assertEqual(self.start(legacy).status_code, 200)
+        self.assertEqual(self.start({"improvement_over_control": "0.75"}).status_code, 409)
+        self.assertEqual(self.start({"name": "Changed settings"}).status_code, 409)
+        self.assertEqual(len(self.kitaru.runs), 1)
+
+    def test_an_omitted_target_conflicts_with_a_new_explicit_half_share(self):
+        legacy = {"improvement_over_control": "0.5"}
+        self.started(**legacy)
+        self.assertEqual(self.start(legacy).status_code, 200)
+        self.assertEqual(self.start().status_code, 409)
+
     def test_a_relative_target_is_exposed_after_control_scores(self):
-        loop_id = self.start_cohort(2, target=None)
+        loop_id = self.start_cohort(5, target=None)
         self.assertNotIn("target", self.stored(loop_id)["config"])
         setup = self.status(loop_id)["setup"]
         self.assertIsNone(setup["target"])
         self.assertIsNone(setup["effective_target"])
-        self.assertEqual(setup["improvement_over_control"], "0.5")
+        self.assertEqual(setup["improvement_over_control"], "0.75")
         self.assertEqual(setup["rigor"], "medium")
-        detail = self.collect_score(loop_id, 1)
-        self.assertEqual(detail["setup"]["effective_target"], "0.75")
+        detail = self.collect_score(loop_id, 3)
+        self.assertEqual(detail["setup"]["effective_target"], "0.90")
         self.assertEqual(detail["next"]["action"], "needs_change")
         self.assertEqual(len(self.kitaru.runs), 1)
 

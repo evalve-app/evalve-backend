@@ -469,7 +469,16 @@ async def start_loop(
     override = body.task_size
     hash_input = config if override is None else config | {"task_size": override.model_dump()}
     request_hash = _request_hash(hash_input)
-    result = await to_thread(store.find_start, caller.id, idempotency_key, request_hash)
+    legacy_request_hash = None
+    if body.target is None:
+        if body.improvement_over_control is None:
+            legacy_request_hash = _request_hash(hash_input | {"improvement_over_control": "0.5"})
+        elif config["improvement_over_control"] == "0.5":
+            # Legacy starts hashed explicit and implicit 0.5 identically. Distinguish new
+            # explicit 0.5 starts so a retry omitting the rule conflicts with those keys.
+            legacy_request_hash = request_hash
+            request_hash = _request_hash(hash_input | {"explicit_legacy_target_share": True})
+    result = await to_thread(store.find_start, caller.id, idempotency_key, request_hash, legacy_request_hash)
     if result is None:
         if override is not None:
             if not settings.allow_task_size_override:
@@ -498,7 +507,7 @@ async def start_loop(
             else TaskSize(override.cpu, override.memory, override.max_replays, "override")
         )
         start = LoopStart(caller.id, config["name"], slug, prepared.agent_id, config, prepared.preflight,
-                          idempotency_key, request_hash, task_size=task_size)
+                          idempotency_key, request_hash, task_size=task_size, legacy_request_hash=legacy_request_hash)
         result = await to_thread(store.start_loop, start, prepared.first_run)
     if result.disposition == "key_conflict":
         raise HTTPException(409, "This Idempotency-Key was already used with different Loop settings.")

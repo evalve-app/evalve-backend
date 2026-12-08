@@ -89,17 +89,19 @@ class MemoryStore(Store):
             lock = self._locks.setdefault(loop_id, threading.Lock())
         return _MemoryLock(lock) if lock.acquire(blocking=False) else None
 
-    def find_start(self, owner, key, request_hash):
+    def find_start(self, owner, key, request_hash, legacy_request_hash=None):
         existing = self._starts.get((owner, key))
         if existing is None:
             return None
         loop_id, saved_hash = existing
-        if saved_hash != request_hash:
+        if saved_hash not in (request_hash, legacy_request_hash):
             return StartResult("key_conflict")
         return StartResult("replayed", loop_id)
 
     def start_loop(self, start: LoopStart, first_run: RunPlan):
-        existing = self.find_start(start.owner_account_id, start.idempotency_key, start.request_hash)
+        existing = self.find_start(
+            start.owner_account_id, start.idempotency_key, start.request_hash, start.legacy_request_hash
+        )
         if existing is not None:
             return existing
         if any(loop["status"] == "running" and (loop["agent_id"], loop["slug"]) == (start.agent_id, start.slug)
