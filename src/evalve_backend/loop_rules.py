@@ -187,7 +187,7 @@ def validate_config(form: dict) -> dict:
     else:
         cfg.pop("target", None)
         if cfg.get("improvement_over_control") is None:
-            cfg["improvement_over_control"] = "0.5"
+            cfg["improvement_over_control"] = "0.75"
         share = config_dollars(cfg, "improvement_over_control")
         if not 0 < share <= 1:
             raise ConfigError("improvement_over_control must be greater than 0 and at most 1.")

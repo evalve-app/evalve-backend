@@ -21,7 +21,7 @@ class LoopTargetTest(StepsTest):
         reply = self.start()
         self.assertEqual(reply.status_code, 201, reply.text)
         loop_id = reply.json()["loop_id"]
-        for settings in ({"target": None}, {"improvement_over_control": "0.50"}):
+        for settings in ({"target": None}, {"improvement_over_control": "0.750"}):
             with self.subTest(settings=settings):
                 before = len(self.kitaru.requests)
                 retry = self.start(settings)
@@ -33,15 +33,15 @@ class LoopTargetTest(StepsTest):
         self.assertEqual(len(self.kitaru.runs), 1)
 
     def test_a_relative_target_is_exposed_after_control_scores(self):
-        loop_id = self.start_cohort(2, target=None)
+        loop_id = self.start_cohort(5, target=None)
         self.assertNotIn("target", self.stored(loop_id)["config"])
         setup = self.status(loop_id)["setup"]
         self.assertIsNone(setup["target"])
         self.assertIsNone(setup["effective_target"])
-        self.assertEqual(setup["improvement_over_control"], "0.5")
+        self.assertEqual(setup["improvement_over_control"], "0.75")
         self.assertEqual(setup["rigor"], "medium")
-        detail = self.collect_score(loop_id, 1)
-        self.assertEqual(detail["setup"]["effective_target"], "0.75")
+        detail = self.collect_score(loop_id, 3)
+        self.assertEqual(detail["setup"]["effective_target"], "0.90")
         self.assertEqual(detail["next"]["action"], "needs_change")
         self.assertEqual(len(self.kitaru.runs), 1)
 

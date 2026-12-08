@@ -1463,7 +1463,7 @@ class TargetComparisonTest(unittest.TestCase):
                 cfg = loop_rules.validate_config(form(**settings))
                 if settings.get("target") is None:
                     self.assertNotIn("target", cfg)
-                    self.assertEqual(cfg["improvement_over_control"], "0.5")
+                    self.assertEqual(cfg["improvement_over_control"], "0.75")
                 else:
                     self.assertEqual(cfg["target"], settings["target"])
                     self.assertNotIn("improvement_over_control", cfg)

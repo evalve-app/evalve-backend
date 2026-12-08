@@ -174,9 +174,9 @@ def build_server(backend: Backend) -> FastMCP:
         "that Preflight resolved (`setup.n`, `setup.k`). Runs go one at a time. Incomplete retries are excluded "
         "from that count. "
         "The Target rule is fixed at start: the Target is the mean pass^k of the Control Experiment plus a share "
-        "of its shortfall from 100%, the Improvement over Control, 50% by default. With the rule, the Target is "
+        "of its shortfall from 100%, the Improvement over Control, 75% by default. With the rule, the Target is "
         "known only after the Control Experiment. Before that, report the rule to the Teammate, for example "
-        "\"Target: Control + 50% of the shortfall from 100%\". " + TARGET_ROUNDING + " Once "
+        "\"Target: Control + 75% of the shortfall from 100%\". " + TARGET_ROUNDING + " Once "
         "`setup.effective_target` is set, report that number. An absolute `target` overrides the rule. "
         "With an absolute `target`, report that Target at once, for example \"Target: 90% (absolute)\". "
         + JUDGES + " " + POLL + " " + WARNINGS
@@ -201,7 +201,7 @@ def build_server(backend: Backend) -> FastMCP:
         ))] = None,
         improvement_over_control: Annotated[StrictFloat | str | None, Field(description=(
             "The share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks an "
-            "Experiment to remove: greater than 0 and at most 1, 0.5 by default. The Target is Control + this "
+            "Experiment to remove: greater than 0 and at most 1, 0.75 when neither this nor target is given. The Target is Control + this "
             "share × (1 − Control), known when the Control Experiment is scored. " + TARGET_ROUNDING
         ))] = None,
         n: Annotated[StrictInt | None, Field(ge=1, description=(

@@ -337,7 +337,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(words, description)
 
     async def test_the_start_description_says_to_report_the_rule_until_control_is_scored(self):
-        self.assertIn("Target: Control + 50% of the shortfall from 100%", await self.start_description())
+        self.assertIn("Target: Control + 75% of the shortfall from 100%", await self.start_description())
 
     async def test_the_start_description_says_to_report_an_absolute_target_at_once(self):
         self.assertIn("With an absolute `target`, report that Target at once", await self.start_description())
@@ -361,7 +361,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Overrides the", properties[name]["description"])
         self.assertIn("overrides the rule; do not give it together with `improvement_over_control`",
                       properties["target"]["description"])
-        self.assertIn("0.5 by default", properties["improvement_over_control"]["description"])
+        self.assertIn("0.75 when neither this nor target is given", properties["improvement_over_control"]["description"])
 
     async def test_no_tool_text_says_the_target_defaults_to_100_percent(self):
         for tool, words in (await self.tool_texts()).items():

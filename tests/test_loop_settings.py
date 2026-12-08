@@ -95,7 +95,7 @@ class LoopSettingsTest(unittest.TestCase):
         self.assertEqual(reply.status_code, 201, reply.text)
         self.assertIsNone(reply.json()["setup"]["effective_target"])
         self.assertEqual(reply.json()["setup"]["rigor"], "medium")
-        self.assertEqual(self.store.get_loop(None, reply.json()["loop_id"])["config"]["improvement_over_control"], "0.5")
+        self.assertEqual(self.store.get_loop(None, reply.json()["loop_id"])["config"]["improvement_over_control"], "0.75")
         self.assertEqual(len(self.kitaru.requests_to("POST", r"/api/v1/experiments/[^/]+/runs")), 1)
 
     def test_target_accepts_both_boundaries_and_exact_decimal_strings(self):
