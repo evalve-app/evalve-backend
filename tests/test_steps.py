@@ -26,7 +26,7 @@ from evalve_backend.loop_tasks import hash_secret
 from evalve_backend.settings import FargateSettings
 from evalve_backend.steps import _run_judge_cost
 from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, FakeKitaru
-from helpers import TOKEN, client
+from helpers import REFRESHED_JUDGE, TOKEN, client, refreshed_catalog
 from memory_store import MemoryStore
 
 LOOPS = "/evalve/v1/loops"
@@ -1639,6 +1639,16 @@ class ModelSpendTest(StepsTest):
         self.assertEqual(result["judge_cost_unknown"], [])
         self.assertEqual(Decimal(result["cost_usd"]), Decimal(result["recorded_cost_usd"]) + judge_estimate)
         self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal(result["cost_usd"]))
+
+    def test_collect_prices_judges_from_the_refreshed_catalog(self):
+        loop_id = self.started(judge_models={"policy@1": REFRESHED_JUDGE})
+        self.finish("pass", cost="0.02")
+        with refreshed_catalog():
+            detail = self.status(loop_id)
+        result = self.stored(loop_id)["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["judge_cost_unknown"], [])
+        self.assertGreater(Decimal(result["judge_estimate_usd"]), 0)
+        self.assertEqual(detail["spend"]["judge_cost_unknown"], [])
 
     def set_model_calls(self, *calls):
         session_ids = [session_id for session_id, session in self.kitaru.sessions.items()

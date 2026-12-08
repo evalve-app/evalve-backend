@@ -14,7 +14,7 @@ from evalve_backend.preflight import preflight, run_spec_hash
 from fake_kitaru import (
     AGENT_ID, AGENT_VERSION_ID, COHORT_VERSION_ID, EVALUATOR_ID, EVALUATOR_VERSION_ID, FakeKitaru,
 )
-from helpers import KITARU_URL, TOKEN
+from helpers import KITARU_URL, REFRESHED_JUDGE, TOKEN, refreshed_catalog
 
 AUTHORIZATION = f"Bearer {TOKEN}"
 ACCOUNT = Account(id="account-1", name="jack")
@@ -77,6 +77,14 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prepared.preflight["warnings"], [
             "Judge cost unknown for evaluator policy@1: counted as $0. Give `judge_models` or `judge_estimate_usd`.",
         ])
+
+    async def test_judge_is_priced_from_the_refreshed_catalog(self):
+        before = await self.run_preflight(judge_models={"policy@1": REFRESHED_JUDGE})
+        self.assertEqual(before.preflight["judge_cost_unknown"], ["policy@1"])
+        with refreshed_catalog():
+            after = await self.run_preflight(judge_models={"policy@1": REFRESHED_JUDGE})
+        self.assertEqual(after.preflight["judge_cost_unknown"], [])
+        self.assertGreater(after.first_run.estimated_cost_usd, before.first_run.estimated_cost_usd)
 
     async def test_rigor_defaults_and_independent_overrides(self):
         for settings, expected in (

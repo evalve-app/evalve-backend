@@ -3,10 +3,70 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx2
+from genai_prices import UpdatePrices, update_prices
+from genai_prices.data_snapshot import get_snapshot
+
+from evalve_backend.__main__ import PRICE_REFRESH_SECONDS, main
 from evalve_backend.pricing import MODEL_PRICES, fill_session_cost, judge_cost, judge_model, judge_tokens, price_call
+from helpers import REFRESHED_JUDGE, refreshed_catalog
 
 TOKENS = {"input_tokens": 1_000, "output_tokens": 100, "cached_input_tokens": 200}
 CALL = {"node_type": "llm_call", "model": "gpt-4o", "model_provider": "openai", "tokens": TOKENS}
+
+
+class PriceRefreshTest(unittest.TestCase):
+    def test_backend_starts_a_daily_updater_and_stops_it_on_exit(self):
+        settings = SimpleNamespace(host="127.0.0.1", port=8100)
+        with (
+            patch("sys.argv", ["evalve-backend"]),
+            patch("evalve_backend.__main__.Settings.from_environment", return_value=settings),
+            patch("evalve_backend.__main__.wait_for_database"),
+            patch("evalve_backend.__main__.migrate", return_value=[]),
+            patch("evalve_backend.__main__.create_app") as create_app,
+            patch("evalve_backend.__main__.UpdatePrices") as update_prices,
+            patch("evalve_backend.__main__.uvicorn.run") as serve,
+        ):
+            updater = update_prices.return_value
+            serve.side_effect = lambda *args, **kwargs: updater.__enter__.assert_called_once()
+            self.assertEqual(main(), 0)
+        update_prices.assert_called_once_with(update_interval=86_400)
+        serve.assert_called_once_with(create_app.return_value, host=settings.host, port=settings.port)
+        updater.__exit__.assert_called_once_with(None, None, None)
+
+
+class OfflineUpdate(UpdatePrices):
+    """The real background updater, with a price server that cannot be reached."""
+
+    def fetch(self):
+        raise httpx2.ConnectError("price server unreachable")
+
+
+class PriceRefreshFailureTest(unittest.TestCase):
+    evaluator = {"ref": "policy@1", "provider": "typesafe"}
+
+    def fail_one_fetch(self):
+        updater = OfflineUpdate(update_interval=PRICE_REFRESH_SECONDS)
+        with self.assertLogs("genai-prices", "ERROR"), updater:
+            with self.assertRaises(httpx2.ConnectError):
+                updater.wait(timeout=5)
+            thread = update_prices._shared_updater.thread
+        if thread is not None:
+            thread.join(timeout=5)
+
+    def test_a_failed_fetch_keeps_the_bundled_catalog(self):
+        bundled = get_snapshot()
+        self.fail_one_fetch()
+        self.assertIs(get_snapshot(), bundled)
+        self.assertEqual(judge_model(self.evaluator, None, {}), "jev-1.14.0")
+        self.assertIsNotNone(price_call("gpt-4o", "openai", TOKENS))
+
+    def test_a_failed_fetch_keeps_the_last_successful_catalog(self):
+        with refreshed_catalog() as fetched:
+            self.fail_one_fetch()
+            self.assertIs(get_snapshot(), fetched)
+            self.assertEqual(judge_model(self.evaluator, None, {}), REFRESHED_JUDGE)
+            self.assertGreater(judge_cost({}, self.evaluator, None, {}), 0)
 
 
 class JudgePricingTest(unittest.TestCase):

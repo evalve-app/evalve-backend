@@ -1,8 +1,14 @@
 """Shared pieces for the tests: settings, and a fake Kitaru server."""
 
+import dataclasses
+from contextlib import contextmanager
+from decimal import Decimal
+
 import httpx
 import psycopg
 from fastapi.testclient import TestClient
+from genai_prices import data_snapshot
+from genai_prices.types import ClauseEquals, ModelInfo, ModelPrice
 from psycopg import sql
 
 from evalve_backend import database
@@ -15,6 +21,25 @@ ACCOUNT = {
     "id": "0b0e7c1e-6f0f-4c59-9d7b-1f2f1c8f9a10", "name": "alyssa", "email": "alyssa@example.test",
     "is_service_account": False, "is_admin": True, "active": True, "metadata": {},
 }
+
+REFRESHED_JUDGE = "jev-9.0.0"
+"""A Jev model that only the refreshed price catalog lists."""
+
+
+@contextmanager
+def refreshed_catalog():
+    """Install a fetched price catalog that adds REFRESHED_JUDGE, as the daily updater would."""
+    bundled = data_snapshot._bundled_snapshot()
+    model = ModelInfo(id=REFRESHED_JUDGE, match=ClauseEquals(equals=REFRESHED_JUDGE), name="Jev 9",
+                      prices=ModelPrice(input_mtok=Decimal("1"), output_mtok=Decimal("2")))
+    providers = [dataclasses.replace(provider, models=[*provider.models, model]) if provider.id == "typesafe"
+                 else provider for provider in bundled.providers]
+    snapshot = data_snapshot.DataSnapshot(providers, from_auto_update=True)
+    data_snapshot.set_custom_snapshot(snapshot)
+    try:
+        yield snapshot
+    finally:
+        data_snapshot.set_custom_snapshot(None)
 
 
 def settings(**overrides) -> Settings:

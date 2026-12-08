@@ -101,7 +101,8 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         route = operation("POST", "/evalve/v1/loops")
         start = shape(body_schema(route), CONTRACT)
         # SC-700 exposes Rigor and the improvement share through the MCP tool.
-        for field in ("task_size", "rigor", "improvement_over_control"):
+        # SC-701 exposes the Judge fields.
+        for field in ("task_size", "rigor", "improvement_over_control", "judge_models", "judge_estimate_usd"):
             self.assertIn(field, start["fields"])
             self.assertNotIn(field, start["required"])
             start = without(start, field)
