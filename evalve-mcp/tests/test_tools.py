@@ -294,6 +294,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         for words in (
             "`judge_models`", "same `ref` as in `evaluators`", "Ask the Teammate only when you cannot find the model",
             "Leave out evaluators that call no LLM", "TypeSafe", "`judge_estimate_usd`",
+            "with the value \"unknown\"",
         ):
             self.assertIn(words, start)
 

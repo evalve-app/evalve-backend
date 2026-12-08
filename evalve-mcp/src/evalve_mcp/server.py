@@ -54,7 +54,9 @@ WARNINGS = (
 JUDGES = (
     "Judge cost: for each selected evaluator that calls an LLM, find the model ID it calls in its config or "
     "code and send it in `judge_models`, keyed by the same `ref` as in `evaluators`. Ask the Teammate only "
-    "when you cannot find the model. Leave out evaluators that call no LLM: the backend prices every "
+    "when you cannot find the model. If neither of you knows it, still send the evaluator in `judge_models`, "
+    "with the value \"unknown\": otherwise the backend takes it for an evaluator that calls no LLM, and "
+    "leaves out its cost with no warning. Leave out evaluators that call no LLM: the backend prices every "
     "evaluator in `judge_models` as a Judge. Leave out the bundled TypeSafe evaluators: the backend "
     "already knows their model. Send `judge_estimate_usd` only when the Teammate gives a cost per grade "
     "for a Judge whose model or price is unknown."
