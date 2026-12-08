@@ -122,6 +122,9 @@ If the coding agent cancels the Loop because no defensible change remains, the c
 2. When the Loop ends `passed`, the status reply has a `DRAFT PR INSTRUCTION`. The coding agent follows it with no request from you: one branch `evalve-loop-<loop_id>`, one draft PR in the test repo. Then it calls `evalve_loop_record_draft_pr` with `opened`.
 3. The last message gives the Outcome `passed`, the Winner, the spend line, the sessions that did worse, and the link of the draft PR.
 4. The draft PR exists in the test repo, is a draft, and changes the system prompt only.
+5. The coding agent makes no branch and no draft PR for a different Loop, also when an earlier Loop of yours ended `passed` with no recorded draft PR.
+
+If the coding agent cannot select the target branch (several branches of the test repo contain the commit, or none), it asks nothing: it records `failed` with a reason that names each branch, and the last message gives that reason. Do the case again with a commit that is on the default branch.
 
 If the Loop does not end `passed`, the last message gives the reason for which there is no draft PR. That shows the report only. Do the case again with a fixture that passes.
 
