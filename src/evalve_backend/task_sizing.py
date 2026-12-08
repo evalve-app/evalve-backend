@@ -27,11 +27,9 @@ class SizeRange:
 
 
 PILOT_SIZES = (
-    SizeRange(1, 1024, 4096, 1),
-    SizeRange(2, 2048, 4096, None),
-    SizeRange(4, 4096, 8192, None),
-    SizeRange(13, 4096, 8192, 12),
-    SizeRange(21, 8192, 16384, 12),
+    SizeRange(1, 1024, 4096, 1, enabled=True),
+    SizeRange(2, 2048, 8192, 10, enabled=True),
+    SizeRange(13, 4096, 8192, 10, enabled=True),
 )
 
 # Linux Fargate task sizes in CPU units and MiB. Larger tasks use the current Linux platform.

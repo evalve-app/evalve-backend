@@ -865,11 +865,13 @@ class FargateLaunchTest(StepsTest):
             self.assertEqual(task["task_definition_arn"], definition_arn)
             self.assertEqual(self.kitaru.requests_to("POST", RUNS), [])
             self.assertEqual(kwargs["networkConfiguration"]["awsvpcConfiguration"]["assignPublicIp"], "ENABLED")
-            self.assertEqual(set(kwargs["overrides"]), {"containerOverrides"})
+            self.assertEqual(set(kwargs["overrides"]), {"containerOverrides", "cpu", "memory"})
+            self.assertEqual(kwargs["overrides"]["cpu"], "2048")
+            self.assertEqual(kwargs["overrides"]["memory"], "8192")
             override, = kwargs["overrides"]["containerOverrides"]
             environment = {item["name"]: item["value"] for item in override["environment"]}
             self.assertEqual(len(environment), 8)
-            self.assertEqual(environment["EVALVE_MAX_REPLAYS"], "10")
+            self.assertEqual(environment["EVALVE_MAX_REPLAYS"], "2")
             self.assertEqual(environment["EVALVE_LOOP_ID"], loop_id)
             secret = environment["EVALVE_LOOP_TASK_SECRET"]
             self.assertEqual(task["secret_hash"], hash_secret(secret))
