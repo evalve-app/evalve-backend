@@ -292,7 +292,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         # sc-701: the start tells the coding agent how to fill in the Judge fields.
         start = tools["evalve_loop_start"].description
         for words in (
-            "`judge_models`", "same `ref` as in `evaluators`", "Ask the Teammate only when you cannot find the model",
+            "`judge_models`", "same `ref` as in `evaluators`", "ask the Teammate only when you cannot find the model",
             "Leave out evaluators that call no LLM", "TypeSafe", "`judge_estimate_usd`",
             "with the value \"unknown\"",
         ):
@@ -387,7 +387,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         preview = tools["evalve_loop_baseline_preview"].description
         self.assertIn("adapter code", preview)
         self.assertIn("both prompt and model overrides", preview)
-        self.assertIn("Ask the Teammate before starting", preview)
+        self.assertIn("ask the Teammate before starting", preview)
         properties = start.inputSchema["properties"]
         for selector in ("control_model", "control_prompt"):
             self.assertIn("intended call", properties[selector]["description"])

@@ -25,10 +25,32 @@ NO_KEY = (
 BAD_KEY = "The backend refused the key (401). Make sure that KITARU_API_KEY is a valid Kitaru API key for this server."
 NOT_LOST = "The Loop is not lost. Call evalve_loop_status again in a minute."
 NAME_IN_USE = "Call evalve_loop_list to find the Loop that has this name."
+# Preflight refuses a start with a message that has one of these phrases (`preflight.py` of the backend). The
+# message alone tells the coding agent to send an estimate or to build the agent version, and each of those
+# changes a setup that a Teammate approved. The text after the phrase says what to do on each path.
+START_RECOVERY = {
+    "No cost is recorded for this cohort on this agent version.": (
+        "On the Handoff path: do not send `control_estimate_usd`, and start nothing. Tell the Teammate to select or "
+        "prepare a cohort version whose sessions were recorded on the approved agent version and have a usable "
+        "cost, then to approve the setup again in New Loop and paste the new handoff prompt. On the direct path: "
+        "the Teammate can give `control_estimate_usd`."
+    ),
+    "records no commit, so the Loop cannot get a draft PR.": (
+        "On the Handoff path: do not call `evalve_agent_build`, and do not start with a different agent version. "
+        "Tell the Teammate the two ways to a later start. One: approve the setup again in New Loop with **Create a "
+        "draft PR** not checked; if the Loop passes, the Teammate applies the winning change. Two: build the agent "
+        "version again, select the new agent version in New Loop, approve the setup, and paste the new handoff "
+        "prompt."
+    ),
+}
 
 
 class BackendError(Exception):
-    """A message for the coding agent."""
+    """A message for the coding agent, with the status of the backend answer when there is one."""
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def checked_server_url(url: str) -> str:
@@ -90,8 +112,8 @@ class Backend:
     async def start_loop(self, setup: dict) -> str:
         # One key for each tool call. The repeats of this call send the same key, so they make one Loop.
         headers = {"Idempotency-Key": str(uuid4())}
-        return await self._call("POST", "/v1/loops", body=setup, headers=headers, timeout=SLOW_SECONDS,
-                                hints={409: NAME_IN_USE})
+        return await self._call("POST", "/v1/loops", refusal_text=_with_recovery, body=setup, headers=headers,
+                                timeout=SLOW_SECONDS, hints={409: NAME_IN_USE})
 
     async def loop_status(self, loop_id: str) -> list[str]:
         """Return the backend JSON as the first content block, so that a client can parse that block as JSON.
@@ -154,11 +176,13 @@ class Backend:
     async def run_evidence(self, loop_id: str, experiment: int, run: int) -> str:
         return await self._call("GET", f"/v1/loops/{_segment(loop_id)}/experiments/{experiment}/runs/{run}")
 
-    async def _call(self, method: str, path: str, **options) -> str:
+    async def _call(
+        self, method: str, path: str, *, refusal_text: Callable[[BackendError], str] = str, **options,
+    ) -> str:
         try:
             text = (await self._send(method, path, **options)).text
         except BackendError as error:
-            text = str(error)
+            text = refusal_text(error)
         return self._with_warning(text)
 
     def _with_warning(self, text: str) -> str:
@@ -201,7 +225,19 @@ def _accepted(response: httpx.Response, hints: dict[int, str]) -> httpx.Response
         return response
     if response.status_code == 401:
         raise BackendError(BAD_KEY)
-    raise BackendError(" ".join(filter(None, (_detail(response), hints.get(response.status_code)))))
+    message = " ".join(filter(None, (_detail(response), hints.get(response.status_code))))
+    raise BackendError(message, response.status_code)
+
+
+def _with_recovery(refusal: BackendError) -> str:
+    """The message of a refused start, with the recovery text when Preflight refused it for one of the two reasons."""
+    message = str(refusal)
+    # Preflight answers 422. A refusal with a different status is not one of the two, also when it has a phrase.
+    if refusal.status == 422:
+        for phrase, recovery in START_RECOVERY.items():
+            if phrase in message:
+                return f"{message}\n{recovery}"
+    return message
 
 
 def _json_object(text: str) -> dict | None:
