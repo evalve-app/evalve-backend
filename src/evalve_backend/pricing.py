@@ -74,11 +74,16 @@ def judge_tokens(session: dict) -> dict[str, int]:
     }
 
 
+def is_typesafe(provider: str | None) -> bool:
+    """Compare the provider with case and spaces ignored, so that each check agrees on "TypeSafe"."""
+    return (provider or "").strip().casefold() == "typesafe"
+
+
 def _is_judge(evaluator: dict, cfg: dict) -> bool:
     """A Judge asks an LLM: its provider is TypeSafe or an LLM provider, or `judge_models` names its model.
     An evaluator registered with no provider, or another one, is deterministic."""
     provider = (evaluator.get("provider") or "").strip().casefold()
-    return provider == "typesafe" or provider in PROVIDER_IDS or evaluator["ref"] in (cfg.get("judge_models") or {})
+    return is_typesafe(provider) or provider in PROVIDER_IDS or evaluator["ref"] in (cfg.get("judge_models") or {})
 
 
 def judge_model(evaluator: dict, params: dict | None, cfg: dict) -> str | None:
@@ -91,7 +96,7 @@ def judge_model(evaluator: dict, params: dict | None, cfg: dict) -> str | None:
         return override
     if isinstance(model, str) and model.strip():
         return model
-    if evaluator.get("provider") != "typesafe":
+    if not is_typesafe(evaluator.get("provider")):
         return None
     return evaluator.get("default_model") or newest_jev()
 

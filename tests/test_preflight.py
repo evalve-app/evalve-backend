@@ -79,6 +79,13 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
             "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop.",
         ])
 
+    async def test_a_typesafe_provider_with_capitals_keeps_the_typesafe_model_and_is_priced(self):
+        self.kitaru.evaluators[EVALUATOR_ID]["provider"] = "TypeSafe"
+        prepared = await self.run_preflight()
+        self.assertEqual(prepared.preflight["judge_default_models"], {"policy@1": "jev-1.14.0"})
+        self.assertEqual(prepared.preflight["judge_cost_unknown"], [])
+        self.assertGreater(prepared.first_run.estimated_cost_usd, Decimal("0.10"))
+
     async def test_judge_is_priced_from_the_refreshed_catalog(self):
         before = await self.run_preflight(judge_models={"policy@1": REFRESHED_JUDGE})
         self.assertEqual(before.preflight["judge_cost_unknown"], ["policy@1"])
