@@ -106,6 +106,7 @@ class ModelCatalogAttempt(BaseModel):
     request_id: UUID
     run_spec_fingerprint: RunSpecFingerprint
     started_at: datetime
+    can_publish_models: bool = Field(description="Whether this reservation can accept a discovered result.")
 
 
 class ModelCatalog(BaseModel):
@@ -198,7 +199,7 @@ async def begin_model_catalog_discovery(
         )
     if attempt["owner_account_id"] != caller.id or attempt["run_spec_fingerprint"] != run_spec_hash(version):
         raise HTTPException(409, "Reserve a new discovery attempt for the current agent version.")
-    return attempt
+    return attempt | {"can_publish_models": bool(attempt["binding_revisions"])}
 
 
 async def _verify_publication(api: KitaruApi, version: dict, attempt: dict, result: dict) -> None:
@@ -207,6 +208,10 @@ async def _verify_publication(api: KitaruApi, version: dict, attempt: dict, resu
         raise HTTPException(409, "The run spec changed. Start discovery again.")
     if result["status"] == "unavailable":
         return
+    if not attempt["binding_revisions"]:
+        raise HTTPException(
+            409, "This attempt can only report unavailable discovery. Start discovery again to publish models.",
+        )
     # The version may have changed and then been restored while the CLI checked a different binding.
     if result["run_spec_fingerprint"] != reserved_fingerprint:
         raise HTTPException(409, "Discovery used a different run spec. Start discovery again.")

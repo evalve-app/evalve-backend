@@ -2600,6 +2600,11 @@
       },
       "ModelCatalogAttempt": {
         "properties": {
+          "can_publish_models": {
+            "description": "Whether this reservation can accept a discovered result.",
+            "title": "Can Publish Models",
+            "type": "boolean"
+          },
           "request_id": {
             "format": "uuid",
             "title": "Request Id",
@@ -2619,7 +2624,8 @@
         "required": [
           "request_id",
           "run_spec_fingerprint",
-          "started_at"
+          "started_at",
+          "can_publish_models"
         ],
         "title": "ModelCatalogAttempt",
         "type": "object"

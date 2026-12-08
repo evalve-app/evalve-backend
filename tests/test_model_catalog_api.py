@@ -124,6 +124,22 @@ class TestModelCatalog(unittest.TestCase):
         self.assertEqual(self.publish(refresh, DISCOVERED | {"models": []}).status_code, 204)
         self.assert_blocked("empty", "no_compatible_models")
 
+    def test_a_reservation_without_binding_metadata_can_only_report_unavailable_discovery(self):
+        for status in (403, 503):
+            with self.subTest(kitaru_status=status):
+                self.kitaru.fail("GET", rf"/api/v1/secrets/{SECRET}", status)
+                path, attempt = self.attempt()
+                self.assertFalse(attempt["can_publish_models"])
+                self.assertEqual(self.client.put(path, headers=OWNER_HEADERS).json(), attempt)
+                rejected = self.publish(path)
+                self.assertEqual(rejected.status_code, 409)
+                self.assertIn("can only report unavailable discovery", rejected.json()["detail"])
+                self.assertEqual(self.publish(path, UNAVAILABLE | {"reason": "binding_unreadable"}).status_code, 204)
+                self.assert_blocked("unavailable", "binding_unreadable")
+                retry, reservation = self.attempt()
+                self.assertTrue(reservation["can_publish_models"])
+                self.assertEqual(self.publish(retry).status_code, 204)
+
     def test_a_report_must_match_the_run_spec_and_revisions_at_the_start_of_discovery(self):
         path, _ = self.attempt()
         self.version["run_spec"]["command"] = "python updated.py"
