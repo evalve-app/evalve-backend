@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import io
 import json
 import queue
 import subprocess
@@ -35,6 +36,7 @@ class AgentBuildToolTest(unittest.IsolatedAsyncioTestCase):
             "secret": ["SEARCH_KEY", "API_KEY"],
             "env": ["SETTING=-example", "EMPTY="],
         }
+        discovery = {"secret": ["API_KEY"], "discover_openai_models": "API_KEY"}
         cli = ["build", "--agent", "studybot", "--command", "python agent.py --verbose"]
 
         def fake_build(args, *, run):
@@ -52,15 +54,15 @@ class AgentBuildToolTest(unittest.IsolatedAsyncioTestCase):
             async with session(FakeBackend()) as client:
                 tools = {tool.name: tool for tool in (await client.list_tools()).tools}
                 schema = tools["evalve_agent_build"].inputSchema
-                self.assertEqual(set(schema["properties"]), set(required | options))
+                self.assertEqual(set(schema["properties"]), set(required | options | discovery))
                 self.assertEqual(set(schema["required"]), set(required))
-                for inputs in (required, required | options):
+                for inputs in (required, required | options, required | discovery):
                     result = await client.call_tool("evalve_agent_build", inputs)
                     self.assertFalse(result.isError, text(result))
                 invalid = await client.call_tool("evalve_agent_build", required | {"timeout_seconds": 0})
                 self.assertTrue(invalid.isError)
                 self.assertIn("must be a positive integer", text(invalid))
-        self.assertEqual(runner.call_count, 2)
+        self.assertEqual(runner.call_count, 3)
         self.assertEqual(observed, [
             cli_parser().parse_args(cli),
             cli_parser().parse_args(cli + [
@@ -69,6 +71,7 @@ class AgentBuildToolTest(unittest.IsolatedAsyncioTestCase):
                 "--tool", "search", "--tool", "calculator", "--secret", "SEARCH_KEY",
                 "--secret", "API_KEY", "--env", "SETTING=-example", "--env", "EMPTY=",
             ]),
+            cli_parser().parse_args(cli + ["--secret", "API_KEY", "--discover-openai-models", "API_KEY"]),
         ])
 
     async def test_evalve_error_is_an_mcp_error_with_the_end_of_the_log(self):
@@ -92,6 +95,26 @@ class AgentBuildToolTest(unittest.IsolatedAsyncioTestCase):
 
 
 class AgentBuildResultTest(unittest.TestCase):
+    def test_model_discovery_warning_appears_with_the_registered_version(self):
+        def register_then_warn(args, *, run):
+            publish.print("Agent version: registered-id (number 2)")
+            build.print(
+                "Model discovery: Could not reserve model discovery with the Evalve backend. HTTP 503.",
+                file=sys.stderr,
+            )
+
+        with (
+            patch.object(build, "build", register_then_warn),
+            patch.object(sys, "stderr", io.StringIO()) as stderr,
+        ):
+            report = run_build(argparse.Namespace(), "https://kitaru.example.test")
+
+        self.assertEqual(report, (
+            "Agent version: registered-id (number 2)\n"
+            "Model discovery: Could not reserve model discovery with the Evalve backend. HTTP 503."
+        ))
+        self.assertEqual(stderr.getvalue(), "")
+
     def test_the_build_preserves_the_cli_url_before_falling_back_to_the_server(self):
         def report_settings(args, *, run):
             build.print(build.read_settings(args.env_file)["KITARU_API_URL"])
