@@ -1,4 +1,5 @@
-"""The draft PR instruction in the Loop status, and the tool that reports the draft PR."""
+"""These tests check the draft PR instruction of the Loop status and the tool that reports the draft PR, because
+the coding agent makes the PR from that instruction alone."""
 
 import json
 import unittest

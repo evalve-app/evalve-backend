@@ -301,6 +301,14 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
     async def test_the_start_description_says_to_report_an_absolute_target_at_once(self):
         self.assertIn("With an absolute `target`, report that Target at once", await self.start_description())
 
+    async def test_the_start_description_and_the_share_parameter_say_how_the_backend_rounds_the_target(self):
+        async with session(FakeBackend()) as client:
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        start = tools["evalve_loop_start"]
+        share = start.inputSchema["properties"]["improvement_over_control"]["description"]
+        for text in (start.description, share):
+            self.assertIn("a Control mean of 0.625 with a share of 0.5 gives a Target of 0.82", text)
+
     async def test_the_start_parameters_say_that_n_k_and_target_override_the_rigor_and_the_rule(self):
         async with session(FakeBackend()) as client:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}

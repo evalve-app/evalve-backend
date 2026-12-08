@@ -1,4 +1,5 @@
-"""The Rigor and the Target lines that evalve_loop_status adds after the backend JSON."""
+"""These tests check the Rigor and Target lines of evalve_loop_status, because the Teammate reads the Target in
+those words and a client parses the JSON block before them."""
 
 import json
 import unittest

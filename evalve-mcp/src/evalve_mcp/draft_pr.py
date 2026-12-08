@@ -1,7 +1,5 @@
-"""The text that tells the coding agent how to make the draft PR of a passed Loop.
-
-The MCP makes no GitHub call and runs no `git` or `gh`. The coding agent does the work and reports the
-result with `evalve_loop_record_draft_pr`.
+"""This module writes the instruction for the draft PR of a passed Loop, because the MCP makes no GitHub call and
+runs no `git` or `gh`. The coding agent does the work and reports the result with `evalve_loop_record_draft_pr`.
 """
 
 from evalve_mcp.loop_text import rigor_text, target_text

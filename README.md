@@ -331,7 +331,7 @@ The call waits for the build to finish. A coding agent with a short tool timeout
 
 ### Run Loops
 
-Each Loop tool takes the fields of the API body as typed parameters and returns the backend JSON with no change, after the version line when there is one. `evalve_loop_status` gives the version line and its other text as blocks after the JSON block (see below); the first content block is the JSON alone, so a client can parse it. No tool waits for a Loop to end. After starting a Loop, call `evalve_loop_status` with the same `loop_id` about once a minute while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call with the Loop owner's Bearer credential. The dashboard can refresh the Loop.
+Each Loop tool takes the fields of the API body as typed parameters and returns the backend JSON with no change, after the version line when there is one. A successful `evalve_loop_status` reply is the exception (see below): its first content block is the JSON alone, so a client can parse it. No tool waits for a Loop to end. After starting a Loop, call `evalve_loop_status` with the same `loop_id` about once a minute while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call with the Loop owner's Bearer credential. The dashboard can refresh the Loop.
 
 Before starting, the coding agent calls `evalve_loop_baseline_preview` once and uses the component labels and adapter code to identify the intended prompt/model pair. It supplies `control_prompt` or `control_model` only when the agent has more than one system prompt or more than one model, using the suggested selectors needed to identify the pair. If the intended call or the scope of either override is unclear, it asks the Teammate before starting. The backend derives the Control prompt and model from its Replays and compares supplied selectors with them; a mismatch ends the Loop as `error`.
 
@@ -351,7 +351,14 @@ After examining the evidence, the coding agent cancels and explains if no defens
 
 When a change passes, `winner` shows the change, with the mean of its first `n` Runs and the mean of its `n` fresh confirmation Runs; both reached the Target. When a limit ends the Loop, `best_experiment` names the Experiment with the highest mean, or `no_experiment_did_better` is true (see [What a Loop reports](#what-a-loop-reports)). The coding agent reports observed regressions alongside aggregate improvement, even when an Experiment becomes the base or meets the target. The backend's mean still decides; this adds no requirement that every session improve.
 
-In a second content block, `evalve_loop_status` gives the Rigor and the Target in words. The JSON block is unchanged.
+A successful `evalve_loop_status` reply has these content blocks, in this order; a block is left out when it has no text:
+
+1. The backend JSON, unchanged.
+2. The version warning, when there is one (see Versions below).
+3. The Rigor and the Target in words, when the status gives them.
+4. The `DRAFT PR INSTRUCTION`, when it applies (see [The draft PR of a passed Loop](#the-draft-pr-of-a-passed-loop)).
+
+The Rigor and Target block has these lines:
 
 - `Rigor: Medium (n 5, k 2)`. A Loop stored before Rigor shows `Rigor: not recorded (n 5, k 3)`.
 - While `setup.effective_target` is null: `Target: Control + 50% of the shortfall, set after the Control Experiment`.
@@ -365,7 +372,7 @@ The PR body of a draft PR gives the Target and the Rigor in the same words.
 - **Warnings.** Show each warning in a start, status or proposal reply to the Teammate as it is, including the suggested action. The Loop continues: do not cancel it because of a warning. A warning does not prevent an outside worker from taking its tasks. See [sc-578](https://app.shortcut.com/team-4-1/story/578) for the worker check and response field.
 - **Repeats.** On a `503`, a connection error or a time limit, the server repeats the call after 2 seconds and then after 5 seconds. Then the tool returns a message that says the Loop is not lost. The time limit is 60 seconds for a start and a proposal, and 15 seconds for each other call.
 - **One Loop for each start call.** The repeats of one `evalve_loop_start` call send the same `Idempotency-Key`. A second tool call sends a new key, and the backend then answers `409` because the name is in use.
-- **Versions.** At startup the server reads `version` from the health route. When the major or minor number differs from its own, each tool result starts with one line that names the two versions and the install command. The server continues to work.
+- **Versions.** At startup the server reads `version` from the health route. When the major or minor number differs from its own, each tool result starts with one line that names the two versions and the install command. In a successful `evalve_loop_status` reply, that line is its own content block after the JSON instead. The server continues to work.
 
 ### The draft PR of a passed Loop
 

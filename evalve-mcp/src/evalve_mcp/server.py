@@ -19,6 +19,12 @@ from evalve_mcp.setup import SetupError, write_entry
 ChangeType = Literal["system_prompt", "model"]
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
 DraftPrState = Literal["opened", "not_created", "failed"]
+# The tool and its parameter say the rounding the same way, so that the coding agent expects the backend's number.
+TARGET_ROUNDING = (
+    "The backend rounds the Control mean to two decimals on the 0–1 scale, applies the share of the "
+    "shortfall, then rounds the Target to two decimals. Both steps round halfway values up: a Control "
+    "mean of 0.625 with a share of 0.5 gives a Target of 0.82."
+)
 Rigor = Literal["low", "medium", "high"]
 Money = Annotated[float | str, Field(description="An amount in US dollars, as a number or a decimal string.")]
 
@@ -157,7 +163,8 @@ def build_server(backend: Backend) -> FastMCP:
         "The Target rule is fixed at start: the Target is the mean pass^k of the Control Experiment plus a share "
         "of its shortfall from 100%, the Improvement over Control, 50% by default. With the rule, the Target is "
         "known only after the Control Experiment. Before that, report the rule to the Teammate, for example "
-        "\"Target: Control + 50% of the shortfall from 100%\". An absolute `target` overrides the rule. "
+        "\"Target: Control + 50% of the shortfall from 100%\". " + TARGET_ROUNDING + " Once "
+        "`setup.effective_target` is set, report that number. An absolute `target` overrides the rule. "
         "With an absolute `target`, report that Target at once, for example \"Target: 90% (absolute)\". "
         + POLL + " " + WARNINGS
     )
@@ -182,7 +189,7 @@ def build_server(backend: Backend) -> FastMCP:
         improvement_over_control: Annotated[StrictFloat | str | None, Field(description=(
             "The share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks an "
             "Experiment to remove: greater than 0 and at most 1, 0.5 by default. The Target is Control + this "
-            "share × (1 − Control), known when the Control Experiment is scored."
+            "share × (1 − Control), known when the Control Experiment is scored. " + TARGET_ROUNDING
         ))] = None,
         n: Annotated[StrictInt | None, Field(ge=1, description=(
             "Runs per set of an Experiment. Overrides the n of the Rigor. Give it only when the Teammate asks."
