@@ -109,6 +109,14 @@ class JudgePricingTest(unittest.TestCase):
             self.assertEqual(judge_cost({}, self.evaluator, None, {"judge_estimate_usd": "0.002"}), Decimal("0.002"))
             self.assertIsNone(judge_cost({}, self.evaluator, None, {}))
 
+    def test_an_llm_provider_marks_a_judge_without_a_model(self):
+        evaluator = {"ref": "professional@1", "provider": "openai"}
+        self.assertEqual(judge_cost({}, evaluator, None, {"judge_estimate_usd": "0.002"}), Decimal("0.002"))
+        self.assertIsNone(judge_cost({}, evaluator, None, {}))
+        session = {"tokens": TOKENS, "llm_call_count": 1}
+        self.assertEqual(judge_cost(session, evaluator, {"model": "gpt-4o"}, {}),
+                         price_call("gpt-4o", "openai", judge_tokens(session)))
+
     def test_a_named_model_without_a_rate_has_unknown_cost(self):
         self.assertIsNone(judge_cost({}, self.evaluator, {"model": "unknown-model"}, {"judge_estimate_usd": "0.002"}))
 

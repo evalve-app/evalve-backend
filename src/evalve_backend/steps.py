@@ -23,6 +23,7 @@ ends and workers are deleted. Dashboard refreshes leave that retry to an owner d
 from __future__ import annotations
 
 import copy
+import json
 import logging
 from asyncio import to_thread
 from collections.abc import Awaitable, Callable
@@ -77,12 +78,17 @@ def _run_judge_cost(evidence: RunEvidence, state: dict) -> tuple[Decimal, list[s
     default_models = state["preflight"].get("judge_default_models", {})
     refs = {spec["version_id"]: loop_rules.evaluator_ref(spec) for spec in state["evaluators"]}
     result_ids = {replay.get("result_session_id") for replay in evidence.replays if replay.get("result_session_id")}
-    total, unknown = Decimal(0), set()
+    total, unknown, charged = Decimal(0), set(), set()
     for row in evidence.evaluations:
         ref = refs.get(row.get("evaluator_version_id"))
         session_id = row["session_id"]
         if ref is None or session_id not in result_ids:
             continue
+        # One evaluator task can write several named results for a session; the Judge ran once.
+        task = (session_id, row.get("evaluator_version_id"), json.dumps(row.get("evaluator_params"), sort_keys=True))
+        if task in charged:
+            continue
+        charged.add(task)
         evaluator = {"ref": ref, "provider": providers.get(ref), "default_model": default_models.get(ref)}
         cost = judge_cost(evidence.sessions.get(session_id, {}), evaluator, row.get("evaluator_params"), state["config"])
         if cost is None:

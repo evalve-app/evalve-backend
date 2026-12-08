@@ -75,7 +75,10 @@ def judge_tokens(session: dict) -> dict[str, int]:
 
 
 def _is_judge(evaluator: dict, cfg: dict) -> bool:
-    return evaluator.get("provider") == "typesafe" or evaluator["ref"] in (cfg.get("judge_models") or {})
+    """A Judge asks an LLM: its provider is TypeSafe or an LLM provider, or `judge_models` names its model.
+    An evaluator registered with no provider, or another one, is deterministic."""
+    provider = (evaluator.get("provider") or "").strip().casefold()
+    return provider == "typesafe" or provider in PROVIDER_IDS or evaluator["ref"] in (cfg.get("judge_models") or {})
 
 
 def judge_model(evaluator: dict, params: dict | None, cfg: dict) -> str | None:

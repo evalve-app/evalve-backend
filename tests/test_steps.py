@@ -1611,6 +1611,10 @@ class RunJudgeCostTest(unittest.TestCase):
         }
         estimate, unknown = _run_judge_cost(evidence, state)
         self.assertEqual(unknown, ["unknown@1"])
+        # One evaluator task can write several named results for a session: the Judge ran once.
+        evidence.evaluations.append({"session_id": "replay-result", "evaluator_version_id": "judge"})
+        self.assertEqual(_run_judge_cost(evidence, state), (estimate, ["unknown@1"]))
+        evidence.evaluations.pop()
         with patch("evalve_backend.steps.judge_cost", return_value=Decimal("0.1")) as cost:
             _run_judge_cost(evidence, state)
         self.assertEqual(cost.call_count, 3)
