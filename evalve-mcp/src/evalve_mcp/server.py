@@ -35,10 +35,21 @@ POLL = (
 )
 
 WARNINGS = (
-    "The reply has `warnings`: each names a live worker outside this Loop that can take its tasks, with "
-    "its claims and its platform. Show each warning to the Teammate as it is, with what it says to do. "
-    "The Loop continues: do not cancel it because of a warning. A warning does not prevent an outside "
-    "worker from taking its tasks. An empty list means no such worker was seen."
+    "The reply has `warnings`, of two kinds. A worker warning names a live worker outside this Loop that can "
+    "take its tasks, with its claims and its platform; it does not prevent that worker from taking them. "
+    "A Judge cost warning names an evaluator whose Judge cost is not included in the spend, because its "
+    "model or price is unknown. Show each warning to the Teammate as it is, word for word, with what it says "
+    "to do. The Loop continues: do not cancel it because of a warning. An empty list means there is nothing "
+    "to warn about."
+)
+
+JUDGES = (
+    "Judge cost: for each selected evaluator that calls an LLM, find the model ID it calls in its config or "
+    "code and send it in `judge_models`, keyed by the same `ref` as in `evaluators`. Ask the Teammate only "
+    "when you cannot find the model. Leave out evaluators that call no LLM: the backend prices every "
+    "evaluator in `judge_models` as a Judge. Leave out the bundled TypeSafe evaluators: the backend "
+    "already knows their model. Send `judge_estimate_usd` only when the Teammate gives a cost per grade "
+    "for a Judge whose model or price is unknown."
 )
 
 NO_CHANGE = (
@@ -152,7 +163,7 @@ def build_server(backend: Backend) -> FastMCP:
         "Explicitly send the same `n` used for that count. "
         "The mean pass^k target is fixed at start and defaults to 100% when omitted. If Control meets it, "
         "the Loop ends as `already_passing`; otherwise submit the first change within the wait limit. "
-        + POLL + " " + WARNINGS
+        + JUDGES + " " + POLL + " " + WARNINGS
     )
     async def evalve_loop_start(
         name: Annotated[str, Field(description="The Loop name. It must be unique for the agent.")],

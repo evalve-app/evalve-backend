@@ -247,11 +247,22 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         # sc-578: the three replies with `warnings` tell the coding agent to show each warning to the Teammate.
         for name in ("evalve_loop_start", "evalve_loop_status", "evalve_loop_propose_experiment"):
             with self.subTest(tool=name):
-                for words in ("`warnings`", "Show each warning to the Teammate", "The Loop continues"):
+                for words in (
+                    "`warnings`", "Show each warning to the Teammate", "word for word", "The Loop continues",
+                    "Judge cost warning",
+                ):
                     self.assertIn(words, tools[name].description)
         for name in ("evalve_loop_list", "evalve_loop_cancel", "evalve_loop_run_evidence", "evalve_loop_baseline_preview"):
             with self.subTest(tool=name):
                 self.assertNotIn("`warnings`", tools[name].description)
+
+        # sc-701: the start tells the coding agent how to fill in the Judge fields.
+        start = tools["evalve_loop_start"].description
+        for words in (
+            "`judge_models`", "same `ref` as in `evaluators`", "Ask the Teammate only when you cannot find the model",
+            "Leave out evaluators that call no LLM", "TypeSafe", "`judge_estimate_usd`",
+        ):
+            self.assertIn(words, start)
 
         status = tools["evalve_loop_status"].description
         for words in (
