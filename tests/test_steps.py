@@ -20,9 +20,11 @@ from botocore.exceptions import ReadTimeoutError
 from botocore.stub import ANY, Stubber
 
 from evalve_backend import loop_rules
+from evalve_backend.executor import RunEvidence
 from evalve_backend.loop_steps import StepUnavailable
 from evalve_backend.loop_tasks import hash_secret
 from evalve_backend.settings import FargateSettings
+from evalve_backend.steps import _run_judge_cost
 from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, FakeKitaru
 from helpers import TOKEN, client
 from memory_store import MemoryStore
@@ -1590,7 +1592,54 @@ class SafetyLimitTest(StepsTest):
         self.assertEqual((Decimal(spend["recorded_usd"]), Decimal(spend["accounted_usd"])), (Decimal(0), Decimal("0.10")))
 
 
+class RunJudgeCostTest(unittest.TestCase):
+    def test_only_judge_evaluations_of_result_sessions_are_charged(self):
+        evidence = RunEvidence(
+            replays=[{"result_session_id": "replay-result"}],
+            evaluations=[
+                {"session_id": "replay-result", "evaluator_version_id": version}
+                for version in ("judge", "unknown", "deterministic")
+            ] + [{"session_id": "other", "evaluator_version_id": "judge"}],
+            sessions={"replay-result": {"tokens": {"input_tokens": 100, "output_tokens": 25}, "llm_call_count": 1}},
+        )
+        state = {
+            "config": {"judge_models": {"judge@1": "gpt-4o", "unknown@1": "unknown-model"}},
+            "preflight": {},
+            "evaluators": [{"evaluator": name, "version": 1, "version_id": name}
+                           for name in ("judge", "unknown", "deterministic")],
+        }
+        estimate, unknown = _run_judge_cost(evidence, state)
+        self.assertEqual(unknown, ["unknown@1"])
+        with patch("evalve_backend.steps.judge_cost", return_value=Decimal("0.1")) as cost:
+            _run_judge_cost(evidence, state)
+        self.assertEqual(cost.call_count, 3)
+        self.assertGreater(estimate, 0)
+
+
 class ModelSpendTest(StepsTest):
+    def test_unknown_judge_warns_at_start_and_after_collection(self):
+        warning = "Judge cost unknown for evaluator policy@1: counted as $0. Give `judge_models` or `judge_estimate_usd`."
+        reply = self.start({"judge_models": {"policy@1": "unknown-model"}})
+        self.assertEqual(reply.status_code, 201, reply.text)
+        self.assertIn(warning, reply.json()["warnings"])
+        self.finish("pass", cost="0.02")
+        detail = self.status(reply.json()["loop_id"])
+        self.assertEqual(detail["warnings"].count(warning), 1)
+        self.assertEqual(detail["spend"]["judge_cost_unknown"], ["policy@1"])
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["judge_cost_unknown"], ["policy@1"])
+
+    def test_collect_adds_judge_estimates_to_accounted_spend(self):
+        loop_id = self.started(judge_models={"policy@1": "gpt-4o"})
+        self.finish("pass", cost="0.02")
+        detail = self.status(loop_id)
+        result = self.stored(loop_id)["experiments"][0]["runs"][0]["result"]
+        judge_estimate = Decimal(result["judge_estimate_usd"])
+        self.assertGreater(judge_estimate, 0)
+        self.assertEqual(result["judge_cost_unknown"], [])
+        self.assertEqual(Decimal(result["cost_usd"]), Decimal(result["recorded_cost_usd"]) + judge_estimate)
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal(result["cost_usd"]))
+
     def set_model_calls(self, *calls):
         session_ids = [session_id for session_id, session in self.kitaru.sessions.items()
                        if session.get("experiment_run_id") == self.latest_run()]

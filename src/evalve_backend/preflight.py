@@ -28,7 +28,7 @@ from evalve_backend.auth import Account
 from evalve_backend.control_baseline import recorded_calls
 from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected
 from evalve_backend.loop_steps import PreflightRejected, PreparedStart
-from evalve_backend.pricing import fill_session_cost
+from evalve_backend.pricing import fill_session_cost, judge_cost
 from evalve_backend.store import RunPlan
 
 
@@ -257,7 +257,21 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
             f"The agent version `{named}` records no commit, so the Loop cannot get a draft PR. "
             "Build the agent version again with the tool `evalve_agent_build`.")
     evaluators, parents = await _evaluators(api, cfg, agent_id)
+    evaluator_providers = {
+        loop_rules.evaluator_ref(spec): parent.get("provider")
+        for spec, parent in zip(evaluators, parents, strict=True)
+    }
     estimate = await _estimate(api, cfg, version, members)
+    judge_estimate = Decimal(0)
+    judge_cost_unknown = []
+    for spec in evaluators:
+        evaluator_ref = loop_rules.evaluator_ref(spec)
+        evaluator = {"ref": evaluator_ref, "provider": evaluator_providers[evaluator_ref]}
+        costs = [judge_cost(member, evaluator, spec["params"], cfg) for member in members]
+        judge_estimate += sum((cost for cost in costs if cost is not None), Decimal(0))
+        if None in costs:
+            judge_cost_unknown.append(evaluator_ref)
+    estimate += judge_estimate
     if agent_images is not None:
         await _loop_task_checks(api, agent_images, named, version, evaluators, parents)
 
@@ -270,10 +284,9 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
         # The store keeps the preflight as jsonb, which does not keep the order of the keys of `members`.
         "member_order": [m["id"] for m in members],
         "evaluators": [f"{e['evaluator']}@{e['version']}" for e in evaluators], "evaluator_specs": evaluators,
-        "evaluator_providers": {
-            f"{spec['evaluator']}@{spec['version']}": parent.get("provider")
-            for spec, parent in zip(evaluators, parents, strict=True)
-        },
+        "evaluator_providers": evaluator_providers,
+        "judge_cost_unknown": sorted(judge_cost_unknown),
+        "warnings": loop_rules.judge_cost_warnings(judge_cost_unknown),
         "control_estimate_usd": str(estimate),
         "requested_by": {"id": account.id, "name": account.name},
     }

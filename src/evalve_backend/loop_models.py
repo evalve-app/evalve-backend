@@ -198,6 +198,8 @@ class RunResult(BaseModel):
     missing_session_ids: list[str]
     kitaru_cost_usd: Decimal = Field(description="Known model-call costs supplied by Kitaru.")
     repriced_cost_usd: Decimal = Field(description="Model-call costs calculated by the backend from recorded usage.")
+    judge_estimate_usd: Decimal = Field(default=Decimal(0), description="Estimated Judge cost for this Run.")
+    judge_cost_unknown: list[str] = Field(default_factory=list, description="Evaluator references with unknown Judge cost.")
     recorded_cost_usd: Decimal
     cost_usd: Decimal = Field(description="Run cost before any budget adjustment for incomplete cost or scoring.")
     cost_incomplete: bool
@@ -395,6 +397,8 @@ class Spend(BaseModel):
     recorded_usd: Decimal
     accounted_usd: Decimal
     repriced_usd: Decimal = Field(description="Model-call costs calculated by the backend across collected Runs.")
+    judge_estimate_usd: Decimal = Field(default=Decimal(0), description="Estimated Judge cost across collected Runs.")
+    judge_cost_unknown: list[str] = Field(default_factory=list, description="Evaluator references with unknown Judge cost across collected Runs.")
     budget_usd: Decimal
 
 
@@ -559,7 +563,9 @@ class LoopDetail(LoopSummary):
     winner: WinningChange | None
     best_experiment: BestExperiment | None = Field(description=BEST_EXPERIMENT)
     no_experiment_did_better: bool = Field(description=NO_EXPERIMENT_DID_BETTER)
-    warnings: list[str] = Field(default_factory=list, description=WORKER_WARNINGS)
+    warnings: list[str] = Field(
+        default_factory=list, description="Advisory warnings about unknown Judge costs or workers outside the Loop.",
+    )
     source_commit: str | None = Field(default=None, description=(
         "The commit that the pinned agent version was built from: 40 hexadecimal characters. Null when the agent "
         "version records no valid commit, and for a Loop that was stored before this field."
@@ -578,8 +584,8 @@ class WorstCase(BaseModel):
     runs: int = Field(description="Maximum complete Runs: n * (1 + 2 * max_experiments). Incomplete retries do not count.")
     estimated_cost_usd: Decimal = Field(
         description="Planning estimate: runs times the initial Control Run estimate, independent of the budget. "
-        "The Control estimate uses recorded costs after filling missing model-call prices. "
-        "Excludes incomplete retries, AWS infrastructure and LLM judge costs. Later prompts and models can cost more.",
+        "The Control estimate uses recorded costs after filling missing model-call prices and includes the Judge cost estimate. "
+        "Excludes incomplete retries and AWS infrastructure. Later prompts and models can cost more.",
     )
 
 

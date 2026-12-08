@@ -392,6 +392,16 @@ class ScoreRunTest(unittest.TestCase):
         self.sessions["result-2"]["cost"] = None
         self.assertEqual(self.score()["costs"], {"recorded-1": "0.10", "recorded-2": None})
 
+    def test_judge_cost_is_in_accounted_spend(self):
+        result = loop_rules.score_run(
+            self.state, self.run, self.replays, self.evaluations, self.sessions,
+            judge_estimate=Decimal("0.03"), unknown_judges=["tone@2"],
+        )
+        self.assertEqual(result["judge_estimate_usd"], "0.03")
+        self.assertEqual(result["judge_cost_unknown"], ["tone@2"])
+        self.state["experiments"][0]["runs"][0]["result"] = result
+        self.assertEqual(loop_rules.accounted_spend(self.state), (Decimal("0.20"), Decimal("0.23")))
+
     def test_the_cost_of_a_session_adds_up_each_of_its_replays(self):
         self.replays.append({"id": "replay-3", "baseline_session_id": "recorded-1", "result_session_id": "result-3",
                              "status": "completed"})

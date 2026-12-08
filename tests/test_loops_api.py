@@ -11,9 +11,34 @@ import httpx
 from evalve_backend import loop_rules
 from evalve_backend.app import create_app
 from evalve_backend.loop_steps import PreflightRejected, PreparedStart, StepUnavailable
+from evalve_backend.loops_api import _totals
 from evalve_backend.store import RunPlan
 from helpers import ACCOUNT, TOKEN, FakeKitaru, client, settings
 from memory_store import MemoryStore
+
+
+class JudgeSpendTest(unittest.TestCase):
+    def test_totals_include_judge_estimates_and_accept_older_runs(self):
+        recorded = {"recorded_cost_usd": "0.10", "outcome": "complete", "cost_incomplete": False}
+        run_results = [
+            recorded,
+            recorded | {"cost_usd": "0.12", "judge_estimate_usd": "0.02", "judge_cost_unknown": ["b@1"]},
+            recorded | {"cost_usd": "0.13", "judge_estimate_usd": "0.03", "judge_cost_unknown": ["a@1", "b@1"]},
+        ]
+        loop = {
+            "config": {"n": 3, "max_experiments": 2, "budget_usd": "4"},
+            "experiments": [{"runs": [{"result": result} for result in run_results]}],
+            "outcome": None,
+        }
+        spend = _totals(loop)["spend"]
+        self.assertEqual(spend["judge_estimate_usd"], Decimal("0.05"))
+        self.assertEqual(spend["judge_cost_unknown"], ["a@1", "b@1"])
+        self.assertEqual(spend["accounted_usd"], Decimal("0.35"))
+        loop["experiments"][0]["runs"] = [{"result": recorded}]
+        spend = _totals(loop)["spend"]
+        self.assertEqual(spend["judge_estimate_usd"], 0)
+        self.assertEqual(spend["judge_cost_unknown"], [])
+
 
 LOOPS = "/evalve/v1/loops"
 TEAMMATE = ACCOUNT | {"id": "different-account", "name": "teammate"}
@@ -236,7 +261,10 @@ class LoopApiTest(LoopApiCase):
 
         first = row()
         self.assertEqual((first["hypothesis"], first["experiments"], first["next_action"]), ("Clarify escalation.", 1, "collect"))
-        self.assertEqual(first["spend"], {"recorded_usd": "0", "accounted_usd": "0", "repriced_usd": "0", "budget_usd": "4"})
+        self.assertEqual(first["spend"], {
+            "recorded_usd": "0", "accounted_usd": "0", "repriced_usd": "0", "budget_usd": "4",
+            "judge_estimate_usd": "0", "judge_cost_unknown": [],
+        })
         agrees_with_status(first)
 
         # A Control Run in which the session failed: the Loop waits for a change, and the spend has the cost of the Run.

@@ -27,6 +27,7 @@ import logging
 from asyncio import to_thread
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Protocol, TypeVar
 
 import httpx
@@ -36,12 +37,12 @@ from evalve_backend.agent_images import AgentImageRepository
 from evalve_backend.auth import Account, Credential
 from evalve_backend.control_baseline import ControlBaselineError, resolve_control_baseline
 from evalve_backend.executor import (
-    START_SETTLES_WITHIN, AmbiguousRun, ExecutionFailed, ExperimentSpec, KitaruExecutor, RunGone, RunSpec,
+    START_SETTLES_WITHIN, AmbiguousRun, ExecutionFailed, ExperimentSpec, KitaruExecutor, RunEvidence, RunGone, RunSpec,
 )
 from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected, KitaruTransient
 from evalve_backend.loop_steps import PreparedStart, StepUnavailable
 from evalve_backend.preflight import preflight, run_spec_hash
-from evalve_backend.pricing import fill_session_cost
+from evalve_backend.pricing import fill_session_cost, judge_cost
 from evalve_backend.settings import Executor
 from evalve_backend.store import RunPlan, RunWorker, Store
 from evalve_backend.task_failures import LoopTaskUnavailable, terminal_failure_reason
@@ -68,6 +69,25 @@ def rules_state(loop: dict) -> dict:
         "control_prompt": checked.get("control_prompt"), "members": checked["members"],
         "evaluators": checked["evaluator_specs"],
     }
+
+
+def _run_judge_cost(evidence: RunEvidence, state: dict) -> tuple[Decimal, list[str]]:
+    providers = state["preflight"].get("evaluator_providers", {})
+    refs = {spec["version_id"]: loop_rules.evaluator_ref(spec) for spec in state["evaluators"]}
+    result_ids = {replay.get("result_session_id") for replay in evidence.replays if replay.get("result_session_id")}
+    total, unknown = Decimal(0), set()
+    for row in evidence.evaluations:
+        ref = refs.get(row.get("evaluator_version_id"))
+        session_id = row["session_id"]
+        if ref is None or session_id not in result_ids:
+            continue
+        evaluator = {"ref": ref, "provider": providers.get(ref)}
+        cost = judge_cost(evidence.sessions.get(session_id, {}), evaluator, row.get("evaluator_params"), state["config"])
+        if cost is None:
+            unknown.add(ref)
+        else:
+            total += cost
+    return total, sorted(unknown)
 
 
 class LoopTaskLifecycle(Protocol):
@@ -503,8 +523,9 @@ class _Step:
                 except KitaruRejected:
                     continue
                 filled_costs[session_id] = fill_session_cost(session, nodes)
+            judge_estimate, unknown_judges = _run_judge_cost(evidence, state)
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
-                                          filled_costs)
+                                          filled_costs, judge_estimate=judge_estimate, unknown_judges=unknown_judges)
             if stopped_at_deadline:
                 # The run is not completed, so the score is already `incomplete`.
                 result["run_error"] = interruption or self.deadline_reason(run)
@@ -658,6 +679,7 @@ class _Step:
             "run_id": run["run_id"], "run_status": "missing", "run_error": "The Kitaru run no longer exists.",
             "outcome": "incomplete", "passed": 0, "failed": 0, "unscored": len(members), "missing_session_ids": members,
             "kitaru_cost_usd": "0", "repriced_cost_usd": "0", "recorded_cost_usd": "0", "cost_usd": "0",
+            "judge_estimate_usd": "0", "judge_cost_unknown": [],
             "cost_incomplete": True, "rows": [],
         }
 

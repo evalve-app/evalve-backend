@@ -240,10 +240,13 @@ def _winner(loop: dict) -> dict | None:
 
 def _totals(loop: dict) -> dict:
     recorded, accounted = loop_rules.accounted_spend(loop)
-    repriced = sum((loop_rules.dollars(run["result"].get("repriced_cost_usd", "0"))
-                    for experiment in loop["experiments"] for run in experiment["runs"] if run["result"]), Decimal(0))
+    results = [run["result"] for experiment in loop["experiments"] for run in experiment["runs"] if run["result"]]
+    repriced = sum((loop_rules.dollars(result.get("repriced_cost_usd", "0")) for result in results), Decimal(0))
+    judge_estimate = sum((loop_rules.dollars(result.get("judge_estimate_usd", "0")) for result in results), Decimal(0))
+    judge_unknown = sorted({ref for result in results for ref in result.get("judge_cost_unknown", [])})
     return {
         "spend": {"recorded_usd": recorded, "accounted_usd": accounted, "repriced_usd": repriced,
+                  "judge_estimate_usd": judge_estimate, "judge_cost_unknown": judge_unknown,
                   "budget_usd": loop["config"]["budget_usd"]},
         "runs": {"used": sum(len(e["runs"]) for e in loop["experiments"]),
                  "max": loop_rules.complete_run_limit(loop["config"])},
@@ -374,7 +377,10 @@ async def _detail(store: Store, loop: dict, request: Request, *, benchmark: bool
     if checked.get("control_prompt") and checked.get("control_model"):
         setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
     best = loop_rules.named_best_experiment(loop["config"], loop, loop["outcome"])
-    return {**loop, **_totals(loop), **best, "experiments": experiments, "setup": setup, "next": decision,
+    totals = _totals(loop)
+    unknown_judges = set(checked.get("judge_cost_unknown", [])) | set(totals["spend"]["judge_cost_unknown"])
+    return {**loop, **totals, **best, "experiments": experiments, "setup": setup, "next": decision,
+            "warnings": loop_rules.judge_cost_warnings(unknown_judges),
             "needs": needs, "loop_task": summary, "task_size": asdict(read_task_size(loop, settings.fargate)),
             "benchmark_task_attempts": [
                 {key: task.get(key) for key in ("attempt", "task_arn", "state", "created_at", "first_poll_at")}
@@ -494,9 +500,10 @@ async def start_loop(
         response.status_code = 200
     elif loop["experiments"][0]["runs"][0]["run_id"] is None:
         raise HTTPException(422, loop["reason"] or "The Loop ended before the Control Run started.")
+    detail = await _detail(store, loop, request)
     return {
-        **await _detail(store, loop, request),
-        "warnings": await _worker_warnings(request, caller, loop),
+        **detail,
+        "warnings": detail["warnings"] + await _worker_warnings(request, caller, loop),
         "worst_case": loop_rules.worst_case(loop["config"], loop_rules.dollars(loop["preflight"]["control_estimate_usd"])),
     }
 
@@ -580,8 +587,9 @@ async def loop_status(
     if owned and steps is not None and not moved:
         # A drive or a refresh also does this. It changes nothing that the status shows.
         await _step(steps.delete_workers(caller.id, loop_id, caller.credential))
-    return {**await _detail(store, loop, request, benchmark=benchmark is not None),
-            "warnings": await _worker_warnings(request, caller, loop)}
+    detail = await _detail(store, loop, request, benchmark=benchmark is not None)
+    detail["warnings"] += await _worker_warnings(request, caller, loop)
+    return detail
 
 
 @router.get(
