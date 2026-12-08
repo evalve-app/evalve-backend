@@ -288,6 +288,10 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn(words, start)
 
+        # sc-701: the status tells the coding agent to give the spend line when it reports progress.
+        for words in ("Spent $1.20 of $5.00", "When you report progress", "give that spend line as it is"):
+            self.assertIn(words, tools["evalve_loop_status"].description)
+
         status = tools["evalve_loop_status"].description
         for words in (
             "Kitaru experiment id", "idle_deadline", "winner", "record a finished Run",

@@ -355,17 +355,18 @@ A successful `evalve_loop_status` reply has these content blocks, in this order;
 
 1. The backend JSON, unchanged.
 2. The version warning, when there is one (see Versions below).
-3. The Rigor and the Target in words, when the status gives them.
+3. The Rigor, the Target and the spend in words, when the status gives them.
 4. The `DRAFT PR INSTRUCTION`, when it applies (see [The draft PR of a passed Loop](#the-draft-pr-of-a-passed-loop)).
 
-The Rigor and Target block has these lines:
+The block has these lines:
 
 - `Rigor: Medium (n 5, k 2)`. A Loop stored before Rigor shows `Rigor: not recorded (n 5, k 3)`.
 - While `setup.effective_target` is null: `Target: Control + 50% of the shortfall, set after the Control Experiment`.
 - After the Control Experiment is scored: `Target: 81% (Control 62% + 50% of the shortfall)`.
 - With an absolute `target`: `Target: 90% (absolute)`. A Loop stored with `target: "1.0"` shows `Target: 100% (absolute)`.
+- `Spent $1.20 of $5.00 (includes $0.30 Judge cost estimate)`. A Loop with no Judge estimate, or one stored before Judge pricing, shows `Spent $1.20 of $5.00`. A Judge whose cost is not included is named in `warnings`, not in this line.
 
-The PR body of a draft PR gives the Target and the Rigor in the same words.
+The PR body of a draft PR gives the Target and the Rigor in the same words, with no spend line.
 
 `needs_change` gives text previews for Replay inputs, replies, and evaluator explanations. Each preview has its own truncation flag and a 1,200-character limit. Prompt text in `needs.overrides_tried` has the same limit. `needs.system_prompt` gives the full base prompt, and Run evidence returns the full original Replay values.
 
