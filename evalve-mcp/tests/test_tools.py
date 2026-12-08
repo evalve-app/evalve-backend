@@ -47,6 +47,17 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(request.extensions["timeout"]["read"], 60)
 
+    async def test_start_forwards_the_exact_model_ids_in_order(self):
+        allowed_models = ["provider/zeta:2026-12-01", "provider/Alpha-v2"]
+        fake = FakeBackend(answer(201))
+        async with session(fake) as client:
+            result = await client.call_tool(
+                "evalve_loop_start", START | {"allowed_changes": ["model"], "allowed_models": allowed_models},
+            )
+        self.assertFalse(result.isError, text(result))
+        (body,) = fake.bodies()
+        self.assertEqual(body["allowed_models"], allowed_models)
+
     async def test_one_start_call_repeats_with_the_same_idempotency_key(self):
         fake = FakeBackend(answer(503, {"detail": "Try again."}), answer(201))
         async with session(fake) as client:
