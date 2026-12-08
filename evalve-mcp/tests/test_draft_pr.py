@@ -1,4 +1,5 @@
-"""The draft PR instruction in the Loop status, and the tool that reports the draft PR."""
+"""These tests check the draft PR instruction of the Loop status and the tool that reports the draft PR, because
+the coding agent makes the PR from that instruction alone."""
 
 import json
 import unittest
@@ -42,28 +43,49 @@ def with_(**changes) -> dict:
     return PASSED | changes
 
 
-async def status_text(*script) -> tuple[str, FakeBackend]:
+async def status_blocks(*script) -> tuple[list[str], FakeBackend]:
     fake = FakeBackend(*script)
     async with session(fake) as client:
         result = await client.call_tool("evalve_loop_status", {"loop_id": "loop-1"})
-    return text(result), fake
+    return [block.text for block in result.content], fake
+
+
+async def status_text(*script) -> tuple[str, FakeBackend]:
+    blocks, fake = await status_blocks(*script)
+    return "\n\n".join(blocks), fake
 
 
 class InstructionTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_passed_opted_in_loop_read_by_its_loop_owner_has_the_instruction_after_the_json(self):
-        reply, fake = await status_text(answer(body=PASSED), answer(body=ACCOUNT))
-        body, instruction = reply.split("\n\nDRAFT PR INSTRUCTION", 1)
+        (body, _lines, instruction), fake = await status_blocks(answer(body=PASSED), answer(body=ACCOUNT))
         self.assertEqual(json.loads(body), PASSED)
+        self.assertTrue(instruction.startswith("DRAFT PR INSTRUCTION"))
         for fact in (
             "evalve-loop-loop-1", COMMIT, CONTROL_PROMPT, WINNING_PROMPT, "git worktree", "gh pr create --draft",
             "evalve_loop_record_draft_pr", "Evalve Loop: studybot, loop-1", "**Loop:** Refund policy (loop-1)",
             "agent version id version-id-7", f"built commit {COMMIT}", "cohort version id cohort-1, 2 sessions",
             "s-1, s-2", "**Evaluators:** policy, tone", "Winner is Experiment 2", "Control Experiment 0.5000",
-            "Winner 1.0000", "Target: 1.0", "WRITE a short summary", "Experiment 1: Say the policy name., mean pass^k 0.7500",
+            "Winner 1.0000", "Target: 100% (absolute).", "WRITE a short summary", "Experiment 1: Say the policy name., mean pass^k 0.7500",
             "WRITE a few sentences", "`not_created`", "`failed`", "Do not make a second PR",
         ):
             self.assertIn(fact, instruction)
         self.assertEqual([request.url.path for request in fake.requests], ["/evalve/v1/loops/loop-1", "/evalve/v1/me"])
+
+    async def test_the_pr_body_gives_the_target_derived_from_the_control_experiment(self):
+        setup = {key: value for key, value in PASSED["setup"].items() if key != "target"}
+        setup |= {"rigor": "medium", "n": 5, "k": 2, "improvement_over_control": "0.5", "effective_target": "0.75"}
+        reply, _ = await status_text(answer(body=with_(setup=setup)), answer(body=ACCOUNT))
+        instruction = reply.split("DRAFT PR INSTRUCTION", 1)[1]
+        self.assertIn("Target: 75% (Control 50% + 50% of the shortfall).", instruction)
+
+    async def test_the_pr_body_gives_the_rigor_with_n_and_k_after_the_target(self):
+        for setup, words in (
+            ({"rigor": "medium", "n": 5, "k": 2}, "Target: 100% (absolute). Rigor: Medium (n 5, k 2)."),
+            ({"n": 5, "k": 3}, "Target: 100% (absolute). Rigor: not recorded (n 5, k 3)."),
+        ):
+            with self.subTest(setup=setup):
+                reply, _ = await status_text(answer(body=with_(setup=PASSED["setup"] | setup)), answer(body=ACCOUNT))
+                self.assertIn(words, reply.split("DRAFT PR INSTRUCTION", 1)[1])
 
     async def test_a_prompt_only_winner_with_the_full_pair_does_not_claim_a_model_change(self):
         reply, _ = await status_text(answer(body=PASSED), answer(body=ACCOUNT))
@@ -143,20 +165,21 @@ class InstructionTest(unittest.IsolatedAsyncioTestCase):
         for name, status in cases.items():
             with self.subTest(case=name):
                 raw = json.dumps(status)
-                fake = FakeBackend(httpx.Response(200, text=raw))
-                async with session(fake) as client:
-                    reply = text(await client.call_tool("evalve_loop_status", {"loop_id": "loop-1"}))
-                self.assertEqual(reply, raw)
+                blocks, fake = await status_blocks(httpx.Response(200, text=raw))
+                self.assertEqual(blocks[0], raw)
+                self.assertNotIn("DRAFT PR INSTRUCTION", "".join(blocks))
                 self.assertEqual(len(fake.requests), 1)
 
     async def test_a_caller_that_is_not_the_loop_owner_gets_the_status_only(self):
-        reply, _ = await status_text(answer(body=PASSED), answer(body={"id": "account-2"}))
-        self.assertEqual(json.loads(reply), PASSED)
+        blocks, _ = await status_blocks(answer(body=PASSED), answer(body={"id": "account-2"}))
+        self.assertEqual(json.loads(blocks[0]), PASSED)
+        self.assertNotIn("DRAFT PR INSTRUCTION", "".join(blocks))
 
     async def test_when_the_account_cannot_be_read_the_status_has_no_instruction(self):
         for second in (answer(500, {"detail": "Broken."}), answer(body={"name": "no id"})):
-            reply, _ = await status_text(answer(body=PASSED), second)
-            self.assertEqual(json.loads(reply), PASSED)
+            blocks, _ = await status_blocks(answer(body=PASSED), second)
+            self.assertEqual(json.loads(blocks[0]), PASSED)
+            self.assertNotIn("DRAFT PR INSTRUCTION", "".join(blocks))
 
     async def test_the_account_is_read_once_for_the_status_and_the_list(self):
         fake = FakeBackend(answer(body=PASSED), answer(body=ACCOUNT), answer())
