@@ -65,6 +65,13 @@ class StatusRigorAndTargetTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await status_lines(RUNNING | {"setup": setup}))[1],
                          "Target: 99.999999999999999999999999999% (absolute)")
 
+    async def test_a_number_with_a_large_exponent_stays_in_scientific_notation_so_the_reply_stays_small(self):
+        setup = SETUP | {"target": "1E-999999999", "improvement_over_control": None}
+        self.assertEqual((await status_lines(RUNNING | {"setup": setup}))[1], "Target: 1E-999999997% (absolute)")
+        setup = SETUP | {"effective_target": "0.81", "improvement_over_control": "5E-1000000"}
+        self.assertEqual((await status_lines(RUNNING | {"setup": setup}))[1],
+                         "Target: 81% (Control + 5E-999998% of the shortfall)")
+
     async def test_a_loop_stored_before_rigor_keeps_its_absolute_target_of_100_percent(self):
         setup = {"name": "Refund policy", "n": 5, "k": 3, "target": "1.0"}
         self.assertEqual(await status_lines(RUNNING | {"setup": setup}), [

@@ -8,6 +8,8 @@ Rigor has no `rigor` and has the absolute target "1.0".
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 RIGOR_NAMES = {"low": "Low", "medium": "Medium", "high": "High"}
+# The backend accepts a decimal string such as "1E-999999999". Past this exponent, fixed-point text would be huge.
+MAX_FIXED_POINT_EXPONENT = 30
 
 
 def rigor_and_target_lines(status: dict) -> list[str]:
@@ -57,13 +59,16 @@ def _hundredths(value) -> Decimal:
 def _percent(value) -> str:
     """Shift the exponent and drop trailing zeros, because a multiplication would round at the context precision.
 
-    The Teammate then reads "50%" and "87.5%", with each digit that the backend sent and no "50.00%".
+    The Teammate then reads "50%" and "87.5%", with each digit that the backend sent and no "50.00%". A number
+    with a large exponent stays in scientific notation, because its fixed-point text grows with the exponent.
     """
     try:
         sign, digits, exponent = Decimal(str(value)).as_tuple()
         number = Decimal((sign, digits, exponent + 2))
     except (InvalidOperation, TypeError):
         return str(value)
+    if abs(exponent + 2) > MAX_FIXED_POINT_EXPONENT:
+        return f"{number}%"
     text = f"{number:f}"
     if "." in text:
         text = text.rstrip("0").rstrip(".")

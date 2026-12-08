@@ -96,7 +96,8 @@ class Backend:
     async def loop_status(self, loop_id: str) -> list[str]:
         """Return the backend JSON as the first content block, so that a client can parse that block as JSON.
 
-        The Rigor and Target lines and the draft PR instruction are text, so each one is a block of its own.
+        The version warning, the Rigor and Target lines and the draft PR instruction are text, so each one is a
+        block of its own after the JSON.
         """
         try:
             text = (await self._send("GET", f"/v1/loops/{_segment(loop_id)}")).text
@@ -106,7 +107,7 @@ class Backend:
         if status is None:
             return [self._with_warning(text)]
         lines = "\n".join(rigor_and_target_lines(status))
-        blocks = [self._with_warning(text), lines, await self._draft_pr_instruction(status)]
+        blocks = [text, self.warning, lines, await self._draft_pr_instruction(status)]
         return [block for block in blocks if block]
 
     async def _draft_pr_instruction(self, status: dict) -> str | None:

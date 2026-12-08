@@ -128,18 +128,28 @@ class VersionTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("authorization", fake.health_requests[0].headers)
         return message
 
-    async def test_a_different_minor_or_major_number_starts_each_result_with_the_warning_line(self):
+    async def test_a_different_minor_or_major_number_gives_the_warning_in_a_block_after_the_status_json(self):
         for theirs in ("0.2.0", "1.1.1"):
             with self.subTest(theirs=theirs):
-                message = await self.result(answer(200, {"status": "ok", "version": theirs}))
-                warning, _, rest = message.partition("\n")
+                fake = FakeBackend(health=answer(200, {"status": "ok", "version": theirs}))
+                async with session(fake, version="0.1.1") as client:
+                    body, warning = [block.text for block in (await client.call_tool(*STATUS)).content]
+                self.assertEqual(json.loads(body), LOOP)
                 self.assertIn("0.1.1", warning)
                 self.assertIn(theirs, warning)
                 self.assertIn(
                     f'uv add "evalve-mcp @ git+https://github.com/evalve-app/evalve-backend@v{theirs}#subdirectory=evalve-mcp"',
                     warning,
                 )
-                self.assertEqual(json.loads(rest), LOOP)
+
+    async def test_the_warning_line_starts_the_result_of_each_other_tool(self):
+        fake = FakeBackend(answer(200, {"id": "account-1"}), answer(200, {"loops": []}),
+                           health=answer(200, {"version": "0.2.0"}))
+        async with session(fake, version="0.1.1") as client:
+            message = text(await client.call_tool("evalve_loop_list", {}))
+        warning, _, rest = message.partition("\n")
+        self.assertIn("0.2.0", warning)
+        self.assertEqual(json.loads(rest), {"loops": []})
 
     async def test_the_warning_line_starts_an_error_message_too(self):
         health = answer(200, {"version": "0.2.0"})
@@ -150,7 +160,7 @@ class VersionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_503_health_answer_with_a_version_gives_the_warning(self):
         message = await self.result(answer(503, {"status": "unavailable", "database": "unavailable", "version": "0.2.0"}))
-        self.assertIn("0.2.0", message.partition("\n")[0])
+        self.assertIn("0.2.0", message.partition("\n")[2])
 
     async def test_a_different_patch_number_gives_no_warning(self):
         message = await self.result(answer(200, {"version": "0.1.9"}))
