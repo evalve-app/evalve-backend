@@ -519,11 +519,14 @@ def experiment_state(cfg: dict, state: dict, number: int) -> str:
     if number == 0:
         return "complete"
     target = effective_target(cfg, state)
-    if not reaches(experiment_scores(state, number, cfg["k"], first)["mean"], target):
+    require_perfect = "target" not in cfg and target == 1
+    if not reaches(experiment_scores(state, number, cfg["k"], first)["mean"], target,
+                   require_perfect=require_perfect):
         return "complete"
     if len(confirmation) < cfg["n"]:
         return "incomplete" if ended else "confirming"
-    confirmed = reaches(experiment_scores(state, number, cfg["k"], confirmation)["mean"], target)
+    confirmed = reaches(experiment_scores(state, number, cfg["k"], confirmation)["mean"], target,
+                        require_perfect=require_perfect)
     return "passed" if confirmed else "not_passed"
 
 
@@ -545,8 +548,10 @@ def effective_target(cfg: dict, state: dict) -> Decimal | None:
     return Decimal(f"{whole}.{cents:02d}")
 
 
-def reaches(mean: Fraction | None, target) -> bool:
-    """Compare score and Target at two decimals, rounding halfway up."""
+def reaches(mean: Fraction | None, target, *, require_perfect: bool = False) -> bool:
+    """Compare at two decimals, or require an exact perfect score for a relative 100% Target."""
+    if require_perfect:
+        return mean == 1
     return mean is not None and target is not None and _hundredths(mean) >= _hundredths(Fraction(target))
 
 

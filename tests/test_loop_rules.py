@@ -1434,6 +1434,32 @@ class TargetComparisonTest(unittest.TestCase):
                 add_run(state, outcome)
                 self.assertEqual(loop_rules.experiment_state(cfg, state, 1), expected)
 
+    def test_relative_target_rounded_to_100_percent_requires_perfect_candidate_and_confirmation(self):
+        cfg = {"n": 1, "k": 1, "improvement_over_control": "0.75"}
+        sessions = [f"recorded-{index}" for index in range(200)]
+
+        def score(run: dict, passes: int) -> None:
+            run["result"]["verdicts"] = {
+                session: PASSING if index < passes else FAILING for index, session in enumerate(sessions)
+            }
+
+        for candidate, confirmation, expected in (
+            (199, None, "complete"),
+            (200, 199, "not_passed"),
+            (200, 200, "passed"),
+        ):
+            with self.subTest(candidate=candidate, confirmation=confirmation):
+                state = new_state()
+                state["preflight"]["members"] = {session: session for session in sessions}
+                score(add_run(state, "pass"), 198)
+                self.assertEqual(loop_rules.effective_target(cfg, state), Decimal("1.00"))
+                experiment = add_experiment(state, {}, "pass")
+                score(experiment["runs"][0], candidate)
+                if confirmation is not None:
+                    self.assertEqual(loop_rules.experiment_state(cfg, state, 1), "confirming")
+                    score(add_run(state, "pass"), confirmation)
+                self.assertEqual(loop_rules.experiment_state(cfg, state, 1), expected)
+
     def test_comparison_rounding_keeps_exact_halfway_values_and_both_sides_of_the_boundary(self):
         for mean, target, expected in (
             ("0.79996", "0.80", True),
