@@ -76,7 +76,7 @@ class PreflightTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(prepared.preflight["judge_cost_unknown"], ["policy@1"])
         self.assertEqual(prepared.preflight["warnings"], [
             "Judge cost is not included for evaluator policy@1: its model or price is unknown. "
-            "Pass `judge_models` or `judge_estimate_usd` to fix.",
+            "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop.",
         ])
 
     async def test_judge_is_priced_from_the_refreshed_catalog(self):

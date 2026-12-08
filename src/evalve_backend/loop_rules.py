@@ -1090,7 +1090,7 @@ def _claim_text(claim: dict) -> str:
 def judge_cost_warnings(refs: set[str] | list[str]) -> list[str]:
     return [
         f"Judge cost is not included for evaluator {ref}: its model or price is unknown. "
-        "Pass `judge_models` or `judge_estimate_usd` to fix."
+        "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop."
         for ref in sorted(refs)
     ]
 

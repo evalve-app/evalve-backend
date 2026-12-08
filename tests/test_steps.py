@@ -1264,7 +1264,7 @@ class RestartSafetyTest(StepsTest):
         detail = self.status(loop_id)
         self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["run_status"], "missing")
         self.assertIn("Judge cost is not included for evaluator policy@1: its model or price is unknown. "
-                      "Pass `judge_models` or `judge_estimate_usd` to fix.", detail["warnings"])
+                      "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop.", detail["warnings"])
 
     def test_a_changed_run_spec_fails_the_loop(self):
         loop_id = self.started()
@@ -1634,7 +1634,7 @@ class RunJudgeCostTest(unittest.TestCase):
 class ModelSpendTest(StepsTest):
     def test_unknown_judge_warns_at_start_and_after_collection(self):
         warning = ("Judge cost is not included for evaluator policy@1: its model or price is unknown. "
-                   "Pass `judge_models` or `judge_estimate_usd` to fix.")
+                   "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop.")
         reply = self.start({"judge_models": {"policy@1": "unknown-model"}})
         self.assertEqual(reply.status_code, 201, reply.text)
         self.assertIn(warning, reply.json()["warnings"])

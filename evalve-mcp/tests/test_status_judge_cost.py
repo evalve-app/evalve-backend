@@ -31,7 +31,7 @@ class StatusJudgeCostTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_unknown_judge_is_left_to_the_warnings_and_not_said_again(self):
         warning = ("Judge cost is not included for evaluator policy@1: its model or price is unknown. "
-                   "Pass `judge_models` or `judge_estimate_usd` to fix.")
+                   "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop.")
         spend = SPEND | {"judge_estimate_usd": "0", "judge_cost_unknown": ["policy@1"]}
         lines = await text_lines(STATUS | {"spend": spend, "warnings": [warning]})
         self.assertIn("Spent $1.20 of $5.00", lines)
