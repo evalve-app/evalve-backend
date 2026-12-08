@@ -53,10 +53,10 @@ WARNINGS = (
 
 JUDGES = (
     "Judge cost: for each selected evaluator that calls an LLM, find the model ID it calls in its config or "
-    "code and send it in `judge_models`, keyed by the same `ref` as in `evaluators`. Ask the Teammate only "
-    "when you cannot find the model. If neither of you knows it, still send the evaluator in `judge_models`, "
-    "with the value \"unknown\": otherwise the backend takes it for an evaluator that calls no LLM, and "
-    "leaves out its cost with no warning. Leave out evaluators that call no LLM: the backend prices every "
+    "code and send it in `judge_models`, keyed by the same `ref` as in `evaluators`. On the direct path, ask "
+    "the Teammate only when you cannot find the model. If neither of you knows it, still send the evaluator in "
+    "`judge_models`, with the value \"unknown\": otherwise the backend takes it for an evaluator that calls no "
+    "LLM, and leaves out its cost with no warning. Leave out evaluators that call no LLM: the backend prices every "
     "evaluator in `judge_models` as a Judge. Leave out the bundled TypeSafe evaluators: the backend "
     "already knows their model. Send `judge_estimate_usd` only when the Teammate gives a cost per grade "
     "for a Judge whose model or price is unknown."
@@ -81,6 +81,47 @@ CHANGE_GUIDANCE = (
     "paraphrases. Your explanation may cite specific evidence; keep it separate from the prompt. "
     "These are instructions for the coding agent, with no automated checks."
 )
+
+# The coding agent sends this policy when neither the agent project nor an earlier Loop states one. A Replay then
+# reads only the recorded tool results of its own session, and a tool call with no recorded result stops it.
+DEFAULT_TOOL_POLICY = '`{"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}}`'
+
+# The first paragraph of the New Loop handoff prompt has the two quoted phrases. The dashboard writes that paragraph,
+# so a change of its words needs a change here. Each tool that has this text has it last, because its last
+# sentences apply to the Handoff path only.
+HANDOFF = (
+    "There are two paths. Handoff path: the Teammate's message starts an approved Evalve Loop "
+    "(\"Start this approved Evalve Loop\") and says that the setup was approved in New Loop "
+    "(\"I approved this setup in New Loop\"). That message is the handoff prompt, and its labeled lines are the "
+    "approved setup. Direct path: the Teammate asks for a Loop with no handoff prompt. "
+    "The rest of this description applies to the Handoff path only. "
+    "The handoff prompt authorizes the approved setup. Use each value exactly. Leave out a parameter that has "
+    "no line. Ask for no confirmation and ask no question, before or after the start. "
+    "Never start with a different agent version, cohort version, evaluator, limit or scope of change. "
+    "Models. Send `allowed_models: []` when Allowed changes has no `model`. When it has `model` and the handoff "
+    "prompt has no `Allowed models` line, that is a blocker. "
+    "Values outside the approved setup: `tool_policy`, the `params` and `connection_id` of each evaluator, "
+    "`judge_models` and the Control selectors (`control_prompt`, `control_model`). Find each one in this order. "
+    "First, what the agent project states: its agent instructions file, README, config and adapter code. "
+    "Second, the newest earlier Loop on the same agent that completed its Control Experiment: find it with "
+    "evalve_loop_list and read it with evalve_loop_status; its `setup` has these values. Use Control selectors "
+    "only from a Loop on the same agent version. Third, the default. "
+    "Defaults. `tool_policy`: " + DEFAULT_TOOL_POLICY + ". Never send `allow_live_tools: true`. "
+    "Evaluator `params` and `connection_id`: leave them out. "
+    "A Judge whose model is not found: send \"unknown\" in `judge_models`, and do not send `judge_estimate_usd`. "
+    "Control selectors: send none, unless the preview shows more than one prompt and model pair. Then the "
+    "agent project and the earlier Loop decide. If they do not, that is a blocker. "
+    "A blocker is a reason for which you do not start the Loop. There are two kinds. "
+    "Kind one: a value of the approved setup cannot be used (the agent version is not available, there is no "
+    "pricing evidence, a draft PR was asked for and the agent version records no commit, or Preflight refuses "
+    "an approved value). Only a new approval in New Loop and a new handoff prompt allow a start. "
+    "Kind two: a value outside the approved setup is not resolved. The Teammate's answer in the same "
+    "conversation allows the start. "
+    "Report each blocker that is known before the start in one message, with what allows a later start. Then "
+    "stop. Make no start call to find more blockers. After a refused start, report the refusal and do not try "
+    "again with changed values."
+)
+
 
 class Evaluator(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -113,7 +154,10 @@ class ReplayPolicy(BaseModel):
 
 
 class ToolPolicy(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"description": (
+        "The replay policy of each tool in a Replay. The default, for when the agent project and the earlier "
+        "Loops state none: " + DEFAULT_TOOL_POLICY + "."
+    )})
 
     default: ReplayPolicy = Field(description="The replay policy for each tool that `tools` does not name.")
     tools: dict[str, ReplayPolicy] | None = Field(
@@ -152,8 +196,9 @@ def build_server(backend: Backend) -> FastMCP:
     @tool(
         "Preview recorded prompt/model pairs, suggested Control selectors and `cohort_size` before starting a Loop. "
         "Use the component labels with the adapter code to identify the intended call. Check the scope of "
-        "both prompt and model overrides, since an Experiment uses both. Ask the Teammate before starting if the "
-        "intended call is still unclear or either override affects an unintended component."
+        "both prompt and model overrides, since an Experiment uses both. On the direct path, ask the Teammate "
+        "before starting if the intended call is still unclear or either override affects an unintended component. "
+        "On the Handoff path, that is a blocker. " + HANDOFF
     )
     async def evalve_loop_baseline_preview(cohort_version_id: str, agent_version: str | None = None) -> str:
         return await backend.baseline_preview(cohort_version_id, agent_version)
@@ -165,10 +210,11 @@ def build_server(backend: Backend) -> FastMCP:
         "agent has more than one system prompt or more than one model; use the suggested selectors for "
         "the intended pair. The backend derives the Control prompt and model from its Replays and compares "
         "any supplied selectors; a mismatch ends the Loop as `error`. "
-        "Confirm the limits and each name in `allowed_models` with the Teammate before starting. There is "
-        "no provider model lookup or model-picking tool; a wrong name fails in its Experiment. "
-        "The Rigor sets `n` and `k` for the cohort size. When the handoff prompt gives no Rigor, ask the Teammate "
-        "for a Rigor and recommend Medium. Do not ask for `n`, `k` or a Target unless the Teammate brings them up. "
+        "On the direct path, confirm the limits and each name in `allowed_models` with the Teammate before "
+        "starting. There is no provider model lookup or model-picking tool; a wrong name fails in its Experiment. "
+        "The Rigor sets `n` and `k` for the cohort size. On the direct path, when the Teammate gives no Rigor, ask "
+        "the Teammate for a Rigor and recommend Medium. Do not ask for `n`, `k` or a Target unless the Teammate "
+        "brings them up. "
         "Preflight resolves `n` and `k` when the Loop starts. After the start, tell the Teammate the numeric worst "
         "case, `worst_case.runs` complete Runs of the reply: `n × (1 + 2 × max_experiments)` with the `n` and `k` "
         "that Preflight resolved (`setup.n`, `setup.k`). Runs go one at a time. Incomplete retries are excluded "
@@ -179,7 +225,7 @@ def build_server(backend: Backend) -> FastMCP:
         "\"Target: Control + 50% of the shortfall from 100%\". " + TARGET_ROUNDING + " Once "
         "`setup.effective_target` is set, report that number. An absolute `target` overrides the rule. "
         "With an absolute `target`, report that Target at once, for example \"Target: 90% (absolute)\". "
-        + JUDGES + " " + POLL + " " + WARNINGS
+        + JUDGES + " " + POLL + " " + WARNINGS + " " + HANDOFF
     )
     async def evalve_loop_start(
         name: Annotated[str, Field(description="The Loop name. It must be unique for the agent.")],
@@ -189,7 +235,7 @@ def build_server(backend: Backend) -> FastMCP:
         allowed_changes: Annotated[list[ChangeType], Field(description="The types of change that an Experiment can make.")],
         allowed_models: Annotated[list[str], Field(description=(
             "The fixed model IDs that a `model` change can use. Required when model changes are allowed; "
-            "send [] for a prompt-only Loop. Confirm every name with the Teammate before starting. "
+            "send [] for a prompt-only Loop. On the direct path, confirm every name with the Teammate before starting. "
             "The backend does not check names with the provider; a wrong name fails in its Experiment."
         ))],
         max_experiments: Annotated[StrictInt, Field(ge=1, description="The limit on changed Experiments, excluding the Control Experiment.")],
@@ -232,7 +278,11 @@ def build_server(backend: Backend) -> FastMCP:
                 "The backend compares it with the Control Replays; a mismatch ends the Loop as error."
             ),
         )] = None,
-        control_estimate_usd: Money | None = None,
+        control_estimate_usd: Annotated[Money | None, Field(description=(
+            "An estimate in US dollars of the cost of one Run of the Control Experiment, as a number or a decimal "
+            "string. It is for the direct path, when the Teammate gives an estimate because no cost is recorded "
+            "for the cohort on the agent version. Never send it on the Handoff path."
+        ))] = None,
         judge_models: Annotated[dict[str, Annotated[str, Field(min_length=1)]] | None, Field(description=(
             "The model ID that each LLM Judge calls, keyed by its evaluator reference. Each key must be a "
             "selected evaluator."
@@ -290,7 +340,12 @@ def build_server(backend: Backend) -> FastMCP:
         "call can record a finished Run and start the next Run. "
         "When the Loop passed and the Teammate asked for a draft PR, the reply of the Loop owner has a "
         "`DRAFT PR INSTRUCTION` block after the JSON, until a PR is recorded. Do what it says, then report "
-        "the result with evalve_loop_record_draft_pr. " + POLL + " " + NO_CHANGE + " " + WARNINGS
+        "the result with evalve_loop_record_draft_pr. "
+        "When the Loop ends, report the Outcome, the Winner or the Best Experiment, the spend line, the sessions "
+        "that did worse, and the link of the draft PR or the reason there is none. "
+        + POLL + " " + NO_CHANGE + " " + WARNINGS + " "
+        "On the Handoff path, cancel a Loop with no defensible change, make the draft PR and show each warning "
+        "with no request from the Teammate."
     )
     async def evalve_loop_status(loop_id: str) -> list[str]:
         return await backend.loop_status(loop_id)
