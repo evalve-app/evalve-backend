@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import AwareDatetime, BaseModel, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, Field, StrictInt, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from evalve_backend.auth import verify_account
@@ -17,12 +17,14 @@ from evalve_backend.kitaru_api import KitaruApi, KitaruForbidden, KitaruNotFound
 from evalve_backend.loop_models import Input
 from evalve_backend.loops_api import Caller, LoopStore, SignedIn, errors, get_caller
 from evalve_backend.preflight import run_spec_hash
+from evalve_backend.store import CATALOG_ATTEMPT_RETENTION
 
 CATALOG_PATH = "/{agent_version_id}/model-catalog"
 ATTEMPT_PATH = CATALOG_PATH + "/attempts/{request_id}"
 BEARER_ONLY = {"x-evalve-bearer-only": True}
 FALLBACK_TTL = timedelta(hours=24)
 RunSpecFingerprint = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+AttemptNumber = Annotated[StrictInt, Field(gt=0, le=2**63 - 1)]
 
 FailureReason = Literal[
     "ambiguous_binding", "unsupported_provider", "binding_unreadable", "credential_restricted", "provider_unavailable",
@@ -81,7 +83,11 @@ class CatalogModel(Input):
     display_name: Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]+$")] | None = None
 
 
-class DiscoveryResult(Input):
+class CatalogPublication(Input):
+    attempt_number: AttemptNumber
+
+
+class DiscoveryResult(CatalogPublication):
     status: Literal["discovered"]
     provider: Literal["openai"]
     run_spec_fingerprint: RunSpecFingerprint = Field(
@@ -99,7 +105,7 @@ class DiscoveryResult(Input):
         return sorted(models, key=lambda model: model.id)
 
 
-class DiscoveryUnavailable(Input):
+class DiscoveryUnavailable(CatalogPublication):
     status: Literal["unavailable"]
     provider: Literal["openai"]
     reason: FailureReason
@@ -110,6 +116,7 @@ Publication = Annotated[DiscoveryResult | DiscoveryUnavailable, Field(discrimina
 
 class ModelCatalogAttempt(BaseModel):
     request_id: UUID
+    attempt_number: AttemptNumber
     run_spec_fingerprint: RunSpecFingerprint
     started_at: datetime
     can_publish_models: bool = Field(description="Whether this reservation can accept a discovered result.")
@@ -218,7 +225,13 @@ async def begin_model_catalog_discovery(
         )
     if attempt["owner_account_id"] != caller.id or attempt["run_spec_fingerprint"] != run_spec_hash(version):
         raise HTTPException(409, "Reserve a new discovery attempt for the current agent version.")
-    return attempt | {"can_publish_models": bool(attempt["binding_revisions"])}
+    cutoff = datetime.now(timezone.utc) - CATALOG_ATTEMPT_RETENTION
+    if attempt["result_hash"] is None and attempt["started_at"] <= cutoff:
+        raise HTTPException(409, "This discovery attempt expired. Reserve a new request UUID.")
+    return attempt | {
+        "attempt_number": attempt["number"],
+        "can_publish_models": bool(attempt["binding_revisions"]),
+    }
 
 
 async def _verify_publication(api: KitaruApi, version: dict, attempt: dict, result: dict) -> None:
@@ -258,9 +271,9 @@ async def publish_model_catalog_result(
     """Publish one result for a reserved attempt. An exact retry accepts the saved result."""
     api = _api(request, caller)
     attempt = await to_thread(store.get_model_catalog_attempt, agent_version_id, request_id)
-    if attempt is None or attempt["owner_account_id"] != caller.id:
+    if attempt is None or attempt["owner_account_id"] != caller.id or attempt["number"] != body.attempt_number:
         raise HTTPException(404, "Discovery attempt was not found for this agent version.")
-    result = body.model_dump(mode="json")
+    result = body.model_dump(mode="json", exclude={"attempt_number"})
     if isinstance(body, DiscoveryResult):
         result["credential_revision"] = _utc_revision(body.credential_revision)
         if body.credential_revision is not None and result["credential_revision"] is None:
@@ -268,7 +281,10 @@ async def publish_model_catalog_result(
     result_hash = sha256(canonical(result)).hexdigest()
     if attempt["result_hash"] is None:
         await _verify_publication(api, version, attempt, result)
-    outcome = await to_thread(store.publish_model_catalog, agent_version_id, request_id, result, result_hash)
+    outcome = await to_thread(
+        store.publish_model_catalog, agent_version_id, request_id, body.attempt_number,
+        result, result_hash, datetime.now(timezone.utc),
+    )
     if outcome == "missing":
         raise HTTPException(404, "Discovery attempt was not found for this agent version.")
     if outcome == "conflict":

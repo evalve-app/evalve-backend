@@ -41,15 +41,19 @@ class TestModelCatalog(unittest.TestCase):
             "id": SECRET, "owner_id": TEAMMATE["id"], "updated": REVISION, "values": {"OPENAI_API_KEY": "team-key"},
         }
         self.store = MemoryStore()
+        self.attempt_numbers = {}
         self.client = self.enterContext(client(self.kitaru, store=self.store))
 
     def attempt(self):
         path = CATALOG + f"/attempts/{uuid4()}"
         response = self.client.put(path, headers=OWNER_HEADERS)
         self.assertEqual(response.status_code, 200, response.text)
-        return path, response.json()
+        reservation = response.json()
+        self.attempt_numbers[path] = reservation["attempt_number"]
+        return path, reservation
 
     def publish(self, path, body=DISCOVERED, headers=OWNER_HEADERS):
+        body = {"attempt_number": self.attempt_numbers.get(path, 1)} | body
         if body["status"] == "discovered":
             body = {"run_spec_fingerprint": run_spec_hash(self.version)} | body
         return self.client.put(path + "/result", json=body, headers=headers)
@@ -213,6 +217,7 @@ class TestModelCatalog(unittest.TestCase):
         )
         body = DISCOVERED | {"credential_revision": None}
         path = CATALOG + f"/attempts/{reservation['request_id']}"
+        self.attempt_numbers[path] = reservation["number"]
         self.assertEqual(self.publish(path, body).status_code, 204)
         self.assertEqual(self.publish(path, body).status_code, 204)
         catalog = self.assert_blocked("stale", "expired")
@@ -234,11 +239,32 @@ class TestModelCatalog(unittest.TestCase):
         self.assert_blocked("missing", "not_checked")
 
     def test_a_successful_report_requires_a_run_spec_fingerprint(self):
-        path, _ = self.attempt()
-        response = self.client.put(path + "/result", json=DISCOVERED, headers=OWNER_HEADERS)
+        path, reservation = self.attempt()
+        body = DISCOVERED | {"attempt_number": reservation["attempt_number"]}
+        response = self.client.put(path + "/result", json=body, headers=OWNER_HEADERS)
         self.assertEqual(response.status_code, 422)
         self.assertEqual(self.publish(path, DISCOVERED | {"run_spec_fingerprint": "invalid"}).status_code, 422)
         self.assert_blocked("missing", "not_checked")
+
+    def test_a_delayed_result_cannot_publish_to_a_reused_request_uuid(self):
+        request_id = uuid4()
+        path = CATALOG + f"/attempts/{request_id}"
+        old = self.store.begin_model_catalog_attempt(
+            VERSION, request_id, OWNER["id"], run_spec_hash(self.version), {SECRET: "2026-12-08T16:00:00+00:00"},
+            datetime.now(timezone.utc) - timedelta(days=8),
+        )
+        self.assertEqual(self.client.put(path, headers=OWNER_HEADERS).status_code, 409)
+        self.assertEqual(self.publish(path, DISCOVERED | {"attempt_number": old["number"]}).status_code, 404)
+        self.attempt()
+        replacement = self.client.put(path, headers=OWNER_HEADERS)
+        self.assertEqual(replacement.status_code, 200)
+        self.assertGreater(replacement.json()["attempt_number"], old["number"])
+        delayed = self.publish(path, DISCOVERED | {"attempt_number": old["number"]})
+        self.assertEqual(delayed.status_code, 404)
+        self.assert_blocked("missing", "not_checked")
+        current = self.publish(path, DISCOVERED | {"attempt_number": replacement.json()["attempt_number"]})
+        self.assertEqual(current.status_code, 204)
+        self.assertEqual(self.read()["status"], "ready")
 
     def test_malformed_publication_requires_the_version_owners_bearer_credential(self):
         path, _ = self.attempt()

@@ -191,6 +191,7 @@ MIGRATIONS = (
             UNIQUE (agent_version_id, request_id),
             UNIQUE (agent_version_id, number)
         );
+        CREATE INDEX model_catalog_attempts_started_at ON model_catalog_attempts (started_at, number);
 
         CREATE TABLE model_catalogs (
             agent_version_id uuid PRIMARY KEY,

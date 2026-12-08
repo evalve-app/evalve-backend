@@ -17,7 +17,9 @@ from psycopg.types.json import Jsonb
 
 from evalve_backend import database, loop_rules, migrations
 from evalve_backend.__main__ import main
-from evalve_backend.store import LoopStart, PostgresStore, RunPlan, RunWorker, StartResult, PollResult
+from evalve_backend.store import (
+    CATALOG_ATTEMPT_RETENTION, LoopStart, PollResult, PostgresStore, RunPlan, RunWorker, StartResult,
+)
 from evalve_backend.task_sizing import TaskSize, read_task_size
 from helpers import create_database, settings
 from memory_store import MemoryStore
@@ -75,28 +77,57 @@ class StoreContract:
         self.assertEqual(self.store.begin_model_catalog_attempt(version, older, OWNER, "retry", {}, COLLECTED),
                          start)
         self.assertIsNone(self.store.get_model_catalog(version))
-        self.assertEqual(self.store.publish_model_catalog(other, newer, {"models": []}, "new"), "missing")
+        self.assertEqual(self.store.publish_model_catalog(other, newer, second["number"], {"models": []}, "new",
+                                                          COLLECTED), "missing")
 
         result = {"models": [{"id": "gpt-4.1"}]}
-        self.assertEqual(self.store.publish_model_catalog(version, newer, result, "new"), "saved")
-        self.assertEqual(self.store.publish_model_catalog(version, older, {"models": []}, "older"), "superseded")
-        self.assertEqual(self.store.publish_model_catalog(version, newer, result, "new"), "replayed")
-        self.assertEqual(self.store.publish_model_catalog(version, newer, {"models": []}, "changed"), "conflict")
+        self.assertEqual(self.store.publish_model_catalog(version, newer, second["number"], result, "new",
+                                                          COLLECTED), "saved")
+        self.assertEqual(self.store.publish_model_catalog(version, older, start["number"], {"models": []}, "older",
+                                                          COLLECTED), "superseded")
+        self.assertEqual(self.store.publish_model_catalog(version, newer, second["number"], result, "new",
+                                                          COLLECTED), "replayed")
+        self.assertEqual(self.store.publish_model_catalog(version, newer, second["number"], {"models": []}, "changed",
+                                                          COLLECTED), "conflict")
         stored = self.store.get_model_catalog(version)
         self.assertEqual((stored["started_at"], stored["result"]), (COLLECTED, result))
         self.assertIsNone(self.store.get_model_catalog(other))
 
     def test_concurrent_catalog_publications_always_leave_the_newest_attempt_current(self):
         version, older, newer = uuid4(), uuid4(), uuid4()
-        self.store.begin_model_catalog_attempt(version, older, OWNER, "spec", {}, STARTED)
-        self.store.begin_model_catalog_attempt(version, newer, OWNER, "spec", {}, COLLECTED)
+        first = self.store.begin_model_catalog_attempt(version, older, OWNER, "spec", {}, STARTED)
+        second = self.store.begin_model_catalog_attempt(version, newer, OWNER, "spec", {}, COLLECTED)
         old, new = race(
-            lambda: self.store.publish_model_catalog(version, older, {"models": [{"id": "old"}]}, "older"),
-            lambda: self.store.publish_model_catalog(version, newer, {"models": [{"id": "new"}]}, "newer"),
+            lambda: self.store.publish_model_catalog(
+                version, older, first["number"], {"models": [{"id": "old"}]}, "older", COLLECTED,
+            ),
+            lambda: self.store.publish_model_catalog(
+                version, newer, second["number"], {"models": [{"id": "new"}]}, "newer", COLLECTED,
+            ),
         )
         self.assertIn(old, ("saved", "superseded"))
         self.assertEqual(new, "saved")
         self.assertEqual(self.store.get_model_catalog(version)["result"], {"models": [{"id": "new"}]})
+
+    def test_expired_catalog_attempts_are_pruned_across_versions_and_current_receipts_survive(self):
+        version, other_version, abandoned_id, superseded_id, current_id = (uuid4() for _ in range(5))
+        abandoned = self.store.begin_model_catalog_attempt(other_version, abandoned_id, OWNER, "spec", {}, STARTED)
+        older = self.store.begin_model_catalog_attempt(version, superseded_id, OWNER, "spec", {}, STARTED)
+        current = self.store.begin_model_catalog_attempt(version, current_id, OWNER, "spec", {}, COLLECTED)
+        result = {"models": []}
+        self.assertEqual(self.store.publish_model_catalog(version, superseded_id, older["number"], result, "old",
+                                                          STARTED), "saved")
+        self.assertEqual(self.store.publish_model_catalog(version, current_id, current["number"], result, "current",
+                                                          COLLECTED), "saved")
+        now = COLLECTED + CATALOG_ATTEMPT_RETENTION
+        self.assertEqual(self.store.publish_model_catalog(other_version, abandoned_id, abandoned["number"], result,
+                                                          "late", now), "missing")
+        self.store.begin_model_catalog_attempt(uuid4(), uuid4(), OWNER, "spec", {}, now)
+        self.assertIsNone(self.store.get_model_catalog_attempt(other_version, abandoned_id))
+        self.assertIsNone(self.store.get_model_catalog_attempt(version, superseded_id))
+        self.assertEqual(self.store.get_model_catalog(version)["result"], result)
+        self.assertEqual(self.store.publish_model_catalog(version, current_id, current["number"], result, "current",
+                                                          now), "replayed")
 
     def start(self):
         created = self.store.start_loop(START, PLAN)
