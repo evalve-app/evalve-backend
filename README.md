@@ -516,6 +516,18 @@ Authorization: EvalveLoopTask <secret>
 - **An AWS error gives `503`** ("AWS could not give a push credential. Try again."). The SDK does not repeat a call.
 - **No log line holds the password.** The backend logs the account ID and the expiry of each credential.
 
+### Task size for a Loop on Fargate
+
+For every adapter, the number of sessions in the cohort version determines the Task size when a Loop starts.
+
+| Cohort sessions | CPU | Memory | Replay cap |
+| --- | --- | --- | --- |
+| 1 | 1 vCPU | 4 GiB | 1 |
+| 2–12 | 2 vCPUs | 8 GiB | Up to 10 |
+| 13 or more | 4 vCPUs | 8 GiB | Up to 10 |
+
+The backend takes the lowest of the table's Replay cap, the number of sessions, and the configured maximum. Each Loop task uses the Task size saved when the Loop started, including replacements.
+
 ### The preflight of a Loop on Fargate
 
 With the executor `fargate`, `POST /evalve/v1/loops` refuses a setup that cannot run on a Loop task. The checks come after the other checks of the preflight, in this order, and each refusal is a `422` with the text below. `<version>` is the `agent_version` of the setup as the caller wrote it, or `<agent ID>@<number>` when the setup has none.

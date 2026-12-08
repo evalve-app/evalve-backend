@@ -19,32 +19,36 @@ OVERRIDE = {"cpu": 4096, "memory": 8192, "max_replays": 12}
 
 
 class TaskSizeSelectionTest(unittest.TestCase):
-    def test_all_pilot_rows_are_off(self):
+    def test_cohort_size_selects_the_enabled_task_size(self):
         settings = Settings.from_environment(ENV | FARGATE).fargate
-        for size in (1, 2, 3, 4, 12, 13, 20, 21, 22, 40):
-            with self.subTest(size=size):
-                self.assertEqual(choose_task_size(size, settings), DEFAULT)
-
-    def test_enabled_rows_use_their_own_boundaries_and_the_configured_cap(self):
-        rows = tuple(replace(row, enabled=True) for row in task_sizing.PILOT_SIZES)
         table = {
             1: (1024, 4096, 1),
-            2: (2048, 4096, 2), 3: (2048, 4096, 3),
-            4: (4096, 8192, 4), 12: (4096, 8192, 10),
-            13: (4096, 8192, 10), 20: (4096, 8192, 10),
-            21: (8192, 16384, 10), 22: (8192, 16384, 10), 40: (8192, 16384, 10),
+            2: (2048, 8192, 2),
+            9: (2048, 8192, 9),
+            10: (2048, 8192, 10),
+            12: (2048, 8192, 10),
+            13: (4096, 8192, 10),
+            20: (4096, 8192, 10),
+            21: (4096, 8192, 10),
+            100: (4096, 8192, 10),
         }
+        for size, expected in table.items():
+            with self.subTest(size=size):
+                profile = choose_task_size(size, settings)
+                self.assertEqual(profile, TaskSize(*expected, "sized"))
+                self.assertTrue(task_sizing.supports_fargate_size(profile.cpu, profile.memory))
+        self.assertEqual(choose_task_size(0, settings), DEFAULT)
+
+    def test_the_replay_cap_honors_the_lower_of_the_two_limits(self):
         settings = Settings.from_environment(ENV | FARGATE).fargate
-        with patch.object(task_sizing, "PILOT_SIZES", rows):
-            for size, expected in table.items():
-                with self.subTest(size=size):
-                    self.assertEqual(choose_task_size(size, settings), TaskSize(*expected, "sized"))
-            self.assertEqual(choose_task_size(40, replace(settings, max_replays=16)),
-                             TaskSize(8192, 16384, 12, "sized"))
+        self.assertEqual(choose_task_size(12, replace(settings, max_replays=7)),
+                         TaskSize(2048, 8192, 7, "sized"))
+        self.assertEqual(choose_task_size(40, replace(settings, max_replays=16)),
+                         TaskSize(4096, 8192, 10, "sized"))
 
     def test_a_disabled_matching_row_does_not_fall_through_to_a_smaller_enabled_row(self):
-        rows = (replace(task_sizing.PILOT_SIZES[0], enabled=True), *task_sizing.PILOT_SIZES[1:])
-        with patch.object(task_sizing, "PILOT_SIZES", rows):
+        first, middle, last = task_sizing.PILOT_SIZES
+        with patch.object(task_sizing, "PILOT_SIZES", (first, replace(middle, enabled=False), last)):
             settings = Settings.from_environment(ENV | FARGATE).fargate
             self.assertEqual(choose_task_size(2, settings), DEFAULT)
 
@@ -85,14 +89,14 @@ class StartTaskSizeTest(unittest.TestCase):
 
     def test_start_persists_an_enabled_pilot_row_and_retries_use_it_after_the_row_is_disabled(self):
         api = self.api(fargate=True, cohort_size=13)
-        rows = tuple(replace(row, enabled=row.first_session_count == 13) for row in task_sizing.PILOT_SIZES)
-        with patch.object(task_sizing, "PILOT_SIZES", rows):
-            first = self.start(api)
+        first = self.start(api)
         self.assertEqual(first.status_code, 201, first.text)
         expected = {"cpu": 4096, "memory": 8192, "max_replays": 10, "reason": "sized"}
         self.assertEqual(first.json()["task_size"], expected)
         self.assertEqual(self.store.get_loop(None, first.json()["loop_id"])["task_size"], expected)
-        again = self.start(api)
+        rows = tuple(replace(row, enabled=False) for row in task_sizing.PILOT_SIZES)
+        with patch.object(task_sizing, "PILOT_SIZES", rows):
+            again = self.start(api)
         self.assertEqual(again.status_code, 200, again.text)
         self.assertEqual(again.json()["task_size"], expected)
 
