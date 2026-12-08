@@ -222,6 +222,9 @@ def validate_config(form: dict) -> dict:
         if ref in seen or not isinstance(evaluator.get("params", {}), dict):
             raise ConfigError("Evaluator references must be unique and params must be objects.")
         seen.add(ref)
+    selected_refs = {evaluator["ref"] for evaluator in evaluators}
+    if unselected := (cfg.get("judge_models") or {}).keys() - selected_refs:
+        raise ConfigError(f"judge_models references unselected evaluators: {', '.join(sorted(unselected))}.")
     policy = cfg["tool_policy"]
     if not isinstance(policy, dict) or not isinstance(policy.get("default"), dict):
         raise ConfigError("Supply the project's replay tool policy, including its default.")
@@ -280,6 +283,7 @@ def accounted_spend(state: dict) -> tuple[Decimal, Decimal]:
                 if result["outcome"] == "incomplete" and "claimed_agent_tasks" in result:
                     claimed = result["claimed_agent_tasks"]
                     if type(claimed) is int and claimed == 0:
+                        charged += dollars(result.get("judge_estimate_usd", "0"))
                         continue
                     charged += max(cost, dollars(run["estimated_cost_usd"]))
                 else:
@@ -887,7 +891,8 @@ def missing_evaluation_reason(missing: list[tuple[str, str]]) -> str:
 
 
 def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dict], sessions: dict[str, dict],
-              filled_costs: dict[str, SessionCost] | None = None) -> dict:
+              filled_costs: dict[str, SessionCost] | None = None, *, judge_estimate: Decimal = Decimal(0),
+              unknown_judges: list[str] | None = None, judge_evaluated: list[str] | None = None) -> dict:
     """Score one finished run from what Kitaru returned for it.
 
     `replays` and `evaluations` are the run's rows and `sessions` maps each result session id to its
@@ -998,7 +1003,10 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
         "costs": {session: str(sum(by_result.values(), Decimal(0))) if by_result else None
                   for session, by_result in spent.items()},
         "kitaru_cost_usd": str(kitaru_cost), "repriced_cost_usd": str(repriced_cost),
-        "recorded_cost_usd": str(recorded), "cost_usd": str(recorded), "cost_incomplete": cost_incomplete,
+        "recorded_cost_usd": str(recorded), "cost_usd": str(recorded + judge_estimate),
+        "judge_estimate_usd": str(judge_estimate), "judge_cost_unknown": unknown_judges or [],
+        "judge_evaluated": judge_evaluated or [],
+        "cost_incomplete": cost_incomplete,
         "rows": rows,
     }
 
@@ -1077,6 +1085,13 @@ def _claim_text(claim: dict) -> str:
     kind = str(claim.get("kind"))
     version = claim.get("agent_version_id")
     return f"{kind} for agent version {version}" if version else kind
+
+
+def judge_cost_warnings(refs: set[str] | list[str]) -> list[str]:
+    return [
+        f"Judge cost unknown for evaluator {ref}: counted as $0. Give `judge_models` or `judge_estimate_usd`."
+        for ref in sorted(refs)
+    ]
 
 
 def worker_warnings(workers: list[dict], agent_version_id: str) -> list[str]:

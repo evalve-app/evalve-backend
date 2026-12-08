@@ -97,12 +97,15 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
     def test_the_health_route_is_in_the_contract(self):
         operation("GET", "/evalve/health")
 
-    def test_the_start_parameters_match_the_start_body_except_the_operator_override(self):
+    def test_the_start_parameters_match_the_start_body_except_backend_only_fields(self):
         route = operation("POST", "/evalve/v1/loops")
         start = shape(body_schema(route), CONTRACT)
-        self.assertIn("task_size", start["fields"])
-        self.assertNotIn("task_size", start["required"])
-        self.assertEqual(self.tool_shape("evalve_loop_start"), without(start, "task_size"))
+        # SC-701 exposes the Judge fields through the MCP tool.
+        for field in ("task_size", "judge_models", "judge_estimate_usd"):
+            self.assertIn(field, start["fields"])
+            self.assertNotIn(field, start["required"])
+            start = without(start, field)
+        self.assertEqual(self.tool_shape("evalve_loop_start"), start)
         self.assertIn("Idempotency-Key", parameters(route, "header"))
 
     def test_the_propose_parameters_are_the_fields_of_the_propose_body(self):
