@@ -687,7 +687,8 @@ class _Step:
             "run_id": run["run_id"], "run_status": "missing", "run_error": "The Kitaru run no longer exists.",
             "outcome": "incomplete", "passed": 0, "failed": 0, "unscored": len(members), "missing_session_ids": members,
             "kitaru_cost_usd": "0", "repriced_cost_usd": "0", "recorded_cost_usd": "0", "cost_usd": "0",
-            "judge_estimate_usd": "0", "judge_cost_unknown": [],
+            # No `judge_cost_unknown`: nothing was priced, so the Preflight warning stays.
+            "judge_estimate_usd": "0",
             "cost_incomplete": True, "rows": [],
         }
 

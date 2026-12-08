@@ -109,12 +109,15 @@ def newest_jev() -> str | None:
 
 
 def judge_cost(session: dict, evaluator: dict, params: dict | None, cfg: dict) -> Decimal | None:
-    """Estimate the cost of one evaluation. None means a recognized Judge could not be priced."""
+    """Estimate the cost of one evaluation. None means a recognized Judge could not be priced. The flat
+    `judge_estimate_usd` applies when the Judge has no model, or a model that the price catalog cannot price."""
     if not _is_judge(evaluator, cfg):
         return Decimal(0)
     model = judge_model(evaluator, params, cfg)
     if model is not None:
-        return price_call(model, evaluator.get("provider"), judge_tokens(session))
+        cost = price_call(model, evaluator.get("provider"), judge_tokens(session))
+        if cost is not None:
+            return cost
     estimate = cfg.get("judge_estimate_usd")
     return dollars(estimate) if estimate is not None else None
 

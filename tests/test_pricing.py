@@ -117,8 +117,15 @@ class JudgePricingTest(unittest.TestCase):
         self.assertEqual(judge_cost(session, evaluator, {"model": "gpt-4o"}, {}),
                          price_call("gpt-4o", "openai", judge_tokens(session)))
 
-    def test_a_named_model_without_a_rate_has_unknown_cost(self):
-        self.assertIsNone(judge_cost({}, self.evaluator, {"model": "unknown-model"}, {"judge_estimate_usd": "0.002"}))
+    def test_a_named_model_without_a_rate_uses_the_flat_estimate_or_has_unknown_cost(self):
+        params = {"model": "unknown-model"}
+        self.assertEqual(judge_cost({}, self.evaluator, params, {"judge_estimate_usd": "0.002"}), Decimal("0.002"))
+        self.assertIsNone(judge_cost({}, self.evaluator, params, {}))
+
+    def test_a_priced_model_ignores_the_flat_estimate(self):
+        session = {"tokens": TOKENS, "llm_call_count": 1}
+        cost = judge_cost(session, self.evaluator, {"model": "gpt-4o"}, {"judge_estimate_usd": "0.002"})
+        self.assertEqual(cost, price_call("gpt-4o", "typesafe", judge_tokens(session)))
 
 
 class PricingTest(unittest.TestCase):

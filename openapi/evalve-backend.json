@@ -1957,7 +1957,7 @@
                 "type": "null"
               }
             ],
-            "description": "Fixed cost in USD per evaluation for a Judge with an unknown model.",
+            "description": "Fixed cost in USD per evaluation for a Judge whose model is unknown or has no price in the catalog.",
             "title": "Judge Estimate Usd"
           },
           "judge_models": {
@@ -3412,7 +3412,7 @@
                 "type": "null"
               }
             ],
-            "description": "Fixed cost in USD per evaluation for a Judge with an unknown model.",
+            "description": "Fixed cost in USD per evaluation for a Judge whose model is unknown or has no price in the catalog.",
             "title": "Judge Estimate Usd"
           },
           "judge_models": {

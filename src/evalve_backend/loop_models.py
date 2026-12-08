@@ -56,7 +56,9 @@ class LoopSettings(Input):
         "Judge model IDs keyed by selected evaluator reference. The coding agent fills these in from the evaluator configs."
     ))
     judge_estimate_usd: Money | None = Field(
-        default=None, description="Fixed cost in USD per evaluation for a Judge with an unknown model.",
+        default=None, description=(
+            "Fixed cost in USD per evaluation for a Judge whose model is unknown or has no price in the catalog."
+        ),
     )
     tool_policy: ToolPolicy
     allowed_changes: list[ChangeType]

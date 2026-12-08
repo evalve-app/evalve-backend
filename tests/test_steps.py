@@ -1257,6 +1257,15 @@ class RestartSafetyTest(StepsTest):
         self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["run_status"], "missing")
         self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 2)
 
+    def test_a_run_that_is_gone_keeps_the_preflight_judge_warning(self):
+        # Nothing was priced for the missing Run, so the warning from Preflight stays.
+        loop_id = self.started(judge_models={"policy@1": "unknown-model"})
+        del self.kitaru.runs[self.latest_run()]
+        detail = self.status(loop_id)
+        self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["run_status"], "missing")
+        self.assertIn("Judge cost unknown for evaluator policy@1: counted as $0. Give `judge_models` or "
+                      "`judge_estimate_usd`.", detail["warnings"])
+
     def test_a_changed_run_spec_fails_the_loop(self):
         loop_id = self.started()
         self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["OPENAI_MODEL"] = "gpt-other"
