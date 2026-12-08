@@ -115,6 +115,15 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         body = fake.bodies()[0]
         self.assertEqual({key: body[key] for key in judges}, judges)
 
+    async def test_start_refuses_a_judge_estimate_that_is_a_boolean_with_no_request(self):
+        fake = FakeBackend()
+        async with session(fake) as client:
+            for value in (True, False):
+                with self.subTest(value=value):
+                    result = await client.call_tool("evalve_loop_start", START | {"judge_estimate_usd": value})
+                    self.assertTrue(result.isError)
+        self.assertEqual(fake.requests, [])
+
     async def test_start_omits_the_judge_fields_when_they_are_not_given(self):
         fake = FakeBackend(answer(201))
         async with session(fake) as client:

@@ -235,8 +235,9 @@ def build_server(backend: Backend) -> FastMCP:
             "The model ID that each LLM Judge calls, keyed by its evaluator reference. Each key must be a "
             "selected evaluator."
         ))] = None,
-        judge_estimate_usd: Annotated[Money | None, Field(description=(
-            "A fixed cost in USD per grade, for a Judge whose model is unknown or has no price."
+        judge_estimate_usd: Annotated[StrictFloat | str | None, Field(description=(
+            "A fixed cost in USD per grade, as a number or a decimal string, for a Judge whose model is unknown "
+            "or has no price."
         ))] = None,
         hypothesis: str | None = None,
         allow_live_tools: bool = False,
