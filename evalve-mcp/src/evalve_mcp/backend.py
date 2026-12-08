@@ -93,18 +93,21 @@ class Backend:
         return await self._call("POST", "/v1/loops", body=setup, headers=headers, timeout=SLOW_SECONDS,
                                 hints={409: NAME_IN_USE})
 
-    async def loop_status(self, loop_id: str) -> str:
+    async def loop_status(self, loop_id: str) -> list[str]:
+        """Return the backend JSON as the first content block, so that a client can parse that block as JSON.
+
+        The Rigor and Target lines and the draft PR instruction are text, so each one is a block of its own.
+        """
         try:
             text = (await self._send("GET", f"/v1/loops/{_segment(loop_id)}")).text
         except BackendError as error:
-            return self._with_warning(str(error))
+            return [self._with_warning(str(error))]
         status = _json_object(text)
         if status is None:
-            return self._with_warning(text)
-        # The JSON stays as the backend sent it, so a coding agent that reads the JSON reads what the backend sent.
+            return [self._with_warning(text)]
         lines = "\n".join(rigor_and_target_lines(status))
-        parts = [text, lines, await self._draft_pr_instruction(status)]
-        return self._with_warning("\n\n".join(part for part in parts if part))
+        blocks = [self._with_warning(text), lines, await self._draft_pr_instruction(status)]
+        return [block for block in blocks if block]
 
     async def _draft_pr_instruction(self, status: dict) -> str | None:
         """The instruction for the Loop owner, or None. A status that the MCP cannot read or check has none."""

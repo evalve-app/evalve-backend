@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from helpers import FakeBackend, answer, session, text
+from helpers import FakeBackend, answer, session
 
 SETUP = {"name": "Refund policy", "rigor": "medium", "n": 5, "k": 2, "improvement_over_control": "0.5",
          "effective_target": None}
@@ -16,15 +16,24 @@ def scored(mean: str, effective_target: str, **setup) -> dict:
                       "experiments": [{"number": 0, "change": "Control", "mean": mean}]}
 
 
-async def status_lines(status: dict) -> list[str]:
+async def status_blocks(status: dict) -> list[str]:
     async with session(FakeBackend(answer(body=status))) as client:
-        reply = text(await client.call_tool("evalve_loop_status", {"loop_id": "loop-1"}))
-    body, lines = reply.split("\n\n", 1)
-    assert json.loads(body) == status, "the backend JSON comes first, with no change"
+        result = await client.call_tool("evalve_loop_status", {"loop_id": "loop-1"})
+    return [block.text for block in result.content]
+
+
+async def status_lines(status: dict) -> list[str]:
+    body, lines = await status_blocks(status)
+    assert json.loads(body) == status, "the first block is the backend JSON, with no change"
     return lines.split("\n")
 
 
 class StatusRigorAndTargetTest(unittest.IsolatedAsyncioTestCase):
+    async def test_the_lines_are_a_second_content_block_so_the_first_block_stays_parseable_json(self):
+        body, lines = await status_blocks(RUNNING)
+        self.assertEqual(json.loads(body), RUNNING)
+        self.assertTrue(lines.startswith("Rigor: "))
+
     async def test_before_the_control_experiment_is_scored_the_target_is_the_rule(self):
         self.assertEqual(await status_lines(RUNNING), [
             "Rigor: Medium (n 5, k 2)",

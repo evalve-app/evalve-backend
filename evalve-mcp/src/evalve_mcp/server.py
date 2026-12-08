@@ -251,15 +251,16 @@ def build_server(backend: Backend) -> FastMCP:
         "session next to its cost in the Control Experiment, and each Run gives the result of each session. "
         "Tell the Teammate about observed regressions alongside aggregate improvement, even when an "
         "Experiment becomes the base or meets the target. The backend's mean still decides; do not add "
-        "a requirement that every session improve. After the JSON, the reply gives the Rigor with `n` and `k`, "
-        "and the Target: the rule while `setup.effective_target` is null, then the number. Use these words "
-        "when you tell the Teammate the Target. For the Loop owner using a Bearer credential, this "
+        "a requirement that every session improve. The first content block is the JSON. A second block "
+        "gives the Rigor with `n` and `k`, and the Target: the rule while `setup.effective_target` is null, "
+        "then the number. Use these words when you tell the Teammate the Target. "
+        "For the Loop owner using a Bearer credential, this "
         "call can record a finished Run and start the next Run. "
         "When the Loop passed and the Teammate asked for a draft PR, the reply of the Loop owner has a "
-        "`DRAFT PR INSTRUCTION` after the JSON, until a PR is recorded. Do what it says, then report the result "
-        "with evalve_loop_record_draft_pr. " + POLL + " " + NO_CHANGE + " " + WARNINGS
+        "`DRAFT PR INSTRUCTION` block after the JSON, until a PR is recorded. Do what it says, then report "
+        "the result with evalve_loop_record_draft_pr. " + POLL + " " + NO_CHANGE + " " + WARNINGS
     )
-    async def evalve_loop_status(loop_id: str) -> str:
+    async def evalve_loop_status(loop_id: str) -> list[str]:
         return await backend.loop_status(loop_id)
 
     @tool(

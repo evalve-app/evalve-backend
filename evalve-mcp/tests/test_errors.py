@@ -87,7 +87,7 @@ class TotalTimeLimitTest(unittest.IsolatedAsyncioTestCase):
         backend = Backend(SERVER_URL, KEY, version="0.1.1", transport=httpx.MockTransport(handle), sleep=fake.sleep)
         self.addAsyncCleanup(backend.close)
         with mock.patch("evalve_mcp.backend.FAST_SECONDS", 0.01):
-            message = await backend.loop_status("loop-1")
+            (message,) = await backend.loop_status("loop-1")
         self.assertEqual((len(requests), fake.sleeps), (3, [2, 5]))
         self.assertIn("The Loop is not lost.", message)
 
@@ -104,7 +104,8 @@ class TotalTimeLimitTest(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(5):
                 await backend.read_backend_version()
         self.assertIsNone(backend.warning)
-        self.assertEqual(json.loads(await backend.loop_status("loop-1")), LOOP)
+        (status,) = await backend.loop_status("loop-1")
+        self.assertEqual(json.loads(status), LOOP)
 
 
 class AccountTest(unittest.IsolatedAsyncioTestCase):
