@@ -47,7 +47,7 @@ The settings `required_consecutive_greens` and `max_runs` are no longer accepted
 - `n` and `k` independently override the Rigor defaults. Both must be positive integers and
   `k` must not exceed `n`. Both values are fixed after start. Confirmation is a second set of `n` Runs.
 - `target` is an optional absolute Target from 0 through 1. `improvement_over_control` sets the
-  fraction of the gap from Control to 1.0 that a candidate must close. It must be greater than 0
+  share of the Control Experiment's shortfall from 1.0 that a candidate must remove. It must be greater than 0
   and at most 1. Supply at most one of these fields. If both are omitted, the share defaults to 0.5.
 - `max_experiments` is a required positive integer with no default. The Control Experiment does not
   count for this limit. Its replacement outcome is `max_experiments`.
@@ -210,7 +210,7 @@ statement about the strength of a result.
 
 An absolute Target takes effect at start. A relative Target becomes available when the Control
 Experiment is scored. The backend rounds the Control mean to hundredths, adds the configured share
-of the gap to 1.0, and rounds the resulting Target to hundredths. For example, Control at 0.62
+of the shortfall from 1.0, and rounds the resulting Target to hundredths. For example, Control at 0.62
 with the default share of 0.5 gives a Target of 0.81.
 
 - **Target comparisons:** round both the actual score and the effective Target to two decimals,
@@ -331,15 +331,15 @@ The call waits for the build to finish. A coding agent with a short tool timeout
 
 ### Run Loops
 
-Each Loop tool takes the fields of the API body as typed parameters and returns the backend JSON with no change, after the version line when there is one. No tool waits for a Loop to end. After starting a Loop, call `evalve_loop_status` with the same `loop_id` about once a minute while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call with the Loop owner's Bearer credential. The dashboard can refresh the Loop.
+Each Loop tool takes the fields of the API body as typed parameters and returns the backend JSON with no change, after the version line when there is one. A successful `evalve_loop_status` reply is the exception (see below): its first content block is the JSON alone, so a client can parse it. No tool waits for a Loop to end. After starting a Loop, call `evalve_loop_status` with the same `loop_id` about once a minute while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call with the Loop owner's Bearer credential. The dashboard can refresh the Loop.
 
 Before starting, the coding agent calls `evalve_loop_baseline_preview` once and uses the component labels and adapter code to identify the intended prompt/model pair. It supplies `control_prompt` or `control_model` only when the agent has more than one system prompt or more than one model, using the suggested selectors needed to identify the pair. If the intended call or the scope of either override is unclear, it asks the Teammate before starting. The backend derives the Control prompt and model from its Replays and compares supplied selectors with them; a mismatch ends the Loop as `error`.
 
 The coding agent confirms the limits and every name in `allowed_models` with the Teammate before starting. A Loop that allows model changes requires the fixed list; a prompt-only Loop can send `[]`. There is no provider model lookup or model-picking tool. A wrong model name fails in its Experiment.
 
-The coding agent chooses `n` before starting. With no preference, it uses the preview's `cohort_size`: 10 Runs for fewer than 10 sessions, 5 for 10–50 sessions, and 3 for more than 50 sessions. It keeps `k <= n`, tells the Teammate the numeric worst case of **`n × (1 + 2 × max_experiments)` complete Runs**, and explicitly sends the same `n` in the start call. Runs go one at a time. The count excludes incomplete retries. The API still accepts an omitted `n`; explicitly sending it keeps the start settings consistent with the disclosed count. The backend returns its worst-case count and estimated dollars in the start reply, after the first Run has started.
+The Teammate chooses a Rigor (`low`, `medium` or `high`), which sets `n` and `k` for the cohort size. When the handoff prompt gives no Rigor, the coding agent asks the Teammate for one and recommends Medium. It does not ask for `n`, `k`, `improvement_over_control` or `target` unless the Teammate brings them up; each one overrides the Rigor or the Target rule. Preflight resolves `n` and `k` when the Loop starts. The backend returns the worst-case count, **`n × (1 + 2 × max_experiments)` complete Runs**, and the estimated dollars in the start reply, after the first Run has started; the coding agent tells the Teammate that count. Runs go one at a time. The count excludes incomplete retries.
 
-An explicit target is an absolute mean pass^k between 0 and 1. When it is omitted, the backend derives the effective Target from the Control score. There is no tool to set a target after Control. If the outcome is `already_passing`, the Control Experiment reached that target without a change or confirmation. Otherwise, when the next action is `needs_change`, submit the first change within the wait limit. For target comparisons only, the backend rounds both mean and target to two decimals on the 0–1 scale, with halfway values rounded up. Reported means and targets retain their original precision, so meeting the target does not imply every session passed every Run.
+By default the Target is the mean pass^k of the Control Experiment plus 50% of its shortfall from 100% (`improvement_over_control`, 0.5 by default). It is known only after the Control Experiment; before that, the coding agent reports the rule: "Target: Control + 50% of the shortfall from 100%". To derive it, the backend rounds the Control mean to hundredths, half up, applies the rule, and rounds the result the same way: a Control mean of 0.625 becomes 0.63, and the Target is 0.82, not 0.8125. An explicit `target` is an absolute mean pass^k between 0 and 1 that overrides the rule; the backend refuses it together with `improvement_over_control`. The coding agent reports an absolute Target at once. There is no tool to set a target after Control. If the outcome is `already_passing`, the Control Experiment reached that target without a change or confirmation. Otherwise, when the next action is `needs_change`, submit the first change within the wait limit. For target comparisons only, the backend rounds both mean and target to two decimals on the 0–1 scale, with halfway values rounded up. Reported means and absolute targets retain their original precision, so meeting the target does not imply every session passed every Run.
 
 When the next action is `needs_change`, `needs.experiment` is the Experiment to propose and `needs.base_experiment` is the base named by the backend; it is not necessarily the last Experiment. The status gives the base's exact system prompt and model. The mean and session groups come from the base's first `n` complete Runs. In cohort order, `failed_cases` shows up to six sessions with their first failed Replay and failure count, and `passing_cases` shows up to three sessions with their first passing Replay. The status includes the wait deadline in `needs.idle_deadline`. If the Loop waits more than 24 hours for a change, it ends as `stopped_idle`.
 
@@ -349,21 +349,37 @@ A new prompt must express a general task rule that makes sense for unseen sessio
 
 After examining the evidence, the coding agent cancels and explains if no defensible permitted prompt or model change remains, including when a fix requires code or tools outside the Loop's scope. Limits are ceilings, not an obligation to spend every Experiment. An unchanged mean alone is not a reason to stop. This uses the existing `cancelled` status and `stopped_by_user` outcome, also when the coding agent stops the Loop; it adds no automatic plateau detection.
 
-When a change passes, `winner` shows the change, with the mean of its first `n` Runs and the mean of its `n` fresh confirmation Runs; both reached the fixed target. When a limit ends the Loop, `best_experiment` names the Experiment with the highest mean, or `no_experiment_did_better` is true (see [What a Loop reports](#what-a-loop-reports)). The coding agent reports observed regressions alongside aggregate improvement, even when an Experiment becomes the base or meets the target. The backend's mean still decides; this adds no requirement that every session improve.
+When a change passes, `winner` shows the change, with the mean of its first `n` Runs and the mean of its `n` fresh confirmation Runs; both reached the Target. When a limit ends the Loop, `best_experiment` names the Experiment with the highest mean, or `no_experiment_did_better` is true (see [What a Loop reports](#what-a-loop-reports)). The coding agent reports observed regressions alongside aggregate improvement, even when an Experiment becomes the base or meets the target. The backend's mean still decides; this adds no requirement that every session improve.
+
+A successful `evalve_loop_status` reply has these content blocks, in this order; a block is left out when it has no text:
+
+1. The backend JSON, unchanged.
+2. The version warning, when there is one (see Versions below).
+3. The Rigor and the Target in words, when the status gives them.
+4. The `DRAFT PR INSTRUCTION`, when it applies (see [The draft PR of a passed Loop](#the-draft-pr-of-a-passed-loop)).
+
+The Rigor and Target block has these lines:
+
+- `Rigor: Medium (n 5, k 2)`. A Loop stored before Rigor shows `Rigor: not recorded (n 5, k 3)`.
+- While `setup.effective_target` is null: `Target: Control + 50% of the shortfall, set after the Control Experiment`.
+- After the Control Experiment is scored: `Target: 81% (Control 62% + 50% of the shortfall)`.
+- With an absolute `target`: `Target: 90% (absolute)`. A Loop stored with `target: "1.0"` shows `Target: 100% (absolute)`.
+
+The PR body of a draft PR gives the Target and the Rigor in the same words.
 
 `needs_change` gives text previews for Replay inputs, replies, and evaluator explanations. Each preview has its own truncation flag and a 1,200-character limit. Prompt text in `needs.overrides_tried` has the same limit. `needs.system_prompt` gives the full base prompt, and Run evidence returns the full original Replay values.
 
 - **Warnings.** Show each warning in a start, status or proposal reply to the Teammate as it is, including the suggested action. The Loop continues: do not cancel it because of a warning. A warning does not prevent an outside worker from taking its tasks. See [sc-578](https://app.shortcut.com/team-4-1/story/578) for the worker check and response field.
 - **Repeats.** On a `503`, a connection error or a time limit, the server repeats the call after 2 seconds and then after 5 seconds. Then the tool returns a message that says the Loop is not lost. The time limit is 60 seconds for a start and a proposal, and 15 seconds for each other call.
 - **One Loop for each start call.** The repeats of one `evalve_loop_start` call send the same `Idempotency-Key`. A second tool call sends a new key, and the backend then answers `409` because the name is in use.
-- **Versions.** At startup the server reads `version` from the health route. When the major or minor number differs from its own, each tool result starts with one line that names the two versions and the install command. The server continues to work.
+- **Versions.** At startup the server reads `version` from the health route. When the major or minor number differs from its own, each tool result starts with one line that names the two versions and the install command. In a successful `evalve_loop_status` reply, that line is its own content block after the JSON instead. The server continues to work.
 
 ### The draft PR of a passed Loop
 
 The MCP has no code that calls GitHub, `git` or `gh`. The coding agent of the Loop owner does that work. The MCP carries the opt-in, tells the coding agent what to do, and sends the report to the backend.
 
 1. The Teammate asks for a draft PR. The coding agent starts the Loop with `draft_pr: true`. The parameter is always sent as a boolean, `false` when it is omitted.
-2. When the Loop ends `completed` with the outcome `passed`, `evalve_loop_status` adds a `DRAFT PR INSTRUCTION` after the backend JSON. The JSON is unchanged. The instruction appears only when all of these are true: `setup.draft_pr` is true; the `draft_pr` record is absent or has the state `failed`; and `owner_account_id` is the account of the caller (`GET /v1/me`, read once). In each other case the reply is the backend JSON with no change. When the account cannot be read, the reply has no instruction.
+2. When the Loop ends `completed` with the outcome `passed`, `evalve_loop_status` adds a `DRAFT PR INSTRUCTION` as the last content block, after the backend JSON. The JSON block is unchanged. The instruction appears only when all of these are true: `setup.draft_pr` is true; the `draft_pr` record is absent or has the state `failed`; and `owner_account_id` is the account of the caller (`GET /v1/me`, read once). In each other case the reply has no instruction. When the account cannot be read, the reply has no instruction.
 3. The instruction has the steps for the coding agent (a `git worktree`, the commit `source_commit`, one branch `evalve-loop-<loop_id>`, a push with no force, `gh pr create --draft`), the Control prompt and the winning prompt in full, the PR title, and the PR body with the values of the Loop. The coding agent writes only the summary of the prompt change and the sentences of the narrative. When the Winner changed the prompt and the model, the PR changes the prompt only and the body names the model. When the Winner has no prompt change, the instruction says to report `not_created`.
 4. The coding agent reports with `evalve_loop_record_draft_pr`: `opened` with `branch`, `commit` and `url`; `not_created` with a `reason`; or `failed` with a `reason`. `opened` and `not_created` are final, so the instruction stops. After `failed`, the instruction comes back on each status call with the reason, and it tells the coding agent to stop and ask the Teammate when it cannot fix the problem.
 

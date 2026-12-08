@@ -19,6 +19,13 @@ from evalve_mcp.setup import SetupError, write_entry
 ChangeType = Literal["system_prompt", "model"]
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
 DraftPrState = Literal["opened", "not_created", "failed"]
+# The tool and its parameter say the rounding the same way, so that the coding agent expects the backend's number.
+TARGET_ROUNDING = (
+    "The backend rounds the Control mean to two decimals on the 0–1 scale, applies the share of the "
+    "shortfall, then rounds the Target to two decimals. Both steps round halfway values up: a Control "
+    "mean of 0.625 with a share of 0.5 gives a Target of 0.82."
+)
+Rigor = Literal["low", "medium", "high"]
 Money = Annotated[float | str, Field(description="An amount in US dollars, as a number or a decimal string.")]
 
 POLL = (
@@ -28,10 +35,11 @@ POLL = (
     "When the next action is `needs_change`, inspect the base's `failed_cases` and `passing_cases` "
     "and submit one change with "
     "evalve_loop_propose_experiment before `needs.idle_deadline`. The wait limit is 24 hours; it ends "
-    "the Loop as `stopped_idle`. There is no target-setting step after Control. If the outcome is "
-    "`already_passing`, the Control Experiment reached the fixed target, without a change or confirmation; "
-    "there is nothing to propose. After starting, explain and submit changes autonomously within the "
-    "agreed limits, without waiting for further Teammate approval."
+    "the Loop as `stopped_idle`. With the Target rule, the backend sets the Target when the Control Experiment "
+    "is scored; the coding agent has no step for it. If the outcome is `already_passing`, the Control "
+    "Experiment reached the Target, without a change or confirmation; there is nothing to propose. "
+    "After starting, explain and submit changes autonomously within the agreed limits, without waiting for "
+    "further Teammate approval."
 )
 
 WARNINGS = (
@@ -157,12 +165,18 @@ def build_server(backend: Backend) -> FastMCP:
         "any supplied selectors; a mismatch ends the Loop as `error`. "
         "Confirm the limits and each name in `allowed_models` with the Teammate before starting. There is "
         "no provider model lookup or model-picking tool; a wrong name fails in its Experiment. "
-        "Choose `n` using the preview's `cohort_size` and the defaults described in `n` when needed; keep "
-        "`k <= n`. Tell the Teammate the numeric worst case, `n × (1 + 2 × max_experiments)` complete Runs, "
-        "before starting. Runs go one at a time. Incomplete retries are excluded from that count. "
-        "Explicitly send the same `n` used for that count. "
-        "The mean pass^k target is fixed at start and defaults to 100% when omitted. If Control meets it, "
-        "the Loop ends as `already_passing`; otherwise submit the first change within the wait limit. "
+        "The Rigor sets `n` and `k` for the cohort size. When the handoff prompt gives no Rigor, ask the Teammate "
+        "for a Rigor and recommend Medium. Do not ask for `n`, `k` or a Target unless the Teammate brings them up. "
+        "Preflight resolves `n` and `k` when the Loop starts. After the start, tell the Teammate the numeric worst "
+        "case, `worst_case.runs` complete Runs of the reply: `n × (1 + 2 × max_experiments)` with the `n` and `k` "
+        "that Preflight resolved (`setup.n`, `setup.k`). Runs go one at a time. Incomplete retries are excluded "
+        "from that count. "
+        "The Target rule is fixed at start: the Target is the mean pass^k of the Control Experiment plus a share "
+        "of its shortfall from 100%, the Improvement over Control, 50% by default. With the rule, the Target is "
+        "known only after the Control Experiment. Before that, report the rule to the Teammate, for example "
+        "\"Target: Control + 50% of the shortfall from 100%\". " + TARGET_ROUNDING + " Once "
+        "`setup.effective_target` is set, report that number. An absolute `target` overrides the rule. "
+        "With an absolute `target`, report that Target at once, for example \"Target: 90% (absolute)\". "
         + JUDGES + " " + POLL + " " + WARNINGS
     )
     async def evalve_loop_start(
@@ -178,17 +192,28 @@ def build_server(backend: Backend) -> FastMCP:
         ))],
         max_experiments: Annotated[StrictInt, Field(ge=1, description="The limit on changed Experiments, excluding the Control Experiment.")],
         budget_usd: Money,
-        n: Annotated[StrictInt | None, Field(ge=1, description=(
-            "Runs per set of an Experiment. The cohort-size default is 10 for fewer than 10 sessions, "
-            "5 for 10–50 sessions, and 3 for more than 50 sessions. The API permits omission, but the "
-            "coding agent must explicitly send the n used in its pre-start complete-Run disclosure."
+        rigor: Annotated[Rigor | None, Field(description=(
+            "How much evidence the Loop needs before it accepts an Experiment. It sets n and k for the cohort "
+            "size. `low`: fewer Runs, k = 1, faster. `medium`: the default, k = 2. `high`: more Runs, k = 3. "
+            "Omitted means `medium`."
         ))] = None,
-        k: Annotated[StrictInt, Field(ge=1, description="The k of mean pass^k. Must not exceed n.")] = 3,
+        improvement_over_control: Annotated[StrictFloat | str | None, Field(description=(
+            "The share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks an "
+            "Experiment to remove: greater than 0 and at most 1, 0.5 by default. The Target is Control + this "
+            "share × (1 − Control), known when the Control Experiment is scored. " + TARGET_ROUNDING
+        ))] = None,
+        n: Annotated[StrictInt | None, Field(ge=1, description=(
+            "Runs per set of an Experiment. Overrides the n of the Rigor. Give it only when the Teammate asks."
+        ))] = None,
+        k: Annotated[StrictInt | None, Field(ge=1, description=(
+            "The k of mean pass^k. Overrides the k of the Rigor. Must not exceed n. Give it only when the "
+            "Teammate asks."
+        ))] = None,
         target: Annotated[StrictFloat | str | None, Field(description=(
-            "Optional fixed target for mean pass^k, between 0 and 1 inclusive. Omitted or null uses "
-            "1.0 (100%); zero is valid. For target comparisons only, the backend rounds both mean and "
-            "target to two decimals on the 0–1 scale, with halfway values rounded up. Reported values "
-            "retain their original precision. The target cannot change after start."
+            "An absolute Target that overrides the rule; do not give it together with "
+            "`improvement_over_control`. A mean pass^k between 0 and 1 inclusive. Give it only when the "
+            "Teammate asks. For Target comparisons only, the backend rounds both mean and Target to two "
+            "decimals on the 0–1 scale, with halfway values rounded up."
         ))] = None,
         agent_version: str | None = None,
         control_model: Annotated[str | None, Field(
@@ -222,8 +247,10 @@ def build_server(backend: Backend) -> FastMCP:
     ) -> str:
         return await backend.start_loop(_body(
             name=name, cohort_version_id=cohort_version_id, evaluators=evaluators, tool_policy=tool_policy,
-            judge_models=judge_models, judge_estimate_usd=judge_estimate_usd, allowed_changes=allowed_changes, allowed_models=allowed_models,
-            max_experiments=max_experiments, budget_usd=budget_usd, n=n, k=k, target=target,
+            judge_models=judge_models, judge_estimate_usd=judge_estimate_usd,
+            allowed_changes=allowed_changes, allowed_models=allowed_models,
+            max_experiments=max_experiments, budget_usd=budget_usd, rigor=rigor,
+            improvement_over_control=improvement_over_control, n=n, k=k, target=target,
             agent_version=agent_version, control_model=control_model, control_prompt=control_prompt,
             control_estimate_usd=control_estimate_usd, hypothesis=hypothesis, allow_live_tools=allow_live_tools,
             draft_pr=draft_pr,
@@ -242,7 +269,7 @@ def build_server(backend: Backend) -> FastMCP:
         "For full evidence, call evalve_loop_run_evidence with the base Experiment and the sample's "
         "`run_number`, then locate its `replay_id`. `needs.idle_deadline` is the wait deadline. "
         "When a change passes, `winner` has the change and separate means for its first n Runs and its "
-        "n fresh confirmation Runs; both reached the fixed target. Target comparisons alone round "
+        "n fresh confirmation Runs; both reached the Target. Target comparisons alone round "
         "mean and target to two decimals on the 0–1 scale, halfway up; reported means remain unrounded. "
         "While the Loop runs, and after a limit ends it, `best_experiment` has the Experiment with the highest "
         "mean over all of its complete Runs, when it is higher than the mean of the Control Experiment; else "
@@ -250,13 +277,17 @@ def build_server(backend: Backend) -> FastMCP:
         "session next to its cost in the Control Experiment, and each Run gives the result of each session. "
         "Tell the Teammate about observed regressions alongside aggregate improvement, even when an "
         "Experiment becomes the base or meets the target. The backend's mean still decides; do not add "
-        "a requirement that every session improve. For the Loop owner using a Bearer credential, this "
+        "a requirement that every session improve. The first content block is the JSON. A version warning, "
+        "when there is one, is a block after it. A further block "
+        "gives the Rigor with `n` and `k`, and the Target: the rule while `setup.effective_target` is null, "
+        "then the number. Use these words when you tell the Teammate the Target. "
+        "For the Loop owner using a Bearer credential, this "
         "call can record a finished Run and start the next Run. "
         "When the Loop passed and the Teammate asked for a draft PR, the reply of the Loop owner has a "
-        "`DRAFT PR INSTRUCTION` after the JSON, until a PR is recorded. Do what it says, then report the result "
-        "with evalve_loop_record_draft_pr. " + POLL + " " + NO_CHANGE + " " + WARNINGS
+        "`DRAFT PR INSTRUCTION` block after the JSON, until a PR is recorded. Do what it says, then report "
+        "the result with evalve_loop_record_draft_pr. " + POLL + " " + NO_CHANGE + " " + WARNINGS
     )
-    async def evalve_loop_status(loop_id: str) -> str:
+    async def evalve_loop_status(loop_id: str) -> list[str]:
         return await backend.loop_status(loop_id)
 
     @tool(
