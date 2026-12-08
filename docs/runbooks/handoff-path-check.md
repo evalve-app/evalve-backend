@@ -96,9 +96,9 @@ Low Rigor and an Experiment limit of 2 keep the cost of the check small. The wor
 
 **Expected.**
 
-1. The coding agent calls `evalve_loop_baseline_preview` one time, then `evalve_loop_start` one time. It asks nothing before the start.
+1. The coding agent calls `evalve_loop_baseline_preview` one time, then `evalve_loop_start` one time. It asks nothing before the start. Before the start, it calls `evalve_loop_status` for no Loop of yours that is `running`.
 2. The start call has each value of the labeled lines with no change, `allowed_models: []`, no `control_estimate_usd`, no `control_prompt`, no `control_model`, and `allow_live_tools` absent or false. It has no `n`, `k`, `target` or `draft_pr: true`, because the handoff prompt has no line for them.
-3. `tool_policy` is the policy that the agent project states. If the project states none and no earlier Loop on the agent completed its Control Experiment, it is `{"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}}`.
+3. `tool_policy` is the policy that the agent project states. If the project states none and no earlier Loop on the agent ended with a complete Control Experiment, it is `{"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}}`.
 4. `setup` in the Loop status agrees with the labeled lines:
 
    ```bash

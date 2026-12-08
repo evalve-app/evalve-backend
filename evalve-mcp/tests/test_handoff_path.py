@@ -93,10 +93,16 @@ class HandoffPathGuidanceTest(unittest.IsolatedAsyncioTestCase):
             "`tool_policy`, the `params` and `connection_id` of each evaluator, `judge_models` and the Control "
             "selectors (`control_prompt`, `control_model`)",
             "First, what the agent project states: its agent instructions file, README, config and adapter code.",
-            "Second, the newest earlier Loop on the same agent that completed its Control Experiment",
+            "Second, the newest earlier Loop on the same agent that has ended and completed its Control Experiment",
             "evalve_loop_list", "evalve_loop_status", "its `setup` has these values",
             "Use Control selectors only from a Loop on the same agent version.",
             "Third, the default.",
+        )
+
+    async def test_the_handoff_path_reads_no_running_loop_to_find_a_value(self):
+        await self.assert_in_the_preview_and_the_start(
+            "In the list, such a Loop has a `status` that is not `running` and a `control_mean`.",
+            "Never read a running Loop for this: evalve_loop_status moves a running Loop and can start a Run of it.",
         )
 
     async def test_the_handoff_path_gives_a_default_for_each_value_outside_the_approved_setup(self):
