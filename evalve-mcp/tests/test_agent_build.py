@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import io
 import json
 import queue
 import subprocess
@@ -94,6 +95,26 @@ class AgentBuildToolTest(unittest.IsolatedAsyncioTestCase):
 
 
 class AgentBuildResultTest(unittest.TestCase):
+    def test_model_discovery_warning_appears_with_the_registered_version(self):
+        def register_then_warn(args, *, run):
+            publish.print("Agent version: registered-id (number 2)")
+            build.print(
+                "Model discovery: Could not reserve model discovery with the Evalve backend. HTTP 503.",
+                file=sys.stderr,
+            )
+
+        with (
+            patch.object(build, "build", register_then_warn),
+            patch.object(sys, "stderr", io.StringIO()) as stderr,
+        ):
+            report = run_build(argparse.Namespace(), "https://kitaru.example.test")
+
+        self.assertEqual(report, (
+            "Agent version: registered-id (number 2)\n"
+            "Model discovery: Could not reserve model discovery with the Evalve backend. HTTP 503."
+        ))
+        self.assertEqual(stderr.getvalue(), "")
+
     def test_the_build_preserves_the_cli_url_before_falling_back_to_the_server(self):
         def report_settings(args, *, run):
             build.print(build.read_settings(args.env_file)["KITARU_API_URL"])

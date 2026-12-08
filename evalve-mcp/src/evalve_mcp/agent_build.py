@@ -5,8 +5,8 @@ import asyncio
 import io
 import os
 import subprocess
+import sys
 import tempfile
-from functools import partial
 from inspect import Parameter, Signature
 from types import SimpleNamespace
 from typing import Annotated
@@ -44,9 +44,12 @@ def run_build(args: argparse.Namespace, server_url: str) -> str:
                 kwargs["stdin"] = subprocess.DEVNULL
             return build.run_program(argv, capture_output=capture_output, **kwargs)
 
-        # The CLI modules resolve print locally while the MCP transport keeps
-        # using the process's stdout for concurrent requests.
-        capture = partial(print, file=report)
+        # Capture CLI messages without redirecting the MCP transport's streams.
+        def capture(*values, file=None, **kwargs):
+            if file is None or file is sys.stdout or file is sys.stderr:
+                file = report
+            print(*values, file=file, **kwargs)
+
         try:
             with (
                 patch.object(build, "print", capture, create=True),
