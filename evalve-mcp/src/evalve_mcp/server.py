@@ -29,8 +29,8 @@ POLL = (
     "When the next action is `needs_change`, inspect the base's `failed_cases` and `passing_cases` "
     "and submit one change with "
     "evalve_loop_propose_experiment before `needs.idle_deadline`. The wait limit is 24 hours; it ends "
-    "the Loop as `stopped_idle`. The backend sets the Target when the Control Experiment is scored, from the "
-    "rule fixed at start; the coding agent has no step for it. If the outcome is `already_passing`, the Control "
+    "the Loop as `stopped_idle`. With the Target rule, the backend sets the Target when the Control Experiment "
+    "is scored; the coding agent has no step for it. If the outcome is `already_passing`, the Control "
     "Experiment reached the Target, without a change or confirmation; there is nothing to propose. "
     "After starting, explain and submit changes autonomously within the agreed limits, without waiting for "
     "further Teammate approval."
@@ -155,11 +155,10 @@ def build_server(backend: Backend) -> FastMCP:
         "that Preflight resolved (`setup.n`, `setup.k`). Runs go one at a time. Incomplete retries are excluded "
         "from that count. "
         "The Target rule is fixed at start: the Target is the mean pass^k of the Control Experiment plus a share "
-        "of its shortfall from 100%, the Improvement over Control, 50% by default. The Target is known only after "
-        "the Control Experiment. Before that, report the rule to the Teammate, for example "
+        "of its shortfall from 100%, the Improvement over Control, 50% by default. With the rule, the Target is "
+        "known only after the Control Experiment. Before that, report the rule to the Teammate, for example "
         "\"Target: Control + 50% of the shortfall from 100%\". An absolute `target` overrides the rule. "
-        "If Control meets the Target, the Loop ends as `already_passing`; otherwise submit the first change "
-        "within the wait limit. "
+        "With an absolute `target`, report that Target at once, for example \"Target: 90% (absolute)\". "
         + POLL + " " + WARNINGS
     )
     async def evalve_loop_start(

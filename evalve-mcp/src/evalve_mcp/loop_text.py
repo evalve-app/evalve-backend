@@ -1,6 +1,7 @@
-"""The Rigor and the Target of a Loop status in words, for the status reply and the draft PR body.
+"""This module puts the Rigor and the Target of a Loop status in words, so that the status reply and the draft PR
+body say them the same way.
 
-The backend derives the Target (`setup.effective_target`); this text only reports it. A Loop stored before
+The backend derives the Target (`setup.effective_target`), so this text only reports it. A Loop stored before
 Rigor has no `rigor` and has the absolute target "1.0".
 """
 
@@ -54,10 +55,14 @@ def _hundredths(value) -> Decimal:
 
 
 def _percent(value) -> str:
-    """Drop trailing zeros, because the Teammate reads "50%" and "87.5%", not "50.00%"."""
+    """Shift the exponent and drop trailing zeros, because a multiplication would round at the context precision.
+
+    The Teammate then reads "50%" and "87.5%", with each digit that the backend sent and no "50.00%".
+    """
     try:
-        number = Decimal(str(value)) * 100
-    except InvalidOperation:
+        sign, digits, exponent = Decimal(str(value)).as_tuple()
+        number = Decimal((sign, digits, exponent + 2))
+    except (InvalidOperation, TypeError):
         return str(value)
     text = f"{number:f}"
     if "." in text:

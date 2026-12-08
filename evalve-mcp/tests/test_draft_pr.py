@@ -39,7 +39,10 @@ PASSED = {
 
 
 def backend_json(reply: str) -> str:
-    """The backend JSON at the start of a status reply. The Rigor and Target lines come after a blank line."""
+    """Cut the reply at the first blank line, because the tests check that the backend JSON before it is unchanged.
+
+    The Rigor and Target lines and the draft PR instruction come after that blank line.
+    """
     return reply.split("\n\n", 1)[0]
 
 
