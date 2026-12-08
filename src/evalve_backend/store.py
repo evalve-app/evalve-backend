@@ -37,6 +37,7 @@ class LoopStart:
     idempotency_key: str
     request_hash: str
     task_size: TaskSize | None = None
+    legacy_request_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -108,7 +109,7 @@ class Store(Protocol):
         """Take the Loop's step lock without waiting. None when another call holds it."""
         ...
 
-    def find_start(self, owner: str, key: str, request_hash: str) -> StartResult | None: ...
+    def find_start(self, owner: str, key: str, request_hash: str, legacy_request_hash: str | None = None) -> StartResult | None: ...
     def start_loop(self, start: LoopStart, first_run: RunPlan) -> StartResult: ...
     def get_loop(self, owner: str | None, loop_id: str) -> dict | None: ...
     def list_loops(self, owner: str | None, *, status: str | None = None, agent_id: str | None = None,
@@ -256,14 +257,14 @@ def _jsonb(value) -> Jsonb:
     return Jsonb(value, dumps=dump_store_json)
 
 
-def _find_start(connection, owner, key, request_hash) -> StartResult | None:
+def _find_start(connection, owner, key, request_hash, legacy_request_hash=None) -> StartResult | None:
     current = connection.execute(
         "SELECT id, request_hash FROM loops WHERE owner_account_id = %s AND idempotency_key = %s",
         (owner, key),
     ).fetchone()
     if current is None:
         return None
-    if current["request_hash"] != request_hash:
+    if current["request_hash"] not in (request_hash, legacy_request_hash):
         return StartResult("key_conflict")
     return StartResult("replayed", current["id"])
 
@@ -384,13 +385,15 @@ class PostgresStore:
             return None
         return _AdvisoryLock(connection, key)
 
-    def find_start(self, owner: str, key: str, request_hash: str) -> StartResult | None:
+    def find_start(self, owner: str, key: str, request_hash: str, legacy_request_hash: str | None = None) -> StartResult | None:
         with self._connect() as connection:
-            return _find_start(connection, owner, key, request_hash)
+            return _find_start(connection, owner, key, request_hash, legacy_request_hash)
 
     def start_loop(self, start: LoopStart, first_run: RunPlan) -> StartResult:
         with self._connect() as connection:
-            existing = _find_start(connection, start.owner_account_id, start.idempotency_key, start.request_hash)
+            existing = _find_start(
+                connection, start.owner_account_id, start.idempotency_key, start.request_hash, start.legacy_request_hash
+            )
             if existing is not None:
                 return existing
 
@@ -407,7 +410,7 @@ class PostgresStore:
             if inserted.fetchone() is None:
                 # A concurrent start may have committed while the INSERT waited.
                 return _find_start(
-                    connection, start.owner_account_id, start.idempotency_key, start.request_hash
+                    connection, start.owner_account_id, start.idempotency_key, start.request_hash, start.legacy_request_hash
                 ) or StartResult("slug_conflict")
 
             connection.execute("""

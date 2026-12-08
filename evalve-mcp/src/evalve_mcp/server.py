@@ -23,7 +23,11 @@ DraftPrState = Literal["opened", "not_created", "failed"]
 TARGET_ROUNDING = (
     "The backend rounds the Control mean to two decimals on the 0–1 scale, applies the share of the "
     "shortfall, then rounds the Target to two decimals. Both steps round halfway values up: a Control "
-    "mean of 0.625 with a share of 0.5 gives a Target of 0.82."
+    "mean of 0.625 with the default share of 0.75 gives a Target of 0.91."
+)
+PERFECT_RELATIVE_TARGET = (
+    "When a relative Target rounds to 1.00, candidate evaluation and Confirmation each require "
+    "an actual score of 1.0."
 )
 Rigor = Literal["low", "medium", "high"]
 Money = Annotated[float | str, Field(description="An amount in US dollars, as a number or a decimal string.")]
@@ -176,7 +180,7 @@ def build_server(backend: Backend) -> FastMCP:
         "The Target rule is fixed at start: the Target is the mean pass^k of the Control Experiment plus a share "
         "of its shortfall from 100%, the Improvement over Control, 75% by default. With the rule, the Target is "
         "known only after the Control Experiment. Before that, report the rule to the Teammate, for example "
-        "\"Target: Control + 75% of the shortfall from 100%\". " + TARGET_ROUNDING + " Once "
+        "\"Target: Control + 75% of the shortfall from 100%\". " + TARGET_ROUNDING + " " + PERFECT_RELATIVE_TARGET + " Once "
         "`setup.effective_target` is set, report that number. An absolute `target` overrides the rule. "
         "With an absolute `target`, report that Target at once, for example \"Target: 90% (absolute)\". "
         + JUDGES + " " + POLL + " " + WARNINGS
@@ -202,7 +206,7 @@ def build_server(backend: Backend) -> FastMCP:
         improvement_over_control: Annotated[StrictFloat | str | None, Field(description=(
             "The share of the Control Experiment's shortfall from a mean pass^k of 1.0 that the Target asks an "
             "Experiment to remove: greater than 0 and at most 1, 0.75 when neither this nor target is given. The Target is Control + this "
-            "share × (1 − Control), known when the Control Experiment is scored. " + TARGET_ROUNDING
+            "share × (1 − Control), known when the Control Experiment is scored. " + TARGET_ROUNDING + " " + PERFECT_RELATIVE_TARGET
         ))] = None,
         n: Annotated[StrictInt | None, Field(ge=1, description=(
             "Runs per set of an Experiment. Overrides the n of the Rigor. Give it only when the Teammate asks."
@@ -272,8 +276,9 @@ def build_server(backend: Backend) -> FastMCP:
         "For full evidence, call evalve_loop_run_evidence with the base Experiment and the sample's "
         "`run_number`, then locate its `replay_id`. `needs.idle_deadline` is the wait deadline. "
         "When a change passes, `winner` has the change and separate means for its first n Runs and its "
-        "n fresh confirmation Runs; both reached the Target. Target comparisons alone round "
-        "mean and target to two decimals on the 0–1 scale, halfway up; reported means remain unrounded. "
+        "n fresh confirmation Runs; both reached the Target. Control and absolute Target comparisons "
+        "round both the score and Target to two decimals, halfway up. Candidate evaluation and "
+        "Confirmation also use rounding for relative Targets below 1.00. Reported means retain their precision. " + PERFECT_RELATIVE_TARGET + " "
         "While the Loop runs, and after a limit ends it, `best_experiment` has the Experiment with the highest "
         "mean over all of its complete Runs, when it is higher than the mean of the Control Experiment; else "
         "`no_experiment_did_better` is true. Each Experiment lists its `worse_sessions` and the cost of each "

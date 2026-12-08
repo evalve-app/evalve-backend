@@ -123,6 +123,13 @@ For the Rigor rollout, let pre-upgrade Loops finish and retire their start keys 
 Reusing a pre-upgrade start key after deployment can return `409`. Starts created after deployment
 can still be retried with the same key and settings.
 
+For the 75% Target default rollout, deploy the dashboard with the explicit Target handoff before or
+alongside the backend. Regenerate handoff prompts copied from the previous dashboard before starting
+a new Loop so the start uses the rule approved in the dashboard. An omitted-Target retry with the
+same key and settings can still replay the saved Loop under the former 50% rule. The backend
+recomputes Experiment state from stored scores. During rollout, a candidate with a relative 100%
+Target that qualified through rounding can lose that qualification while in Confirmation.
+
 Version 0.6.0 releases these Loop rules (ADR 0010) together with
 [each Experiment's `n` Runs](#each-experiment-gets-n-runs-and-a-mean-passk),
 [the target at start](#the-target), [confirmation](#confirmation-before-a-pass) and
@@ -211,11 +218,14 @@ statement about the strength of a result.
 An absolute Target takes effect at start. A relative Target becomes available when the Control
 Experiment is scored. The backend rounds the Control mean to hundredths, adds the configured share
 of the shortfall from 1.0, and rounds the resulting Target to hundredths. For example, Control at 0.62
-with the default share of 0.5 gives a Target of 0.81.
+with the default share of 0.75 gives a Target of 0.91.
 
-- **Target comparisons:** round both the actual score and the effective Target to two decimals,
-  with exact halfway values rounded up (`0.805 → 0.81`), then compare with `>=`. Control, candidate
-  qualification, and confirmation use this rule.
+- **Target comparisons:** Control and all comparisons against an absolute Target round both the
+  score and Target to two decimals before comparing, with halfway values rounded up
+  (`0.805 → 0.81`). Candidate qualification and Confirmation also use rounding for relative
+  Targets below 1.00. When a relative Target rounds to 1.00, both require an actual score of 1.0.
+  For example, Control at 198/200 gives a relative Target of 1.00 with the default share, and a
+  candidate or Confirmation score of 199/200 falls short.
 - **Control meeting the target** ends as `completed` / `already_passing`.
 - **Control below the target** immediately asks for the first change with `next.action: needs_change`.
   `needs.idle_deadline` is 24 hours after the backend collects the last Control Run. Refreshes do not
@@ -339,7 +349,7 @@ The coding agent confirms the limits and every name in `allowed_models` with the
 
 The Teammate chooses a Rigor (`low`, `medium` or `high`), which sets `n` and `k` for the cohort size. When the handoff prompt gives no Rigor, the coding agent asks the Teammate for one and recommends Medium. It does not ask for `n`, `k`, `improvement_over_control` or `target` unless the Teammate brings them up; each one overrides the Rigor or the Target rule. Preflight resolves `n` and `k` when the Loop starts. The backend returns the worst-case count, **`n × (1 + 2 × max_experiments)` complete Runs**, and the estimated dollars in the start reply, after the first Run has started; the coding agent tells the Teammate that count. Runs go one at a time. The count excludes incomplete retries.
 
-By default the Target is the mean pass^k of the Control Experiment plus 75% of its shortfall from 100% (`improvement_over_control`, 0.75 by default). It is known only after the Control Experiment; before that, the coding agent reports the rule: "Target: Control + 75% of the shortfall from 100%". To derive it, the backend rounds the Control mean to hundredths, half up, applies the rule, and rounds the result the same way: a Control mean of 0.625 becomes 0.63, and the Target is 0.91. An explicit `target` is an absolute mean pass^k between 0 and 1 that overrides the rule; the backend refuses it together with `improvement_over_control`. The coding agent reports an absolute Target at once. There is no tool to set a target after Control. If the outcome is `already_passing`, the Control Experiment reached that target without a change or confirmation. Otherwise, when the next action is `needs_change`, submit the first change within the wait limit. For target comparisons only, the backend rounds both mean and target to two decimals on the 0–1 scale, with halfway values rounded up. Reported means and absolute targets retain their original precision, so meeting the target does not imply every session passed every Run.
+By default the Target is the mean pass^k of the Control Experiment plus 75% of its shortfall from 100% (`improvement_over_control`, 0.75 by default). It is known only after the Control Experiment; before that, the coding agent reports the rule: "Target: Control + 75% of the shortfall from 100%". To derive it, the backend rounds the Control mean to hundredths, half up, applies the rule, and rounds the result the same way: a Control mean of 0.625 becomes 0.63, and the Target is 0.91. An explicit `target` is an absolute mean pass^k between 0 and 1 that overrides the rule; the backend refuses it together with `improvement_over_control`. The coding agent reports an absolute Target at once. There is no tool to set a target after Control. If the outcome is `already_passing`, the Control Experiment reached that target without a change or confirmation. Otherwise, when the next action is `needs_change`, submit the first change within the wait limit. Control and absolute Target comparisons round both the score and Target to two decimals, halfway up. Candidate evaluation and Confirmation also use rounding for relative Targets below 1.00. When a relative Target rounds to 1.00, both require an actual score of 1.0. Reported means and absolute targets retain their original precision, so meeting the target does not imply every session passed every Run.
 
 When the next action is `needs_change`, `needs.experiment` is the Experiment to propose and `needs.base_experiment` is the base named by the backend; it is not necessarily the last Experiment. The status gives the base's exact system prompt and model. The mean and session groups come from the base's first `n` complete Runs. In cohort order, `failed_cases` shows up to six sessions with their first failed Replay and failure count, and `passing_cases` shows up to three sessions with their first passing Replay. The status includes the wait deadline in `needs.idle_deadline`. If the Loop waits more than 24 hours for a change, it ends as `stopped_idle`.
 

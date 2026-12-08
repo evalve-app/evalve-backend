@@ -348,7 +348,10 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         start = tools["evalve_loop_start"]
         share = start.inputSchema["properties"]["improvement_over_control"]["description"]
         for text in (start.description, share):
-            self.assertIn("a Control mean of 0.625 with a share of 0.5 gives a Target of 0.82", text)
+            self.assertIn("a Control mean of 0.625 with the default share of 0.75 gives a Target of 0.91", text)
+
+        for text in (start.description, share, tools["evalve_loop_status"].description):
+            self.assertIn("When a relative Target rounds to 1.00, candidate evaluation and Confirmation each require an actual score of 1.0.", text)
 
     async def test_the_start_parameters_say_that_n_k_and_target_override_the_rigor_and_the_rule(self):
         async with session(FakeBackend()) as client:

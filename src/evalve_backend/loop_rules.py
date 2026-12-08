@@ -331,9 +331,10 @@ def decide(cfg: dict, state: dict, now: datetime | None = None, waiting_since: d
 
     Each Experiment gets its n complete Runs (SC-611, ADR 0010 point 3): a failed session does not end it,
     and an incomplete Run gets a retry. Then its mean pass^k decides. The Target is absolute or derived
-    from the Control score. Both the score and Target round to two decimals, with halfway values rounded
-    up, for target comparisons only. Control meeting the target ends as `already_passing` without
-    confirmation. Otherwise the first-change wait starts when the last Control Run is collected.
+    from the Control score. Control and absolute Target comparisons round both values to two decimals,
+    halfway up. Candidate evaluation and Confirmation also use rounding for relative Targets below
+    1.00. At a relative Target of 1.00, both require an actual perfect score. Control meeting the
+    Target ends as `already_passing` without Confirmation. Otherwise the first-change wait starts when the last Control Run is collected.
     A later Experiment whose mean reaches the target is
     not a pass yet: it gets n confirmation Runs (SC-613, ADR 0010 point 5), and it passes only when the mean
     of those Runs alone also reaches the target. During confirmation only the budget can stop the Loop: the

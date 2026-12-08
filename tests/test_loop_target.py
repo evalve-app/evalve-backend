@@ -2,7 +2,9 @@
 
 from decimal import Decimal
 
-from test_steps import LOOPS, StepsTest
+from evalve_backend.loops_api import _request_hash, _setup
+from evalve_backend.loop_models import StartLoop
+from test_steps import LOOPS, START, StepsTest
 
 
 class LoopTargetTest(StepsTest):
@@ -31,6 +33,30 @@ class LoopTargetTest(StepsTest):
                 self.assertEqual(len(self.kitaru.requests) - before, 1)
         self.assertEqual(self.start({"target": "1.0"}).status_code, 409)
         self.assertEqual(len(self.kitaru.runs), 1)
+
+    def test_an_omitted_target_retries_the_legacy_default_without_preflight(self):
+        legacy = {"improvement_over_control": "0.5"}
+        loop_id = self.started(**legacy)
+        key = next(iter(self.store._starts))
+        legacy_hash = _request_hash(_setup(StartLoop.model_validate(START | legacy)))
+        self.store._starts[key] = loop_id, legacy_hash
+
+        before = len(self.kitaru.requests)
+        retry = self.start()
+        self.assertEqual(retry.status_code, 200, retry.text)
+        self.assertEqual(retry.json()["loop_id"], loop_id)
+        self.assertEqual(retry.json()["setup"]["improvement_over_control"], "0.5")
+        self.assertEqual(len(self.kitaru.requests) - before, 1)
+        self.assertEqual(self.start(legacy).status_code, 200)
+        self.assertEqual(self.start({"improvement_over_control": "0.75"}).status_code, 409)
+        self.assertEqual(self.start({"name": "Changed settings"}).status_code, 409)
+        self.assertEqual(len(self.kitaru.runs), 1)
+
+    def test_an_omitted_target_conflicts_with_a_new_explicit_half_share(self):
+        legacy = {"improvement_over_control": "0.5"}
+        self.started(**legacy)
+        self.assertEqual(self.start(legacy).status_code, 200)
+        self.assertEqual(self.start().status_code, 409)
 
     def test_a_relative_target_is_exposed_after_control_scores(self):
         loop_id = self.start_cohort(5, target=None)
