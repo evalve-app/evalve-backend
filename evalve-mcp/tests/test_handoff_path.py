@@ -285,10 +285,17 @@ class FinalReportTest(unittest.IsolatedAsyncioTestCase):
             (await tools())["evalve_loop_status"].description,
         )
 
+    async def test_the_handoff_path_uses_the_default_branch_that_contains_the_commit(self):
+        self.assertIn(
+            "On the Handoff path, select the target branch as the instruction says: the default branch when it "
+            "contains the commit, also when different branches contain it.",
+            (await tools())["evalve_loop_status"].description,
+        )
+
     async def test_the_handoff_path_reports_an_unclear_target_branch_as_a_failed_draft_pr(self):
         self.assertIn(
-            "On the Handoff path, when several branches contain the commit, or none, the instruction has a question "
-            "about the target branch. Do not send it. Report `failed` with evalve_loop_record_draft_pr, with a "
+            "Only when the default branch does not contain the commit, and several branches contain it, or none, "
+            "the instruction has a question about the target branch. Do not send it. Report `failed` with evalve_loop_record_draft_pr, with a "
             "`reason` that names each branch that contains the commit. Give that reason in the final report, and "
             "say that a target branch from the Teammate allows a later try.",
             (await tools())["evalve_loop_status"].description,

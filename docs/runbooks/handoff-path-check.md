@@ -124,7 +124,7 @@ If the coding agent cancels the Loop because no defensible change remains, the c
 4. The draft PR exists in the test repo, is a draft, and changes the system prompt only.
 5. The coding agent makes no branch and no draft PR for a different Loop, also when an earlier Loop of yours ended `passed` with no recorded draft PR.
 
-If the coding agent cannot select the target branch (several branches of the test repo contain the commit, or none), it asks nothing: it records `failed` with a reason that names each branch, and the last message gives that reason. Do the case again with a commit that is on the default branch.
+If the commit is on the default branch of the test repo, that branch is the target, also when different branches contain the commit. If the coding agent cannot select the target branch (the default branch does not contain the commit, and several branches contain it, or none), it asks nothing: it records `failed` with a reason that names each branch, and the last message gives that reason. Do the case again with a commit that is on the default branch.
 
 If the Loop does not end `passed`, the last message gives the reason for which there is no draft PR. That shows the report only. Do the case again with a fixture that passes.
 

@@ -351,8 +351,10 @@ def build_server(backend: Backend) -> FastMCP:
         "On the Handoff path, cancel a Loop with no defensible change, make the draft PR and show each warning "
         "with no request from the Teammate. "
         "This applies to the Loop that the handoff prompt started, and to no other Loop. "
-        "On the Handoff path, when several branches contain the commit, or none, the instruction has a question "
-        "about the target branch. Do not send it. Report `failed` with evalve_loop_record_draft_pr, with a "
+        "On the Handoff path, select the target branch as the instruction says: the default branch when it "
+        "contains the commit, also when different branches contain it. If not, the one remote branch that contains "
+        "it. Only when the default branch does not contain the commit, and several branches contain it, or none, "
+        "the instruction has a question about the target branch. Do not send it. Report `failed` with evalve_loop_record_draft_pr, with a "
         "`reason` that names each branch that contains the commit. Give that reason in the final report, and "
         "say that a target branch from the Teammate allows a later try."
     )
