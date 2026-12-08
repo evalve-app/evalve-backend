@@ -892,7 +892,7 @@ def missing_evaluation_reason(missing: list[tuple[str, str]]) -> str:
 
 def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dict], sessions: dict[str, dict],
               filled_costs: dict[str, SessionCost] | None = None, *, judge_estimate: Decimal = Decimal(0),
-              unknown_judges: list[str] | None = None) -> dict:
+              unknown_judges: list[str] | None = None, judge_evaluated: list[str] | None = None) -> dict:
     """Score one finished run from what Kitaru returned for it.
 
     `replays` and `evaluations` are the run's rows and `sessions` maps each result session id to its
@@ -1005,6 +1005,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
         "kitaru_cost_usd": str(kitaru_cost), "repriced_cost_usd": str(repriced_cost),
         "recorded_cost_usd": str(recorded), "cost_usd": str(recorded + judge_estimate),
         "judge_estimate_usd": str(judge_estimate), "judge_cost_unknown": unknown_judges or [],
+        "judge_evaluated": judge_evaluated or [],
         "cost_incomplete": cost_incomplete,
         "rows": rows,
     }

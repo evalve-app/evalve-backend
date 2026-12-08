@@ -239,14 +239,14 @@ def _winner(loop: dict) -> dict | None:
 
 
 def _unknown_judges(loop: dict) -> list[str]:
-    """The Judges counted as $0. Once a collected Run was priced, only the Runs count: a Judge that Preflight
-    could not price may be priced later, after the price catalog is refreshed. Runs stored before Judge
-    pricing have no `judge_cost_unknown`, so they leave the Preflight list in place."""
+    """The Judges counted as $0: each one a collected Run could not price, and each one Preflight could not price
+    that no collected Run has evaluated yet. A Judge that Preflight could not price may be priced later, after
+    the price catalog is refreshed. A Run that is missing, or stored before `judge_evaluated`, evaluated none."""
     results = [run["result"] for experiment in loop["experiments"] for run in experiment["runs"] if run["result"]]
-    priced = [result for result in results if "judge_cost_unknown" in result]
-    if priced:
-        return sorted({ref for result in priced for ref in result["judge_cost_unknown"]})
-    return loop["preflight"].get("judge_cost_unknown", [])
+    unknown = {ref for result in results for ref in result.get("judge_cost_unknown", [])}
+    evaluated = {ref for result in results for ref in result.get("judge_evaluated", [])}
+    unpriced = {ref for ref in loop["preflight"].get("judge_cost_unknown", []) if ref not in evaluated}
+    return sorted(unknown | unpriced)
 
 
 def _totals(loop: dict) -> dict:

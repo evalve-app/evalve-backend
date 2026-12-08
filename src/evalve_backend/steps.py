@@ -72,13 +72,15 @@ def rules_state(loop: dict) -> dict:
     }
 
 
-def _run_judge_cost(evidence: RunEvidence, state: dict) -> tuple[Decimal, list[str]]:
+def _run_judge_cost(evidence: RunEvidence, state: dict) -> tuple[Decimal, list[str], list[str]]:
+    """The Judge cost estimate of a Run, the evaluators whose cost is unknown, and every evaluator that wrote a
+    result for a result session. Only an evaluator that wrote a result was priced (or found unknown)."""
     providers = state["preflight"].get("evaluator_providers", {})
     # A Loop stored before Judge models were kept has none: it prices with the newest jev model.
     default_models = state["preflight"].get("judge_default_models", {})
     refs = {spec["version_id"]: loop_rules.evaluator_ref(spec) for spec in state["evaluators"]}
     result_ids = {replay.get("result_session_id") for replay in evidence.replays if replay.get("result_session_id")}
-    total, unknown, charged = Decimal(0), set(), set()
+    total, unknown, charged, evaluated = Decimal(0), set(), set(), set()
     for row in evidence.evaluations:
         ref = refs.get(row.get("evaluator_version_id"))
         session_id = row["session_id"]
@@ -89,13 +91,14 @@ def _run_judge_cost(evidence: RunEvidence, state: dict) -> tuple[Decimal, list[s
         if task in charged:
             continue
         charged.add(task)
+        evaluated.add(ref)
         evaluator = {"ref": ref, "provider": providers.get(ref), "default_model": default_models.get(ref)}
         cost = judge_cost(evidence.sessions.get(session_id, {}), evaluator, row.get("evaluator_params"), state["config"])
         if cost is None:
             unknown.add(ref)
         else:
             total += cost
-    return total, sorted(unknown)
+    return total, sorted(unknown), sorted(evaluated)
 
 
 class LoopTaskLifecycle(Protocol):
@@ -531,9 +534,10 @@ class _Step:
                 except KitaruRejected:
                     continue
                 filled_costs[session_id] = fill_session_cost(session, nodes)
-            judge_estimate, unknown_judges = _run_judge_cost(evidence, state)
+            judge_estimate, unknown_judges, judge_evaluated = _run_judge_cost(evidence, state)
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
-                                          filled_costs, judge_estimate=judge_estimate, unknown_judges=unknown_judges)
+                                          filled_costs, judge_estimate=judge_estimate, unknown_judges=unknown_judges,
+                                          judge_evaluated=judge_evaluated)
             if stopped_at_deadline:
                 # The run is not completed, so the score is already `incomplete`.
                 result["run_error"] = interruption or self.deadline_reason(run)
@@ -687,7 +691,7 @@ class _Step:
             "run_id": run["run_id"], "run_status": "missing", "run_error": "The Kitaru run no longer exists.",
             "outcome": "incomplete", "passed": 0, "failed": 0, "unscored": len(members), "missing_session_ids": members,
             "kitaru_cost_usd": "0", "repriced_cost_usd": "0", "recorded_cost_usd": "0", "cost_usd": "0",
-            # No `judge_cost_unknown`: nothing was priced, so the Preflight warning stays.
+            # No `judge_evaluated`: nothing was priced, so the Preflight warning stays.
             "judge_estimate_usd": "0",
             "cost_incomplete": True, "rows": [],
         }

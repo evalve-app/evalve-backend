@@ -1618,11 +1618,12 @@ class RunJudgeCostTest(unittest.TestCase):
             "evaluators": [{"evaluator": name, "version": 1, "version_id": name}
                            for name in ("judge", "unknown", "deterministic")],
         }
-        estimate, unknown = _run_judge_cost(evidence, state)
+        estimate, unknown, evaluated = _run_judge_cost(evidence, state)
         self.assertEqual(unknown, ["unknown@1"])
+        self.assertEqual(evaluated, ["deterministic@1", "judge@1", "unknown@1"])
         # One evaluator task can write several named results for a session: the Judge ran once.
         evidence.evaluations.append({"session_id": "replay-result", "evaluator_version_id": "judge"})
-        self.assertEqual(_run_judge_cost(evidence, state), (estimate, ["unknown@1"]))
+        self.assertEqual(_run_judge_cost(evidence, state), (estimate, ["unknown@1"], evaluated))
         evidence.evaluations.pop()
         with patch("evalve_backend.steps.judge_cost", return_value=Decimal("0.1")) as cost:
             _run_judge_cost(evidence, state)
@@ -1671,6 +1672,18 @@ class ModelSpendTest(StepsTest):
         self.assertEqual(detail["spend"]["judge_cost_unknown"], [])
         # Preflight could not price policy@1, but the collected Run could: no warning is left.
         self.assertFalse([warning for warning in detail["warnings"] if warning.startswith("Judge cost unknown")])
+
+    def test_a_judge_that_wrote_no_result_keeps_its_preflight_warning(self):
+        # Both Judges are unknown at Preflight. After the refresh, tone@1 is priced, but policy@1 failed before
+        # writing a result: only policy@1 keeps its warning.
+        judges = {"policy@1": REFRESHED_JUDGE, "tone@1": REFRESHED_JUDGE}
+        loop_id = self.started(**TWO_EVALUATORS, judge_models=judges)
+        self.kitaru.finish(self.latest_run(), "pass", results={(0, "policy"): [], (1, "policy"): []})
+        with refreshed_catalog():
+            detail = self.status(loop_id)
+        warnings = [warning for warning in detail["warnings"] if warning.startswith("Judge cost unknown")]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("policy@1", warnings[0])
 
     def test_a_typesafe_judge_keeps_the_jev_model_chosen_at_preflight(self):
         # policy@1 is a TypeSafe Judge with no model: Preflight picks the newest jev model and the Loop keeps it,
