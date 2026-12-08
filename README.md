@@ -47,7 +47,7 @@ The settings `required_consecutive_greens` and `max_runs` are no longer accepted
 - `n` and `k` independently override the Rigor defaults. Both must be positive integers and
   `k` must not exceed `n`. Both values are fixed after start. Confirmation is a second set of `n` Runs.
 - `target` is an optional absolute Target from 0 through 1. `improvement_over_control` sets the
-  fraction of the gap from Control to 1.0 that a candidate must close. It must be greater than 0
+  share of the Control Experiment's shortfall from 1.0 that a candidate must remove. It must be greater than 0
   and at most 1. Supply at most one of these fields. If both are omitted, the share defaults to 0.5.
 - `max_experiments` is a required positive integer with no default. The Control Experiment does not
   count for this limit. Its replacement outcome is `max_experiments`.
@@ -210,7 +210,7 @@ statement about the strength of a result.
 
 An absolute Target takes effect at start. A relative Target becomes available when the Control
 Experiment is scored. The backend rounds the Control mean to hundredths, adds the configured share
-of the gap to 1.0, and rounds the resulting Target to hundredths. For example, Control at 0.62
+of the shortfall from 1.0, and rounds the resulting Target to hundredths. For example, Control at 0.62
 with the default share of 0.5 gives a Target of 0.81.
 
 - **Target comparisons:** round both the actual score and the effective Target to two decimals,
