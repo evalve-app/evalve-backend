@@ -529,6 +529,21 @@ class PassingTest(StepsTest):
         self.assertEqual(needs["failed_cases"], [])
         self.assertEqual([case["run_number"] for case in needs["passing_cases"]], [1, 1])
 
+    def test_a_model_outside_the_start_list_is_refused_before_a_run_starts(self):
+        allowed_models = ["provider/zeta:2026-12-01", "provider/Alpha-v2"]
+        loop_id = self.waiting_for_a_change(n=1, k=1, allowed_changes=["model"], allowed_models=allowed_models)
+        self.assertEqual(self.status(loop_id)["setup"]["allowed_models"], allowed_models)
+        mark = len(self.kitaru.requests)
+
+        reply = self.propose(loop_id, {
+            "experiment": 1, "change": "Try a different model", "model": "provider/alpha-v2", "estimate_usd": "0.20",
+        })
+
+        self.assertEqual(reply.status_code, 422, reply.text)
+        self.assertEqual(reply.json()["detail"], "The candidate model must be selected in the form.")
+        self.assertEqual([request.url.path for request in self.kitaru.requests[mark:]], [ME])
+        self.assertEqual(self.outcomes(loop_id), [["complete"]])
+
     def test_model_candidate_uses_the_recorded_prompt_and_requires_an_estimate_for_the_new_model(self):
         loop_id = self.started(control_prompt=None, n=1, k=1, target="0.9")
         self.finish("fail")

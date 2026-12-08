@@ -102,8 +102,13 @@ HANDOFF = (
     "The handoff prompt authorizes the approved setup. Use each value exactly. Leave out a parameter that has "
     "no line. Ask for no confirmation and ask no question, before or after the start. "
     "Never start with a different agent version, cohort version, evaluator, limit or scope of change. "
-    "Models. Send `allowed_models: []` when Allowed changes has no `model`. When it has `model` and the handoff "
-    "prompt has no `Allowed models` line, that is a blocker. "
+    "Models. The `Allowed models` line is a JSON array of nonblank model ID strings. When `Allowed changes` "
+    "includes `model`, send the nonempty array as `allowed_models`, preserving each ID and its order. Use only "
+    "this list for model changes in the Loop. When `Allowed changes` has no `model`, send `allowed_models: []` "
+    "if the line is absent or contains an empty array. A missing or empty list for a model change, a malformed "
+    "list, or a nonempty list without model changes is a blocker in the approved setup. "
+    "For that blocker, make no start call and tell the Teammate to approve the setup again in New Loop and paste "
+    "the new handoff prompt. "
     "Values outside the approved setup: `tool_policy`, the `params` and `connection_id` of each evaluator, "
     "`judge_models` and the Control selectors (`control_prompt`, `control_model`). Find each one in this order. "
     "First, what the agent project states: its agent instructions file, README, config and adapter code. "
@@ -244,6 +249,7 @@ def build_server(backend: Backend) -> FastMCP:
         allowed_models: Annotated[list[str], Field(description=(
             "The fixed model IDs that a `model` change can use. Required when model changes are allowed; "
             "send [] for a prompt-only Loop. On the direct path, confirm every name with the Teammate before starting. "
+            "On the Handoff path, use the approved `Allowed models` array as described in the tool guidance. "
             "The backend does not check names with the provider; a wrong name fails in its Experiment."
         ))],
         max_experiments: Annotated[StrictInt, Field(ge=1, description="The limit on changed Experiments, excluding the Control Experiment.")],

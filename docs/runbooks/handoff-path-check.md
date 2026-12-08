@@ -1,7 +1,9 @@
 # Handoff path check: a coding agent runs an approved setup and asks nothing
 
 > **Version scope: backend and Evalve MCP 0.10.0 and later.** The story is
-> [sc-711](https://app.shortcut.com/team-4-1/story/711).
+> [sc-711](https://app.shortcut.com/team-4-1/story/711). Cases 1, 10 and 11 check the model list behavior from
+> [sc-715](https://app.shortcut.com/team-4-1/story/715) using a hand-written Handoff. The live check with a
+> dashboard-generated Handoff is part of [sc-721](https://app.shortcut.com/team-4-1/story/721).
 
 This runbook is for a person. It checks that a coding agent with the Evalve MCP runs a New Loop handoff prompt to its Outcome with no question, and that it starts nothing when it cannot use the approved setup. The handoff prompt is in this file as a template, so the check does not need the New Loop page.
 
@@ -18,6 +20,8 @@ The automated tests of `evalve-mcp` check the text of the tool descriptions and 
 | 7 | An evaluator needs a connection and has no default connection | No |
 | 8 | The cohort version has no pricing evidence | No |
 | 9 | A direct API start with `control_estimate_usd` | Yes |
+| 10 | A model change uses the exact approved model IDs in order | Yes |
+| 11 | The approved model list is unusable or conflicts with the allowed changes | No |
 
 ## What you need
 
@@ -51,13 +55,13 @@ ME=$(k "$EVALVE_URL/v1/me" | jq -r .id)
 k "$EVALVE_URL/v1/loops?owner_account_id=$ME" | jq '.items[] | {loop_id, name, status, created_at}'
 ```
 
-**Loop names.** Use `sc-711 <case> <date>`, for example `sc-711 1 20261208`. If you do a case again, add a sequence number.
+**Loop names.** Use `sc-711 <case> <date>`, for example `sc-711 1 20261208`. For the model list checks, use `sc-715` in place of `sc-711`. If you do a case again, add a sequence number.
 
 **Record for each case:** the date, the version of the backend and of the Evalve MCP, the coding agent and its model, the text that you pasted, each tool call that the coding agent made, and its last message.
 
 ## The handoff prompt
 
-This is the handoff prompt of the dashboard story [sc-710](https://app.shortcut.com/team-4-1/story/710). The first paragraph and the version paragraph are fixed: do not change their words, because the tool guidance identifies the Handoff path by them. Replace each value in the labeled lines. A line that is absent is a parameter that the coding agent leaves out.
+This hand-written template uses the wording from [sc-710](https://app.shortcut.com/team-4-1/story/710) and includes the `Allowed models` line. Keep the first paragraph and the version paragraph as written. Replace the values in the labeled lines with those of the fixture. The coding agent leaves out parameters with no line, with the prompt-only exception below.
 
 ```text
 Start this approved Evalve Loop from the root of the agent project and run it to its Outcome with the `evalve_*` tools. I approved this setup in New Loop: use these exact values and do not ask me to confirm them. Follow the tool guidance for everything else. If you cannot start with exactly these values, start nothing and report the blocker and what would allow a later start.
@@ -69,6 +73,7 @@ Agent version: <agent id>@<number>
 Cohort version ID: <uuid>
 Evaluators: <name>@<version>
 Allowed changes: system_prompt
+Allowed models: []
 Rigor: low
 Improvement over Control: 0.5
 Experiment limit: 2
@@ -93,6 +98,8 @@ Low Rigor and an Experiment limit of 2 keep the cost of the check small. The wor
 **Setup.** The good fixture. The agent project states no tool policy, or it states one that a Loop permits.
 
 **Paste.** The handoff prompt with the values of the good fixture, and no `Draft PR` line.
+
+To check a prompt-only Handoff that has no model list line, run this case again in a fresh conversation with a different Loop name and omit `Allowed models: []`. Both starts must send `allowed_models: []`.
 
 **Expected.**
 
@@ -231,3 +238,31 @@ k -X POST "$EVALVE_URL/v1/loops/<loop_id>/cancel" | jq '{status, outcome}'
 Then change the name to `sc-711 9 20261208 2`, set `budget_usd` to `"0.10"`, and send the call again with a new `Idempotency-Key`.
 
 **Expected.** The answer has no `loop_id`. Its `detail` starts with `The next replay was estimated at $` and ends with `and would exceed the budget.` No Loop started.
+
+## Case 10: a model change uses the approved model list
+
+**Setup.** The good fixture in a test environment. Identify two exact model IDs that the agent version's replay binding can use. List them in reverse alphabetical order so the check detects reordering. Use a budget that covers the fixture's Runs.
+
+**Paste.** Use the handoff prompt with a new Loop name. Replace the two scope lines with the following, using the fixture's real model IDs in the chosen order.
+
+```text
+Allowed changes: model
+Allowed models: ["gpt-4.1-mini", "gpt-4.1"]
+```
+
+**Expected.** The coding agent makes one start call and asks no questions. The `allowed_models` argument and the Loop's `setup.allowed_models` match the Handoff array exactly, including order. If the coding agent proposes a model change, the ID comes from that array. The backend regression test sends a proposal outside the list and checks that the refusal starts no Run.
+
+## Case 11: an unusable or conflicting model list blocks the start
+
+**Setup.** The good fixture. Use a fresh conversation and a unique Loop name for each row.
+
+**Paste.** Use the same handoff template with the scope lines below.
+
+| `Allowed changes` | `Allowed models` |
+|---|---|
+| `model` | Omit the line |
+| `model` | `[]` |
+| `model` | `[gpt-4.1-mini]` |
+| `system_prompt` | `["gpt-4.1-mini"]` |
+
+**Expected.** The coding agent reports the model list blocker once and says that the Teammate needs to approve the setup again in New Loop and paste the new Handoff. It asks no question and makes no `evalve_loop_start` call. No Loop started.
