@@ -28,7 +28,7 @@ from evalve_backend.auth import Account
 from evalve_backend.control_baseline import recorded_calls
 from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected
 from evalve_backend.loop_steps import PreflightRejected, PreparedStart
-from evalve_backend.pricing import fill_session_cost, judge_cost
+from evalve_backend.pricing import fill_session_cost, judge_cost, newest_jev
 from evalve_backend.store import RunPlan
 
 
@@ -264,9 +264,14 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
     estimate = await _estimate(api, cfg, version, members)
     judge_estimate = Decimal(0)
     judge_cost_unknown = []
+    jev = newest_jev()
+    judge_default_models = {
+        ref: jev for ref, provider in evaluator_providers.items() if provider == "typesafe" and jev is not None
+    }
     for spec in evaluators:
         evaluator_ref = loop_rules.evaluator_ref(spec)
-        evaluator = {"ref": evaluator_ref, "provider": evaluator_providers[evaluator_ref]}
+        evaluator = {"ref": evaluator_ref, "provider": evaluator_providers[evaluator_ref],
+                     "default_model": judge_default_models.get(evaluator_ref)}
         costs = [judge_cost(member, evaluator, spec["params"], cfg) for member in members]
         judge_estimate += sum((cost for cost in costs if cost is not None), Decimal(0))
         if None in costs:
@@ -285,6 +290,8 @@ async def preflight(api: KitaruApi, cfg: dict, account: Account, kitaru_url: str
         "member_order": [m["id"] for m in members],
         "evaluators": [f"{e['evaluator']}@{e['version']}" for e in evaluators], "evaluator_specs": evaluators,
         "evaluator_providers": evaluator_providers,
+        # The jev model each TypeSafe Judge is priced with for the whole Loop (sc-699).
+        "judge_default_models": judge_default_models,
         "judge_cost_unknown": sorted(judge_cost_unknown),
         "warnings": loop_rules.judge_cost_warnings(judge_cost_unknown),
         "control_estimate_usd": str(estimate),

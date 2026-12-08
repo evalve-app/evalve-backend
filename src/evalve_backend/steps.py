@@ -73,6 +73,8 @@ def rules_state(loop: dict) -> dict:
 
 def _run_judge_cost(evidence: RunEvidence, state: dict) -> tuple[Decimal, list[str]]:
     providers = state["preflight"].get("evaluator_providers", {})
+    # A Loop stored before Judge models were kept has none: it prices with the newest jev model.
+    default_models = state["preflight"].get("judge_default_models", {})
     refs = {spec["version_id"]: loop_rules.evaluator_ref(spec) for spec in state["evaluators"]}
     result_ids = {replay.get("result_session_id") for replay in evidence.replays if replay.get("result_session_id")}
     total, unknown = Decimal(0), set()
@@ -81,7 +83,7 @@ def _run_judge_cost(evidence: RunEvidence, state: dict) -> tuple[Decimal, list[s
         session_id = row["session_id"]
         if ref is None or session_id not in result_ids:
             continue
-        evaluator = {"ref": ref, "provider": providers.get(ref)}
+        evaluator = {"ref": ref, "provider": providers.get(ref), "default_model": default_models.get(ref)}
         cost = judge_cost(evidence.sessions.get(session_id, {}), evaluator, row.get("evaluator_params"), state["config"])
         if cost is None:
             unknown.add(ref)

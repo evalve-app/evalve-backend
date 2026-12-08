@@ -26,7 +26,7 @@ from evalve_backend.loop_tasks import hash_secret
 from evalve_backend.pricing import judge_cost
 from evalve_backend.settings import FargateSettings
 from evalve_backend.steps import _run_judge_cost
-from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, FakeKitaru
+from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, EVALUATOR_ID, FakeKitaru
 from helpers import REFRESHED_JUDGE, TOKEN, client, refreshed_catalog
 from memory_store import MemoryStore
 
@@ -1656,6 +1656,24 @@ class ModelSpendTest(StepsTest):
         self.assertEqual(result["judge_cost_unknown"], [])
         self.assertGreater(Decimal(result["judge_estimate_usd"]), 0)
         self.assertEqual(detail["spend"]["judge_cost_unknown"], [])
+        # Preflight could not price policy@1, but the collected Run could: no warning is left.
+        self.assertFalse([warning for warning in detail["warnings"] if warning.startswith("Judge cost unknown")])
+
+    def test_a_typesafe_judge_keeps_the_jev_model_chosen_at_preflight(self):
+        # policy@1 is a TypeSafe Judge with no model: Preflight picks the newest jev model and the Loop keeps it,
+        # even after a refreshed catalog lists a newer one.
+        self.kitaru.evaluators[EVALUATOR_ID]["provider"] = "typesafe"
+        loop_id = self.started()
+        self.assertEqual(self.stored(loop_id)["preflight"]["judge_default_models"], {"policy@1": "jev-1.14.0"})
+        run_id = self.latest_run()
+        self.finish("pass", cost="0.02")
+        with refreshed_catalog():
+            self.status(loop_id)
+        result = self.stored(loop_id)["experiments"][0]["runs"][0]["result"]
+        evaluator = {"ref": "policy@1", "provider": "typesafe"}
+        at_preflight = sum(judge_cost(session, evaluator, None, {})
+                           for session in self.kitaru.sessions.values() if session.get("experiment_run_id") == run_id)
+        self.assertEqual(Decimal(result["judge_estimate_usd"]), at_preflight)
 
     def set_model_calls(self, *calls):
         session_ids = [session_id for session_id, session in self.kitaru.sessions.items()

@@ -90,6 +90,12 @@ def judge_model(evaluator: dict, params: dict | None, cfg: dict) -> str | None:
         return model
     if evaluator.get("provider") != "typesafe":
         return None
+    return evaluator.get("default_model") or newest_jev()
+
+
+def newest_jev() -> str | None:
+    """The newest priced jev model in the live price catalog. Preflight keeps it for the Loop as the TypeSafe
+    Judge's `default_model`, so a later catalog refresh does not change the model that a Loop prices."""
     versions = {
         tuple(map(int, model_info.id.removeprefix("jev-").split("."))): model_info.id
         for provider in get_snapshot().providers if provider.id == "typesafe"

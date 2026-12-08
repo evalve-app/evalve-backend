@@ -238,6 +238,17 @@ def _winner(loop: dict) -> dict | None:
     }
 
 
+def _unknown_judges(loop: dict) -> list[str]:
+    """The Judges counted as $0. Once a collected Run was priced, only the Runs count: a Judge that Preflight
+    could not price may be priced later, after the price catalog is refreshed. Runs stored before Judge
+    pricing have no `judge_cost_unknown`, so they leave the Preflight list in place."""
+    results = [run["result"] for experiment in loop["experiments"] for run in experiment["runs"] if run["result"]]
+    priced = [result for result in results if "judge_cost_unknown" in result]
+    if priced:
+        return sorted({ref for result in priced for ref in result["judge_cost_unknown"]})
+    return loop["preflight"].get("judge_cost_unknown", [])
+
+
 def _totals(loop: dict) -> dict:
     recorded, accounted = loop_rules.accounted_spend(loop)
     results = [run["result"] for experiment in loop["experiments"] for run in experiment["runs"] if run["result"]]
@@ -378,7 +389,7 @@ async def _detail(store: Store, loop: dict, request: Request, *, benchmark: bool
         setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
     best = loop_rules.named_best_experiment(loop["config"], loop, loop["outcome"])
     totals = _totals(loop)
-    unknown_judges = set(checked.get("judge_cost_unknown", [])) | set(totals["spend"]["judge_cost_unknown"])
+    unknown_judges = _unknown_judges(loop)
     return {**loop, **totals, **best, "experiments": experiments, "setup": setup, "next": decision,
             "warnings": loop_rules.judge_cost_warnings(unknown_judges),
             "needs": needs, "loop_task": summary, "task_size": asdict(read_task_size(loop, settings.fargate)),
