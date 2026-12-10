@@ -715,12 +715,16 @@ class PassingTest(StepsTest):
     def test_proposer_can_choose_control_and_record_why_even_when_a_candidate_scored_higher(self):
         loop_id = self.waiting_for_a_change(n=1, k=1, allowed_changes=["model", "system_prompt"],
                                             allowed_models=["gpt-4.1"])
-        self.assertEqual(self.propose(loop_id).status_code, 201)
+        first = self.propose(loop_id, CHANGE | {"base_experiment": 0, "base_rationale": "Start from Control."})
+        self.assertEqual(first.status_code, 201, first.text)
         for outcome in ("pass", "fail"):
             self.finish(outcome)
             self.status(loop_id)
         needs = self.status(loop_id)["needs"]
         self.assertEqual(needs["base_experiment"], 1)
+        retry = self.propose(loop_id)
+        self.assertEqual(retry.status_code, 201, retry.text)
+        self.assertEqual(retry.json()["experiment_id"], first.json()["experiment_id"])
         self.assertEqual([base["experiment_number"] for base in needs["eligible_bases"]], [0, 1])
         body = {"experiment": 2, "change": "Try a different model", "model": "gpt-4.1", "estimate_usd": "0.15", "base_experiment": 0,
                 "base_rationale": "Keep the original prompt for the model comparison."}
@@ -738,6 +742,8 @@ class PassingTest(StepsTest):
         self.assertEqual(retried.json()["base_rationale"], body["base_rationale"])
         self.assertEqual(retried.json()["notice"]["differing_fields"], ["base_rationale"])
         self.assertEqual(self.propose(loop_id, body | {"base_experiment": 1}).status_code, 409)
+        implicit = {key: value for key, value in body.items() if key not in ("base_experiment", "base_rationale")}
+        self.assertEqual(self.propose(loop_id, implicit).status_code, 409)
 
     def test_retry_can_name_the_original_default_base_without_rewriting_its_rationale(self):
         loop_id = self.waiting_for_a_change(n=1, k=1)

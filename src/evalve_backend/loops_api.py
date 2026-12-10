@@ -810,9 +810,16 @@ def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: d
 
 def _existing_experiment(loop: dict, body: models.ProposeExperiment, override: dict) -> dict | None:
     existing = next((item for item in loop["experiments"] if item["number"] == body.experiment), None)
-    if existing and (existing.get("proposed_edit") or existing["override"]) != override:
+    if existing is None:
+        return None
+    if (existing.get("proposed_edit") or existing["override"]) != override:
         raise HTTPException(409, "This Experiment number already has a different change.")
-    if existing and body.base_experiment is not None and body.base_experiment != existing.get("base_experiment"):
+    base = body.base_experiment
+    if base is None and existing.get("base_rationale") is not None:
+        # Each earlier Experiment was finished before this proposal. Later scores cannot change its default.
+        earlier = loop | {"experiments": loop["experiments"][:body.experiment]}
+        base = loop_rules.experiment_base(loop["config"], earlier)
+    if base is not None and base != existing.get("base_experiment"):
         raise HTTPException(409, "This Experiment number already has a different base selection.")
     return existing
 
