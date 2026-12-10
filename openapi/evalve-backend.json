@@ -3361,11 +3361,17 @@
             "type": "integer"
           },
           "failed_cases": {
+            "description": "Failed Replays in this page of evidence.",
             "items": {
               "$ref": "#/components/schemas/ReplayEvidence"
             },
             "title": "Failed Cases",
             "type": "array"
+          },
+          "failed_count": {
+            "description": "Total failed Replays in the Run, across all pages.",
+            "title": "Failed Count",
+            "type": "integer"
           },
           "loop_id": {
             "title": "Loop Id",
@@ -3414,6 +3420,7 @@
           "loop_id",
           "experiment_number",
           "evidence",
+          "failed_count",
           "failed_cases"
         ],
         "title": "RunDetail",

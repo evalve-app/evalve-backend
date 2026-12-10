@@ -657,10 +657,11 @@ async def run_evidence(
     decided = loop_rules.decided_run(await _load(store, loop_id), experiment, item)
     failures = _failed_cases(decided)
     if offset is None and page_size is None and replays == "all":
-        return {**decided, "failed_cases": failures}
+        return {**decided, "failed_count": len(failures), "failed_cases": failures}
     rows = failures if replays == "failed" else decided.get("evidence") or []
     page, pagination = _page_evidence(rows, offset or 0, page_size or EVIDENCE_PAGE_SIZE)
-    return {**decided, "evidence": page, "failed_cases": [row for row in page if row["passed"] is False],
+    return {**decided, "evidence": page, "failed_count": len(failures),
+            "failed_cases": [row for row in page if row["passed"] is False],
             "evidence_page": pagination}
 
 

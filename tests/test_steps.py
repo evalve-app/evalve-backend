@@ -413,6 +413,20 @@ class PassingTest(StepsTest):
         self.assertEqual(page["evidence_page"], {"total": 8, "remaining": 0, "next_offset": None})
         self.assertEqual([case["baseline_session_id"] for case in page["evidence"]], self.kitaru.members[6:8])
 
+    def test_run_evidence_counts_failures_beyond_the_first_page_of_replays(self):
+        for number in range(3, 10):
+            self.kitaru.add_member(f"recorded-{number}")
+        loop_id = self.started(n=1, k=1, target="1")
+        self.kitaru.finish(self.latest_run(), results={(7, "policy"): [False], (8, "policy"): [False]})
+        self.status(loop_id)
+        path = f"{LOOPS}/{loop_id}/experiments/0/runs/1"
+        all_replays = self.api.get(path, headers=OWNER, params={"offset": 0}).json()
+        self.assertEqual(all_replays["failed_count"], 2)
+        self.assertEqual(all_replays["failed_cases"], [])
+        failed = self.api.get(path, headers=OWNER, params={"offset": 0, "replays": "failed"}).json()
+        self.assertEqual(failed["failed_count"], 2)
+        self.assertEqual([row["baseline_session_id"] for row in failed["failed_cases"]], self.kitaru.members[7:])
+
     def test_a_later_passing_run_does_not_hide_the_previous_failure(self):
         loop_id = self.started(n=2, k=2, target="1")
         self.finish("fail")

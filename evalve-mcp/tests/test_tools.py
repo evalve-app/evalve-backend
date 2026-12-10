@@ -264,6 +264,8 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         row = next(row for row in json.loads(text(result))["evidence"] if row["replay_id"] == sample["replay_id"])
         self.assertEqual(row, full_row)
         self.assertEqual(fake.requests[-1].url.path, "/evalve/v1/loops/loop-1/experiments/1/runs/2")
+        self.assertEqual(fake.requests[-1].url.params["replays"], "failed")
+
 
     async def test_a_loop_id_cannot_change_the_route(self):
         fake = FakeBackend()
