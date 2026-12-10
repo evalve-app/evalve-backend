@@ -771,4 +771,4 @@ To test a branch on a deployment with no release, run the **Publish image** work
 gh workflow run publish.yml --ref <branch>
 ```
 
-The workflow pushes the image with the tag `dev-<commit sha>` and makes no release. The image is public, like the image of a release. The steps to deploy it and to return to the release are in the README of `evalve-deploy`, section "Test unreleased changes on the deployment".
+The workflow pushes the image with the tag `dev-<commit sha>` and makes no release. The image is public, like the image of a release. To deploy it and to return to the release, use `evalve up --backend-image`: see the section "Evalve backend" in the README of `evalve-deploy`. The full steps of a test are in the section "Test unreleased changes on the deployment" of that README.
