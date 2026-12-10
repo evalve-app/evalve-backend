@@ -448,15 +448,30 @@ def build_server(backend: Backend) -> FastMCP:
         "Read one Run of one Experiment, including each Replay, the failed Replays and the evaluator explanations. "
         "Use failed and passing Replays to inform the next change and disclose observed regressions. "
         "The default pages through failures, and failed_count gives the total for the Run. "
-        "Each page contains original Replay values in evidence, with evidence_page.remaining and next_offset. "
+        "Pages bound the bytes of Replay rows in evidence. Use page_size to request fewer rows. "
+        "If a page gives oversized_replay_id, call evalve_loop_replay_chunk for that Replay before continuing. "
+        "Follow evidence_page.next_offset for more Replays. "
         "Use replays=failed and the status page's next_offset to continue reading its failures. "
         "Use replays=all for passing and failing Replays. Experiment 0 is Control. The first Run is 1."
     )
     async def evalve_loop_run_evidence(
         loop_id: str, experiment: int, run: int, offset: Annotated[int, Field(ge=0)] = 0,
         replays: Literal["all", "failed"] = "failed",
+        page_size: Annotated[int | None, Field(ge=1, le=50)] = None,
     ) -> str:
-        return await backend.run_evidence(loop_id, experiment, run, offset, replays)
+        return await backend.run_evidence(loop_id, experiment, run, offset, replays, page_size)
+
+    @tool(
+        "Read one part of an oversized Replay. Use the same Loop, Experiment and Run as the evidence page, "
+        "and its oversized_replay_id as replay_id. Start at offset 0. Pass the returned revision with each "
+        "next_offset until it is null. If the revision changes, start at offset 0 again. "
+        "Join the text fields in order to reconstruct the exact Replay JSON."
+    )
+    async def evalve_loop_replay_chunk(
+        loop_id: str, experiment: int, run: int, replay_id: str, offset: Annotated[int, Field(ge=0)] = 0,
+        revision: Annotated[str | None, Field(pattern=r"^[0-9a-f]{64}$")] = None,
+    ) -> str:
+        return await backend.replay_chunk(loop_id, experiment, run, replay_id, offset, revision)
 
     return server
 

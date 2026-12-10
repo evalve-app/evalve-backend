@@ -275,6 +275,18 @@ class RunDetail(RunSummary):
         "Failed Replays in this page when replays=all. For replays=failed, read the failures in evidence."
     ))
     evidence_page: EvidencePage | None = None
+    oversized_replay_id: str | None = Field(
+        default=None, description="Replay at this page's offset that must be read through the Replay chunk route.",
+    )
+
+
+class ReplayChunk(BaseModel):
+    replay_id: str
+    offset: int
+    text: str = Field(description="Concatenate chunks in offset order to reconstruct the Replay JSON.")
+    revision: str = Field(description="Pass this revision with every continuation offset.")
+    total_characters: int
+    next_offset: int | None
 
 
 class RemovedEvaluator(BaseModel):

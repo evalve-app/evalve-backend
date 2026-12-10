@@ -141,8 +141,13 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         path = {name: shape(schema, CONTRACT) for name, schema in parameters(route, "path").items()}
         query = parameters(route, "query")
         self.assertEqual(self.tool_shape("evalve_loop_run_evidence")["fields"], path | {
-            name: shape(query[name], CONTRACT) for name in ("replays",)
+            name: shape(query[name], CONTRACT) for name in ("replays", "page_size")
         } | {"offset": ("integer",)})
+        chunk = operation("GET", "/evalve/v1/loops/loop-1/experiments/0/runs/1/replays/replay-2/chunk")
+        self.assertEqual(self.tool_shape("evalve_loop_replay_chunk")["fields"], {
+            name: shape(schema, CONTRACT)
+            for where in ("path", "query") for name, schema in parameters(chunk, where).items()
+        })
         for name in ("evalve_loop_status", "evalve_loop_cancel"):
             self.assertEqual(self.tool_shape(name), {"fields": {"loop_id": ("string",)}, "required": ["loop_id"]})
 

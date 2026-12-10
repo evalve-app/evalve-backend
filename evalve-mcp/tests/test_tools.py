@@ -243,6 +243,21 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(fake.requests[0].extensions["timeout"]["read"], 15)
 
+    async def test_evidence_tool_forwards_page_size_and_replay_chunk_offset(self):
+        fake = FakeBackend(answer(body={"oversized_replay_id": "replay-2"}), answer(body={"text": "chunk"}))
+        async with session(fake) as client:
+            scope = {"loop_id": "loop-1", "experiment": 0, "run": 1}
+            page = await client.call_tool("evalve_loop_run_evidence", scope | {"page_size": 1})
+            replay_id = json.loads(text(page))["oversized_replay_id"]
+            chunk = await client.call_tool("evalve_loop_replay_chunk", scope | {
+                "replay_id": replay_id, "offset": 4000, "revision": "a" * 64,
+            })
+        self.assertEqual(json.loads(text(chunk)), {"text": "chunk"})
+        self.assertEqual(fake.requests[0].url.params["page_size"], "1")
+        self.assertEqual(fake.requests[1].url.path, "/evalve/v1/loops/loop-1/experiments/0/runs/1/replays/replay-2/chunk")
+        self.assertEqual(fake.requests[1].url.params["offset"], "4000")
+        self.assertEqual(fake.requests[1].url.params["revision"], "a" * 64)
+
     async def test_status_sample_ids_locate_the_full_replay_through_run_evidence(self):
         full_row = {
             "replay_id": "replay-2", "input": {"messages": ["Full input " * 300]},
@@ -279,7 +294,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(tools), {
             "evalve_loop_start", "evalve_loop_status", "evalve_loop_list",
             "evalve_loop_propose_experiment", "evalve_loop_cancel", "evalve_loop_run_evidence",
-            "evalve_loop_experiment_prompt",
+            "evalve_loop_experiment_prompt", "evalve_loop_replay_chunk",
             "evalve_loop_baseline_preview", "evalve_agent_build", "evalve_loop_record_draft_pr",
         })
         for name in ("evalve_loop_start", "evalve_loop_status", "evalve_loop_propose_experiment"):

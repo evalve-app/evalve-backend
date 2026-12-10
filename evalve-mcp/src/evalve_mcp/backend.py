@@ -176,11 +176,23 @@ class Backend:
     async def experiment_prompt(self, loop_id: str, experiment: int) -> str:
         return await self._call("GET", f"/v1/loops/{_segment(loop_id)}/experiments/{experiment}/prompt")
 
-    async def run_evidence(self, loop_id: str, experiment: int, run: int, offset: int, replays: str) -> str:
-        return await self._call(
-            "GET", f"/v1/loops/{_segment(loop_id)}/experiments/{experiment}/runs/{run}",
-            params={"offset": offset, "replays": replays},
-        )
+    async def run_evidence(
+        self, loop_id: str, experiment: int, run: int, offset: int, replays: str, page_size: int | None = None,
+    ) -> str:
+        params = {"offset": offset, "replays": replays}
+        if page_size is not None:
+            params["page_size"] = page_size
+        return await self._call("GET", f"/v1/loops/{_segment(loop_id)}/experiments/{experiment}/runs/{run}",
+                                params=params)
+
+    async def replay_chunk(
+        self, loop_id: str, experiment: int, run: int, replay_id: str, offset: int, revision: str | None,
+    ) -> str:
+        path = f"/v1/loops/{_segment(loop_id)}/experiments/{experiment}/runs/{run}/replays/{_segment(replay_id)}/chunk"
+        params = {"offset": offset}
+        if revision is not None:
+            params["revision"] = revision
+        return await self._call("GET", path, params=params)
 
     async def _call(
         self, method: str, path: str, *, refusal_text: Callable[[BackendError], str] = str, **options,

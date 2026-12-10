@@ -3167,6 +3167,53 @@
         "title": "RemovedEvaluator",
         "type": "object"
       },
+      "ReplayChunk": {
+        "properties": {
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "replay_id": {
+            "title": "Replay Id",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Pass this revision with every continuation offset.",
+            "title": "Revision",
+            "type": "string"
+          },
+          "text": {
+            "description": "Concatenate chunks in offset order to reconstruct the Replay JSON.",
+            "title": "Text",
+            "type": "string"
+          },
+          "total_characters": {
+            "title": "Total Characters",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "replay_id",
+          "offset",
+          "text",
+          "revision",
+          "total_characters",
+          "next_offset"
+        ],
+        "title": "ReplayChunk",
+        "type": "object"
+      },
       "ReplayEvidence": {
         "properties": {
           "baseline_session_id": {
@@ -3408,6 +3455,18 @@
           "number": {
             "title": "Number",
             "type": "integer"
+          },
+          "oversized_replay_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replay at this page's offset that must be read through the Replay chunk route.",
+            "title": "Oversized Replay Id"
           },
           "result": {
             "anyOf": [
@@ -5859,6 +5918,155 @@
           }
         ],
         "summary": "Run Evidence",
+        "tags": [
+          "Loops"
+        ]
+      }
+    },
+    "/evalve/v1/loops/{loop_id}/experiments/{experiment}/runs/{run}/replays/{replay_id}/chunk": {
+      "get": {
+        "description": "Read one chunk of a Replay as JSON text, with offsets measured in characters.",
+        "operationId": "replay_chunk_evalve_v1_loops__loop_id__experiments__experiment__runs__run__replays__replay_id__chunk_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "loop_id",
+            "required": true,
+            "schema": {
+              "title": "Loop Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "experiment",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Experiment",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Run",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "replay_id",
+            "required": true,
+            "schema": {
+              "title": "Replay Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayChunk"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "CsrfToken": [],
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Replay Chunk",
         "tags": [
           "Loops"
         ]

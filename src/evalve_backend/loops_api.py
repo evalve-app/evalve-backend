@@ -138,7 +138,8 @@ Steps = Annotated[LoopSteps | None, Depends(get_steps)]
 ExperimentNumber = Annotated[int, Path(ge=0)]
 RunNumber = Annotated[int, Path(ge=1)]
 EVIDENCE_PAGE_SIZE = 6
-STATUS_FAILURE_BYTES = 24_000
+EVIDENCE_PAGE_BYTES = 24_000
+REPLAY_CHUNK_CHARACTERS = 4_000
 STATUS_PROMPT_BYTES = 24_000
 
 
@@ -278,19 +279,25 @@ def _json_bytes(value) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode())
 
 
+def _evidence_page(total: int, next_offset: int) -> dict:
+    remaining = max(0, total - next_offset)
+    return {"total": total, "remaining": remaining, "next_offset": next_offset if remaining else None}
+
+
 def _page_evidence(
-    rows: list[dict], offset: int, page_size: int, *, byte_limit: int | None = None,
+    rows: list[dict], offset: int, page_size: int, *, duplicate_failures: bool = False,
 ) -> tuple[list[dict], dict]:
     page = []
+    remaining_bytes = EVIDENCE_PAGE_BYTES
     for row in rows[offset:offset + page_size]:
-        if byte_limit is not None:
-            size = _json_bytes(row) + 1
-            if size > byte_limit:
-                break
-            byte_limit -= size
+        size = _json_bytes(row) + 1
+        if duplicate_failures and row["passed"] is False:
+            size *= 2
+        if size > remaining_bytes:
+            break
+        remaining_bytes -= size
         page.append(row)
-    remaining = max(0, len(rows) - offset - len(page))
-    return page, {"total": len(rows), "remaining": remaining, "next_offset": offset + len(page) if remaining else None}
+    return page, _evidence_page(len(rows), offset + len(page))
 
 
 async def _proposal_evidence(store: Store, loop: dict) -> dict | None:
@@ -301,7 +308,7 @@ async def _proposal_evidence(store: Store, loop: dict) -> dict | None:
     saved = await to_thread(store.get_run, None, loop["loop_id"], experiment, number)
     decided = loop_rules.decided_run(loop, experiment, saved)
     failures, page = _page_evidence(
-        _failed_cases(decided), 0, EVIDENCE_PAGE_SIZE, byte_limit=STATUS_FAILURE_BYTES,
+        _failed_cases(decided), 0, EVIDENCE_PAGE_SIZE,
     )
     return {
         "experiment_number": experiment, "run_number": number, "run_id": decided["run_id"],
@@ -729,10 +736,42 @@ async def run_evidence(
     if offset is None and page_size is None and replays == "all":
         return {**decided, "failed_count": len(failures), "failed_cases": failures}
     rows = failures if replays == "failed" else decided.get("evidence") or []
-    page, pagination = _page_evidence(rows, offset or 0, page_size or EVIDENCE_PAGE_SIZE)
+    offset = offset or 0
+    page, pagination = _page_evidence(rows, offset, page_size or EVIDENCE_PAGE_SIZE, duplicate_failures=replays == "all")
+    oversized_replay_id = None
+    if not page and offset < len(rows):
+        oversized_replay_id = rows[offset]["replay_id"]
+        pagination = _evidence_page(len(rows), offset + 1)
     return {**decided, "evidence": page, "failed_count": len(failures),
             "failed_cases": [row for row in page if row["passed"] is False] if replays == "all" else [],
-            "evidence_page": pagination}
+            "evidence_page": pagination, "oversized_replay_id": oversized_replay_id}
+
+
+@router.get(
+    "/{loop_id}/experiments/{experiment}/runs/{run}/replays/{replay_id}/chunk",
+    response_model=models.ReplayChunk, responses=errors(404, 409),
+)
+async def replay_chunk(
+    loop_id: str, experiment: ExperimentNumber, run: RunNumber, replay_id: str, caller: SignedIn, store: LoopStore,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    revision: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
+):
+    """Read one chunk of a Replay as JSON text, with offsets measured in characters."""
+    item = await to_thread(store.get_run, None, loop_id, experiment, run)
+    if item is None:
+        raise HTTPException(404, "Run not found.")
+    row = next((entry for entry in item.get("evidence") or [] if entry["replay_id"] == replay_id), None)
+    if row is None:
+        raise HTTPException(404, "Replay not found in this Run.")
+    decided = loop_rules.decided_run(await _load(store, loop_id), experiment, item | {"evidence": [row]})
+    data = models.ReplayEvidence.model_validate(decided["evidence"][0]).model_dump(mode="json")
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    current_revision = sha256(text.encode()).hexdigest()
+    if offset and revision != current_revision:
+        raise HTTPException(409, "The Replay revision changed or was omitted. Start at offset 0.")
+    end = offset + REPLAY_CHUNK_CHARACTERS
+    return {"replay_id": replay_id, "offset": offset, "text": text[offset:end], "revision": current_revision,
+            "total_characters": len(text), "next_offset": end if end < len(text) else None}
 
 
 def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: datetime) -> tuple[dict, RunPlan]:

@@ -637,8 +637,12 @@ the Control prompt if the Loop requested a Draft PR. Use the Experiment prompt r
 prompt. Use the Run evidence route
 to read any Run or continue a failure page with `replays=failed` and its `next_offset`.
 The MCP Run evidence tool defaults to failures. Choose `replays=all` to browse passing
-and failing Replays. Failure-only pages carry the full rows in `evidence`. Every
-response includes the Run-wide `failed_count`.
+and failing Replays. Paged requests limit the bytes of Replay rows. Pass `page_size`
+to request fewer rows. When a page provides an `oversized_replay_id`, read it with
+`evalve_loop_replay_chunk` and pass its `revision` with each `next_offset` until the
+offset is null. Restart at zero if the revision changes. Join the chunk `text` fields in order to recover the Replay JSON, then use the evidence
+page's `next_offset` to continue through the Run. Failure-only pages carry rows in
+`evidence`. Every evidence page includes the Run-wide `failed_count`.
 The proposer can submit an eligible Experiment number and rationale with its edited prompt
 or model. Evalve records the selection on the new Experiment. Without an explicit selection,
 the API uses its recommended base. A retry with the same edit and base receives the

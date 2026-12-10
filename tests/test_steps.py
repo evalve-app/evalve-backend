@@ -473,11 +473,11 @@ class PassingTest(StepsTest):
 
     def test_oversized_prompts_and_failures_remain_available_by_explicit_request(self):
         prompt = "é" * 13_000
-        reply = "é" * 18_000
+        reply = 'é🙂"\n' * 9_000
         loop_id = self.started(n=1, k=1, target="1", control_prompt=prompt)
-        self.finish("fail")
-        failed_session = next(iter(self.kitaru.replays.values()))["result_session_id"]
-        self.kitaru.sessions[failed_session]["outputs"] = reply
+        self.kitaru.finish(self.latest_run(), results={(0, "policy"): [False], (1, "policy"): [False]})
+        first_replay = next(iter(self.kitaru.replays.values()))
+        self.kitaru.sessions[first_replay["result_session_id"]]["outputs"] = reply
         for nodes in self.kitaru.session_nodes.values():
             nodes[0]["inputs"]["instructions"] = prompt
         path = f"{LOOPS}/{loop_id}"
@@ -488,12 +488,56 @@ class PassingTest(StepsTest):
         page = needs["latest_run"]
         self.assertEqual(len(page["sessions"]), 2)
         self.assertEqual(page["failed_cases"], [])
-        self.assertEqual(page["evidence_page"], {"total": 1, "remaining": 1, "next_offset": 0})
+        self.assertEqual(page["evidence_page"], {"total": 2, "remaining": 2, "next_offset": 0})
         base = self.api.get(f"{path}/experiments/0/prompt", headers=OWNER).json()
         self.assertEqual(base["system_prompt"], prompt)
-        evidence = self.api.get(f"{path}/experiments/0/runs/1", headers=OWNER,
-                                params={"replays": "failed", "offset": 0}).json()
-        self.assertEqual(evidence["evidence"][0]["reply"], reply)
+
+        run_path = f"{path}/experiments/0/runs/1"
+        evidence = self.api.get(run_path, headers=OWNER, params={"replays": "failed", "offset": 0}).json()
+        self.assertEqual(evidence["oversized_replay_id"], first_replay["id"])
+        self.assertEqual(evidence["evidence"], [])
+        self.assertEqual(evidence["evidence_page"], {"total": 2, "remaining": 1, "next_offset": 1})
+        next_page = self.api.get(run_path, headers=OWNER,
+                                 params={"replays": "failed", "offset": evidence["evidence_page"]["next_offset"]}).json()
+        self.assertEqual([row["reply"] for row in next_page["evidence"]], ["reply 1"])
+        self.assertIsNone(next_page["evidence_page"]["next_offset"])
+
+        chunk_path = f"{run_path}/replays/{first_replay['id']}/chunk"
+        chunks, offset, revision = [], 0, None
+        while offset is not None:
+            query = {"offset": offset, "revision": revision} if revision is not None else {"offset": offset}
+            chunk = self.api.get(chunk_path, headers=OWNER, params=query)
+            self.assertEqual(chunk.status_code, 200, chunk.text[:400])
+            self.assertLess(len(chunk.content), 24_000)
+            data = chunk.json()
+            chunks.append(data["text"])
+            revision = data["revision"]
+            if data["next_offset"] is not None:
+                self.assertEqual(data["next_offset"], offset + len(data["text"]))
+            offset = data["next_offset"]
+        original = self.api.get(run_path, headers=OWNER).json()["evidence"][0]
+        self.assertEqual(original["reply"], reply)
+        self.assertEqual(json.loads("".join(chunks)), original)
+        stale = self.api.get(chunk_path, headers=OWNER, params={"offset": 4000, "revision": "0" * 64})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.api.get(f"{run_path}/replays/missing/chunk", headers=OWNER).status_code, 404)
+
+    def test_evidence_pages_respect_the_byte_budget_and_requested_row_count(self):
+        for number in range(3, 7):
+            self.kitaru.add_member(f"session-{number}")
+        loop_id = self.started(n=1, k=1, target="1")
+        self.kitaru.finish(self.latest_run(), results={(i, "policy"): [False] for i in range(6)})
+        for session in self.kitaru.sessions.values():
+            session["outputs"] = "x" * 7_000
+        self.status(loop_id)
+        path = f"{LOOPS}/{loop_id}/experiments/0/runs/1"
+        for replays, count in (("failed", 3), ("all", 1)):
+            page = self.api.get(path, headers=OWNER, params={"replays": replays, "offset": 0}).json()
+            self.assertEqual(len(page["evidence"]), count)
+            self.assertEqual(page["evidence_page"], {"total": 6, "remaining": 6 - count, "next_offset": count})
+        small = self.api.get(path, headers=OWNER, params={"replays": "failed", "page_size": 1}).json()
+        self.assertEqual(len(small["evidence"]), 1)
+        self.assertEqual(small["evidence_page"]["next_offset"], 1)
 
     def test_a_later_passing_run_does_not_hide_the_previous_failure(self):
         loop_id = self.started(n=2, k=2, target="1")
