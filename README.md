@@ -762,3 +762,13 @@ Publish from the `evalve-app/evalve-backend` repository. The Evalve server pulls
 2. Open the workflow run. Its summary shows the pinned reference, in the form `ghcr.io/evalve-app/evalve-backend@sha256:...`.
 3. The first time only: in the package's settings on GitHub, change its visibility to public. The server pulls without signing in.
 4. Open a PR in `evalve-deploy` to update `DEFAULT_BACKEND_IMAGE` in `src/evalve/cli.py`. After the pin merges, follow the upgrade steps in the deployment README.
+
+### An image of a branch
+
+To test a branch on a deployment with no release, run the **Publish image** workflow on the branch:
+
+```bash
+gh workflow run publish.yml --ref <branch>
+```
+
+The workflow pushes the image with the tag `dev-<commit sha>` and makes no release. The image is public, like the image of a release. The steps to deploy it and to return to the release are in the README of `evalve-deploy`, section "Test unreleased changes on the deployment".
