@@ -283,6 +283,7 @@ def accounted_spend(state: dict) -> tuple[Decimal, Decimal]:
                 if result["outcome"] == "incomplete" and "claimed_agent_tasks" in result:
                     claimed = result["claimed_agent_tasks"]
                     if type(claimed) is int and claimed == 0:
+                        charged += dollars(result.get("judge_recorded_usd", "0"))
                         charged += dollars(result.get("judge_estimate_usd", "0"))
                         continue
                     charged += max(cost, dollars(run["estimated_cost_usd"]))
@@ -442,13 +443,20 @@ def validate_candidate(cfg: dict, state: dict, override: dict, change: str, cont
     return {"override": override, "change": change.strip(), "control_model": pinned}
 
 
-def resolve_candidate(cfg: dict, state: dict, edit: dict, change: str, control_model: str | None) -> dict:
-    """Resolve one edit against the best completed Experiment and reject previously tried pairs."""
+def resolve_candidate(
+    cfg: dict, state: dict, edit: dict, change: str, control_model: str | None, *, base_experiment: int | None = None,
+) -> dict:
+    """Resolve one edit against the chosen base and reject previously tried pairs."""
     pinned = _validate_edit(cfg, state, edit, change, control_model)
     if state["control_prompt"] is None or pinned is None:
         raise CandidateError("Resolve the Control prompt and model before proposing an Experiment.")
     control = {"system_prompt": state["control_prompt"], "model": pinned}
-    base_number = experiment_base(cfg, state)
+    if base_experiment is None:
+        base_number = experiment_base(cfg, state)
+    elif base_experiment in eligible_bases(cfg, state):
+        base_number = base_experiment
+    else:
+        raise CandidateError("Choose an earlier Experiment with all of its qualification Runs scored.")
     base = experiment_prompt_model(state, base_number, pinned)
     override = base | edit
     pair = _prompt_model_pair(override)
@@ -470,6 +478,29 @@ def _prompt_model_pair(override: dict) -> tuple[str | None, str | None]:
     return (prompt.strip() if prompt is not None else None, override["model"])
 
 
+def without_nulls(value):
+    """Kitaru submission omits null object fields. Array elements keep their positions."""
+    if isinstance(value, dict):
+        return {key: without_nulls(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [without_nulls(item) for item in value]
+    return value
+
+
+def matching_evaluations(specs: list[dict], evaluations: list[dict], result_ids: set[str]):
+    """Use Kitaru's sorted JSON representation so booleans and numbers retain distinct identities."""
+    expected = {}
+    for spec in specs:
+        params = without_nulls(spec.get("params", {}))
+        expected[spec["version_id"], compact(params)] = spec | {"params": params}
+    for row in evaluations:
+        if row["session_id"] in result_ids:
+            params = row.get("evaluator_params")
+            key = row.get("evaluator_version_id"), compact({} if params is None else params)
+            if (spec := expected.get(key)) is not None:
+                yield row, spec
+
+
 def evaluator_ref(spec: dict) -> str:
     """The `name@version` of an evaluator spec of the preflight. The evidence of a Run uses it as the key."""
     return f"{spec['evaluator']}@{spec['version']}"
@@ -481,6 +512,27 @@ def complete_runs(state: dict, number: int) -> list[dict]:
         return []
     return [run for run in state["experiments"][number]["runs"]
             if run["result"] is not None and run["result"]["outcome"] != "incomplete"]
+
+
+def eligible_bases(cfg: dict, state: dict) -> list[int]:
+    """An Experiment can be a base once it has completed qualification."""
+    numbers = [experiment["number"] for experiment in state["experiments"]]
+    return [number for number in numbers if len(complete_runs(state, number)) >= cfg["n"]]
+
+
+def proposal_evidence_run(state: dict) -> tuple[int, int] | None:
+    """Use the latest Experiment with a scored Run and prefer its most recent failure."""
+    for experiment in reversed(state["experiments"]):
+        number = experiment["number"]
+        runs = complete_runs(state, number)
+        if runs:
+            selected = next(
+                (run for run in reversed(runs)
+                 if any(session["result"] == "fail" for session in run_sessions(state, number, run["result"]))),
+                runs[-1],
+            )
+            return number, selected["number"]
+    return None
 
 
 def complete_results(state: dict, number: int) -> list[dict]:
@@ -897,7 +949,8 @@ def missing_evaluation_reason(missing: list[tuple[str, str]]) -> str:
 
 
 def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dict], sessions: dict[str, dict],
-              filled_costs: dict[str, SessionCost] | None = None, *, judge_estimate: Decimal = Decimal(0),
+              filled_costs: dict[str, SessionCost] | None = None, *, judge_recorded: Decimal = Decimal(0),
+              judge_estimate: Decimal = Decimal(0),
               unknown_judges: list[str] | None = None, judge_evaluated: list[str] | None = None) -> dict:
     """Score one finished run from what Kitaru returned for it.
 
@@ -918,15 +971,10 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
     pass^k needs the verdicts again once the Control Experiment has decided where each evaluator applies.
     """
     result_ids = {r["result_session_id"] for r in replays if r.get("result_session_id")}
-    expected = {e["version_id"]: e for e in state["evaluators"]}
-    refs = {evaluator_id: evaluator_ref(e) for evaluator_id, e in expected.items()}
+    refs = {spec["version_id"]: evaluator_ref(spec) for spec in state["evaluators"]}
     results_by_session = {}
-    for row in evaluations:
-        session_id = row["session_id"]
-        evaluator_id = row.get("evaluator_version_id")
-        evaluator = expected.get(evaluator_id)
-        if session_id in result_ids and evaluator and (row.get("evaluator_params") or {}) == evaluator["params"]:
-            results_by_session.setdefault(session_id, {}).setdefault(evaluator_id, []).append(row)
+    for row, spec in matching_evaluations(state["evaluators"], evaluations, result_ids):
+        results_by_session.setdefault(row["session_id"], {}).setdefault(spec["version_id"], []).append(row)
 
     in_control = state["experiments"][-1]["number"] == 0
     applies = applying(state["members"], list(refs.values()), control_results(state))
@@ -987,7 +1035,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
             cost_incomplete |= not filled.complete
         else:
             cost_incomplete = True
-    recorded = kitaru_cost + repriced_cost
+    recorded = kitaru_cost + repriced_cost + judge_recorded
     # A session of the cohort can have several replays, each with its own result session, and each was spent.
     spent: dict[str, dict[str, Decimal]] = {}
     for row in rows:
@@ -1010,7 +1058,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
                   for session, by_result in spent.items()},
         "kitaru_cost_usd": str(kitaru_cost), "repriced_cost_usd": str(repriced_cost),
         "recorded_cost_usd": str(recorded), "cost_usd": str(recorded + judge_estimate),
-        "judge_estimate_usd": str(judge_estimate), "judge_cost_unknown": unknown_judges or [],
+        "judge_recorded_usd": str(judge_recorded), "judge_estimate_usd": str(judge_estimate), "judge_cost_unknown": unknown_judges or [],
         "judge_evaluated": judge_evaluated or [],
         "cost_incomplete": cost_incomplete,
         "rows": rows,

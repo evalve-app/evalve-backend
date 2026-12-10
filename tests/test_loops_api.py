@@ -263,7 +263,7 @@ class LoopApiTest(LoopApiCase):
         self.assertEqual((first["hypothesis"], first["experiments"], first["next_action"]), ("Clarify escalation.", 1, "collect"))
         self.assertEqual(first["spend"], {
             "recorded_usd": "0", "accounted_usd": "0", "repriced_usd": "0", "budget_usd": "4",
-            "judge_estimate_usd": "0", "judge_cost_unknown": [],
+            "judge_estimate_usd": "0", "judge_recorded_usd": "0", "judge_cost_unknown": [],
         })
         agrees_with_status(first)
 
@@ -730,6 +730,8 @@ class OpenApiTest(unittest.TestCase):
                     self.assertEqual(operation["security"], [{"LoopTaskSecret": []}])
                     self.assertEqual((schemes["LoopTaskSecret"]["in"], schemes["LoopTaskSecret"]["name"]),
                                      ("header", "Authorization"))
+                elif path == "/evalve/v1/evaluator-tasks/{task_id}/usage":
+                    self.assertEqual(operation["security"], [{"KitaruTaskBearer": []}])
                 elif "/model-catalog/attempts/" in path:
                     self.assertEqual(operation["security"], [{"HTTPBearer": []}], path)
                 else:

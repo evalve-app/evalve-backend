@@ -6,6 +6,7 @@ Only a Bearer credential of the Loop owner records the result of the Draft PR of
 """
 
 import base64
+from bisect import bisect_left
 from collections.abc import Awaitable, Callable
 import json
 import logging
@@ -28,7 +29,7 @@ from evalve_backend.auth import Account, Credential, request_credential, require
 from evalve_backend.kitaru_api import KitaruApi, KitaruRejected, KitaruTransient
 from evalve_backend.loop_steps import LoopSteps, PreflightRejected, StepUnavailable
 from evalve_backend.preflight import inspect_baseline
-from evalve_backend.store import LoopStart, RunPlan, Store
+from evalve_backend.store import REPLAY_CHUNK_CHARACTERS, LoopStart, ReplayKey, RunPlan, Store
 from evalve_backend.task_failures import task_summary
 from evalve_backend.task_sizing import TaskSize, choose_task_size, read_task_size, supports_fargate_size
 
@@ -73,8 +74,10 @@ class LoopRoute(APIRoute):
 
 def errors(*statuses: int) -> dict:
     responses = {status: {"model": models.ApiError} for status in statuses}
+    # Keep the checked-in descriptions stable across Python HTTP status phrase changes.
+    if 413 in responses:
+        responses[413]["description"] = "Request Entity Too Large"
     if 422 in responses:
-        # Python versions disagree on this HTTP phrase; the checked-in contract must not.
         responses[422]["description"] = "Unprocessable Entity"
     return responses
 
@@ -137,6 +140,9 @@ LoopStore = Annotated[Store, Depends(get_store)]
 Steps = Annotated[LoopSteps | None, Depends(get_steps)]
 ExperimentNumber = Annotated[int, Path(ge=0)]
 RunNumber = Annotated[int, Path(ge=1)]
+EVIDENCE_PAGE_SIZE = 6
+EVIDENCE_PAGE_BYTES = 24_000
+STATUS_PROMPT_BYTES = 24_000
 
 
 def _decimal_string(amount: Decimal) -> str:
@@ -241,7 +247,7 @@ def _winner(loop: dict) -> dict | None:
 def _unknown_judges(loop: dict) -> list[str]:
     """The Judges whose cost is not included in the spend: each one a collected Run could not price, and each one Preflight could not price
     that no collected Run has evaluated yet. A Judge that Preflight could not price may be priced later, after
-    the price catalog is refreshed. A Run that is missing, or stored before `judge_evaluated`, evaluated none."""
+    the price catalog is refreshed. A Run that disappeared before metering has no recorded Judge evaluations."""
     results = [run["result"] for experiment in loop["experiments"] for run in experiment["runs"] if run["result"]]
     unknown = {ref for result in results for ref in result.get("judge_cost_unknown", [])}
     evaluated = {ref for result in results for ref in result.get("judge_evaluated", [])}
@@ -254,10 +260,12 @@ def _totals(loop: dict) -> dict:
     results = [run["result"] for experiment in loop["experiments"] for run in experiment["runs"] if run["result"]]
     repriced = sum((loop_rules.dollars(result.get("repriced_cost_usd", "0")) for result in results), Decimal(0))
     judge_estimate = sum((loop_rules.dollars(result.get("judge_estimate_usd", "0")) for result in results), Decimal(0))
+    judge_recorded = sum((loop_rules.dollars(result.get("judge_recorded_usd", "0")) for result in results), Decimal(0))
     judge_unknown = sorted({ref for result in results for ref in result.get("judge_cost_unknown", [])})
     return {
         "spend": {"recorded_usd": recorded, "accounted_usd": accounted, "repriced_usd": repriced,
-                  "judge_estimate_usd": judge_estimate, "judge_cost_unknown": judge_unknown,
+                  "judge_recorded_usd": judge_recorded, "judge_estimate_usd": judge_estimate,
+                  "judge_cost_unknown": judge_unknown,
                   "budget_usd": loop["config"]["budget_usd"]},
         "runs": {"used": sum(len(e["runs"]) for e in loop["experiments"]),
                  "max": loop_rules.complete_run_limit(loop["config"])},
@@ -265,8 +273,52 @@ def _totals(loop: dict) -> dict:
     }
 
 
-def _failed_cases(run: dict | None) -> list[dict]:
-    return [row for row in (run or {}).get("evidence") or [] if row["passed"] is False]
+def _failed_positions(rows: list[dict]) -> list[int]:
+    return [index for index, row in enumerate(rows) if row["passed"] is False]
+
+
+def _json_bytes(value) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode())
+
+
+def _page_evidence(
+    rows: list[dict], positions: list[int] | range, offset: int, page_size: int, *, chunk_oversized: bool,
+) -> tuple[list[dict], dict, str | None]:
+    # Positions in the stored evidence stay fixed when a later Control Run removes an earlier failure.
+    start = bisect_left(positions, offset)
+    page = []
+    oversized = None
+    remaining_bytes = EVIDENCE_PAGE_BYTES
+    for position in positions[start:start + page_size]:
+        row = rows[position]
+        size = _json_bytes(row) + 1
+        if size > remaining_bytes:
+            if not page and chunk_oversized:
+                oversized = row["replay_id"]
+            break
+        remaining_bytes -= size
+        page.append(row)
+    next_index = start + len(page) + int(oversized is not None)
+    remaining = len(positions) - next_index
+    return page, {"total": len(positions), "remaining": remaining,
+                  "next_offset": positions[next_index] if remaining else None}, oversized
+
+
+async def _proposal_evidence(store: Store, loop: dict) -> dict | None:
+    selection = loop_rules.proposal_evidence_run(loop)
+    if selection is None:
+        return None
+    experiment, number = selection
+    saved = await to_thread(store.get_run, None, loop["loop_id"], experiment, number)
+    decided = loop_rules.decided_run(loop, experiment, saved)
+    rows = decided.get("evidence") or []
+    failures, page, _ = _page_evidence(
+        rows, _failed_positions(rows), 0, EVIDENCE_PAGE_SIZE, chunk_oversized=False,
+    )
+    return {
+        "experiment_number": experiment, "run_number": number, "run_id": decided["run_id"],
+        "sessions": decided["result"]["sessions"], "failed_cases": failures, "evidence_page": page,
+    }
 
 
 def _baseline_state(loop: dict) -> dict:
@@ -329,7 +381,13 @@ async def _change_evidence(store: Store, loop: dict) -> dict:
         evidence[number] = {row["baseline_session_id"]: row | {"run_number": number} for row in rows}
 
     state = _baseline_state(loop)
+    eligible_bases = [
+        {"experiment_number": number, **loop_rules.experiment_prompt_model(state, number, state["control_model"])}
+        for number in loop_rules.eligible_bases(config, loop)
+    ]
     return {
+        "eligible_bases": eligible_bases,
+        "latest_run": await _proposal_evidence(store, loop),
         "base_experiment": base, **loop_rules.experiment_prompt_model(state, base, state["control_model"]),
         "mean": loop_rules.actual_mean_text(scores["mean"]) if scores["mean"] is not None else None,
         "sessions": [{"session_id": session, **score} for session, score in scores["sessions"].items()],
@@ -358,7 +416,36 @@ async def _worker_warnings(request: Request, caller: Caller, loop: dict) -> list
         return []
 
 
-async def _detail(store: Store, loop: dict, request: Request, *, benchmark: bool = False) -> dict:
+def _compact_prompts(needs: dict) -> None:
+    """Keep one copy of each exact prompt, with the recommended base first in the byte allowance."""
+    shown = {}
+    remaining = STATUS_PROMPT_BYTES
+    for entry in (needs, *needs["eligible_bases"]):
+        prompt = entry["system_prompt"]
+        if prompt is None:
+            continue
+        if prompt in shown:
+            entry.update(system_prompt=None, system_prompt_omitted=True, system_prompt_from_experiment=shown[prompt])
+            continue
+        size = _json_bytes(prompt)
+        if size > remaining:
+            entry.update(system_prompt=None, system_prompt_omitted=True)
+        else:
+            shown[prompt] = entry.get("experiment_number", needs["base_experiment"])
+            remaining -= size
+    needs["overrides_tried"] = [
+        _model_only(edit) | {"system_prompt_omitted": True} if "system_prompt" in edit else edit
+        for edit in needs["overrides_tried"]
+    ]
+
+
+def _model_only(override: dict) -> dict:
+    return {key: value for key, value in override.items() if key != "system_prompt"}
+
+
+async def _detail(
+    store: Store, loop: dict, request: Request, *, benchmark: bool = False, compact: bool = False,
+) -> dict:
     decision = _choose(loop) if loop["status"] == "running" else None
     needs = None
     if decision and decision["action"] == "needs_change":
@@ -388,6 +475,21 @@ async def _detail(store: Store, loop: dict, request: Request, *, benchmark: bool
     if checked.get("control_prompt") and checked.get("control_model"):
         setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
     best = loop_rules.named_best_experiment(loop["config"], loop, loop["outcome"])
+    if compact:
+        # Draft PR instructions use the exact Control and winning prompts, plus the kinds of edit in the history.
+        if loop["outcome"] != "passed" or not config.get("draft_pr"):
+            setup = {key: value for key, value in setup.items() if key != "control_prompt"}
+        for experiment in experiments:
+            experiment["system_prompt_omitted"] = "system_prompt" in experiment["override"]
+            experiment["override"] = _model_only(experiment["override"])
+            if (edit := experiment.get("proposed_edit")) is not None:
+                experiment["proposed_system_prompt_omitted"] = "system_prompt" in edit
+                experiment["proposed_edit"] = _model_only(edit)
+        if (best_experiment := best["best_experiment"]) is not None:
+            best_experiment["system_prompt_omitted"] = "system_prompt" in best_experiment["override"]
+            best_experiment["override"] = _model_only(best_experiment["override"])
+        if needs is not None:
+            _compact_prompts(needs)
     totals = _totals(loop)
     unknown_judges = _unknown_judges(loop)
     return {**loop, **totals, **best, "experiments": experiments, "setup": setup, "next": decision,
@@ -570,6 +672,7 @@ async def list_loops(
 async def loop_status(
     loop_id: str, request: Request, caller: SignedIn, store: LoopStore, steps: Steps,
     benchmark: Literal["single_run", "full_loop", "observe"] | None = None,
+    compact: bool = False,
 ):
     """Read saved status. A call from the Loop owner also moves a running Loop.
 
@@ -577,7 +680,8 @@ async def loop_status(
     next Run. With a dashboard session, the call can only refresh the Loop: it records a finished Run
     and applies an end state, and it starts no Run. After a refresh, `next.action` can be
     `start_control`, `resume_start`, `replay` or `retry`: the Loop waits for a call that drives it.
-    The wait limit applies to the two types of credential.
+    The wait limit applies to the two types of credential. Compact status limits prompt text
+    for active Loops. Read an individual Experiment's exact prompt from its prompt route.
     Benchmark modes require the owner's Bearer credential and EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1.
     Both driving modes include Loop task attempts. Single-Run mode will recover the current Run
     and collect it but will not start the next Run. Observe mode only reads stored state.
@@ -587,7 +691,7 @@ async def loop_status(
         if not request.app.state.settings.allow_task_size_override or not can_drive(caller, loop):
             raise HTTPException(403, "Benchmark status requires the Loop owner's Bearer credential and task size overrides.")
         if benchmark == "observe":
-            return await _detail(store, loop, request, benchmark=True)
+            return await _detail(store, loop, request, benchmark=True, compact=compact)
     owned = loop["owner_account_id"] == caller.id
     moved = False
     if owned and loop["status"] == "running":
@@ -607,28 +711,97 @@ async def loop_status(
     if owned and steps is not None and not moved:
         # A drive or a refresh also does this. It changes nothing that the status shows.
         await _step(steps.delete_workers(caller.id, loop_id, caller.credential))
-    detail = await _detail(store, loop, request, benchmark=benchmark is not None)
+    detail = await _detail(store, loop, request, benchmark=benchmark is not None, compact=compact)
     detail["warnings"] += await _worker_warnings(request, caller, loop)
     return detail
 
 
 @router.get(
+    "/{loop_id}/experiments/{experiment}/prompt", response_model=models.ProposalBase, responses=errors(404),
+)
+async def experiment_prompt(loop_id: str, experiment: ExperimentNumber, caller: SignedIn, store: LoopStore):
+    """Read the exact system prompt and model of an Experiment."""
+    loop = await _load(store, loop_id)
+    if experiment >= len(loop["experiments"]):
+        raise HTTPException(404, "Experiment not found.")
+    state = _baseline_state(loop)
+    return {"experiment_number": experiment, **loop_rules.experiment_prompt_model(state, experiment, state["control_model"])}
+
+
+@router.get(
     "/{loop_id}/experiments/{experiment}/runs/{run}", response_model=models.RunDetail, responses=errors(404),
 )
-async def run_evidence(loop_id: str, experiment: ExperimentNumber, run: RunNumber, caller: SignedIn, store: LoopStore):
-    """Read the evidence collected for one Run."""
+async def run_evidence(
+    loop_id: str, experiment: ExperimentNumber, run: RunNumber, caller: SignedIn, store: LoopStore,
+    offset: Annotated[int | None, Query(ge=0)] = None,
+    page_size: Annotated[int | None, Query(ge=1, le=50)] = None,
+    replays: Literal["all", "failed"] = "all",
+):
+    """Read original Replay evidence. A page can include all Replays or only failures."""
     item = await to_thread(store.get_run, None, loop_id, experiment, run)
     if item is None:
         raise HTTPException(404, "Run not found.")
     decided = loop_rules.decided_run(await _load(store, loop_id), experiment, item)
-    return {**decided, "failed_cases": _failed_cases(decided)}
+    rows = decided.get("evidence") or []
+    failures = _failed_positions(rows)
+    if offset is None and page_size is None and replays == "all":
+        return {**decided, "failed_count": len(failures), "failed_cases": [rows[index] for index in failures]}
+    positions = failures if replays == "failed" else range(len(rows))
+    page, pagination, oversized_replay_id = _page_evidence(
+        rows, positions, offset or 0, page_size or EVIDENCE_PAGE_SIZE, chunk_oversized=True,
+    )
+    return {**decided, "evidence": page, "failed_count": len(failures),
+            "failed_cases": [],
+            "evidence_page": pagination, "oversized_replay_id": oversized_replay_id}
+
+
+@router.get(
+    "/{loop_id}/experiments/{experiment}/runs/{run}/replays/{replay_id}/chunk",
+    response_model=models.ReplayChunk, responses=errors(404, 409),
+)
+async def replay_chunk(
+    loop_id: str, experiment: ExperimentNumber, run: RunNumber, replay_id: str, caller: SignedIn, store: LoopStore,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    revision: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
+):
+    """Read one chunk of a Replay as JSON text, with offsets measured in characters."""
+    key = ReplayKey(loop_id, experiment, run, replay_id)
+    chunk = await to_thread(store.get_replay_chunk, key, offset)
+    if chunk is None:
+        chunk = await _prepare_replay_chunk(store, key, offset)
+    if offset and revision != chunk["revision"]:
+        raise HTTPException(409, "The Replay revision changed or was omitted. Start at offset 0.")
+    end = offset + REPLAY_CHUNK_CHARACTERS
+    return {**chunk, "replay_id": replay_id, "offset": offset,
+            "next_offset": end if end < chunk["total_characters"] else None}
+
+
+async def _prepare_replay_chunk(store: Store, key: ReplayKey, offset: int) -> dict:
+    item = await to_thread(store.get_run, None, key.loop_id, key.experiment, key.run)
+    if item is None:
+        raise HTTPException(404, "Run not found.")
+    row = next((entry for entry in item.get("evidence") or [] if entry["replay_id"] == key.replay_id), None)
+    if row is None:
+        raise HTTPException(404, "Replay not found in this Run.")
+    loop = await _load(store, key.loop_id)
+    decided = loop_rules.decided_run(loop, key.experiment, item | {"evidence": [row]})
+    data = models.ReplayEvidence.model_validate(decided["evidence"][0]).model_dump(mode="json")
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    revision = sha256(text.encode()).hexdigest()
+    if len(text) > REPLAY_CHUNK_CHARACTERS:
+        control_runs = loop["experiments"][0]["runs"]
+        control_run = max((run["number"] for run in control_runs if run["collected_at"] is not None), default=0)
+        await to_thread(store.save_replay_chunks, key, control_run, revision, text)
+    return {"revision": revision, "total_characters": len(text), "text": text[offset:offset + REPLAY_CHUNK_CHARACTERS]}
 
 
 def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: datetime) -> tuple[dict, RunPlan]:
     config = loop["config"]
     state = _baseline_state(loop)
     try:
-        candidate = loop_rules.resolve_candidate(config, state, override, body.change, body.control_model)
+        candidate = loop_rules.resolve_candidate(
+            config, state, override, body.change, body.control_model, base_experiment=body.base_experiment,
+        )
     except loop_rules.CandidateError as error:
         raise HTTPException(422, str(error)) from None
     estimate = loop_rules.estimate_run(state, candidate["override"])
@@ -639,10 +812,19 @@ def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: d
     return candidate, plan
 
 
-def _existing_experiment(loop: dict, number: int, override: dict) -> dict | None:
-    existing = next((item for item in loop["experiments"] if item["number"] == number), None)
-    if existing and (existing.get("proposed_edit") or existing["override"]) != override:
+def _existing_experiment(loop: dict, body: models.ProposeExperiment, override: dict) -> dict | None:
+    existing = next((item for item in loop["experiments"] if item["number"] == body.experiment), None)
+    if existing is None:
+        return None
+    if (existing.get("proposed_edit") or existing["override"]) != override:
         raise HTTPException(409, "This Experiment number already has a different change.")
+    base = body.base_experiment
+    if base is None and existing.get("base_rationale") is not None:
+        # Each earlier Experiment was finished before this proposal. Later scores cannot change its default.
+        earlier = loop | {"experiments": loop["experiments"][:body.experiment]}
+        base = loop_rules.experiment_base(loop["config"], earlier)
+    if base is not None and base != existing.get("base_experiment"):
+        raise HTTPException(409, "This Experiment number already has a different base selection.")
     return existing
 
 
@@ -661,7 +843,9 @@ async def propose_experiment(
     loop = await _load(store, loop_id, owner=caller.id)
     override = {key: value for key, value in (("model", body.model), ("system_prompt", body.system_prompt))
                 if value is not None}
-    existing = _existing_experiment(loop, body.experiment, override)
+    if (body.base_experiment is None) != (body.base_rationale is None):
+        raise HTTPException(422, "Provide the base Experiment and its rationale together.")
+    existing = _existing_experiment(loop, body, override)
     if existing is None:
         now = datetime.now(timezone.utc)
         decision = _choose(loop, now=now)
@@ -687,7 +871,7 @@ async def propose_experiment(
                     await to_thread(
                         store.add_experiment, caller.id, loop_id, body.experiment, candidate["override"], candidate["change"], plan,
                         control_model=candidate["control_model"], base_experiment=candidate["base_experiment"],
-                        proposed_edit=override, proposed_estimate_usd=body.estimate_usd,
+                        proposed_edit=override, proposed_estimate_usd=body.estimate_usd, base_rationale=body.base_rationale,
                     )
             finally:
                 await to_thread(lock.release)
@@ -697,7 +881,7 @@ async def propose_experiment(
                 if reason is not None:
                     raise HTTPException(409, reason)
                 loop = await _load(store, loop_id, owner=caller.id)
-        existing = _existing_experiment(loop, body.experiment, override)
+        existing = _existing_experiment(loop, body, override)
         if existing is None:
             raise HTTPException(409, "The Loop is not waiting for this Experiment.")
     loop = await _submit_first(store, steps, caller, loop, existing)
@@ -710,17 +894,20 @@ async def propose_experiment(
         differing_fields.append("change")
     if body.estimate_usd != accepted.get("proposed_estimate_usd"):
         differing_fields.append("estimate_usd")
+    if body.base_rationale is not None and body.base_rationale != accepted.get("base_rationale"):
+        differing_fields.append("base_rationale")
     notice = None
     if differing_fields:
         notice = {
             "differing_fields": differing_fields,
             "message": (
-                f"Experiment {body.experiment} was already accepted. The original summary and estimate still apply. "
+                f"Experiment {body.experiment} was already accepted. The original proposal details still apply. "
                 "To try a different prompt/model pair, propose a new Experiment."
             ),
         }
     return {
-        "experiment_id": experiment_id, "base_experiment": accepted.get("base_experiment"), "notice": notice,
+        "experiment_id": experiment_id, "base_experiment": accepted.get("base_experiment"),
+        "base_rationale": accepted.get("base_rationale"), "notice": notice,
         "warnings": await _worker_warnings(request, caller, loop),
     }
 

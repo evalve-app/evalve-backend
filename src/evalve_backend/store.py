@@ -13,7 +13,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 from uuid import UUID, uuid4
 
 import psycopg
@@ -22,6 +22,7 @@ from psycopg.types.json import Jsonb
 
 from evalve_backend import loop_rules
 from evalve_backend.database import connection_options
+from evalve_backend.loop_models import ReplayEvidence
 from evalve_backend.settings import Settings
 from evalve_backend.task_sizing import TaskSize
 
@@ -46,6 +47,27 @@ class RunPlan:
     cohort_version_id: str
     agent_version_id: str
     submit_started_at: datetime
+
+
+REPLAY_CHUNK_CHARACTERS = 4_000
+# Bump when verdict or serialization logic changes Replay text without changing its schema.
+REPLAY_CHUNK_FORMAT_VERSION = 2
+
+
+def _replay_chunk_layout(model: type[ReplayEvidence], chunk_size: int) -> str:
+    # Preserve the order of schema properties because model_dump emits Replay fields in declaration order.
+    layout = [model.model_json_schema(mode="serialization"), chunk_size]
+    return hashlib.sha256(json.dumps(layout, separators=(",", ":")).encode()).hexdigest()
+
+
+REPLAY_CHUNK_LAYOUT = _replay_chunk_layout(ReplayEvidence, REPLAY_CHUNK_CHARACTERS)
+
+
+class ReplayKey(NamedTuple):
+    loop_id: str
+    experiment: int
+    run: int
+    replay_id: str
 
 
 @dataclass(frozen=True)
@@ -109,7 +131,14 @@ CATALOG_ATTEMPT_RETENTION = timedelta(days=7)
 CATALOG_ATTEMPT_PRUNE_BATCH = 100
 
 
+JudgeUsageWrite = Literal["saved", "replayed", "conflict"]
+
+
 class Store(Protocol):
+    def record_judge_usage(self, task_id: UUID, attempt: int, calls: list[dict]) -> JudgeUsageWrite: ...
+
+    def judge_usage_for_tasks(self, task_ids: set[UUID]) -> dict[tuple[str, int], list[dict]]: ...
+
     def begin_model_catalog_attempt(
         self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,
         binding_revisions: dict[str, str | None] | None, started_at: datetime,
@@ -132,6 +161,8 @@ class Store(Protocol):
     def list_loops(self, owner: str | None, *, status: str | None = None, agent_id: str | None = None,
                    limit: int = 50, before: tuple[datetime, str] | None = None) -> list[dict]: ...
     def get_run(self, owner: str | None, loop_id: str, experiment: int, run: int) -> dict | None: ...
+    def get_replay_chunk(self, key: ReplayKey, offset: int) -> dict | None: ...
+    def save_replay_chunks(self, key: ReplayKey, control_run: int, revision: str, text: str) -> None: ...
     def expire_waiting_loop(self, owner: str, loop_id: str, waiting_since: datetime, reason: str) -> bool: ...
     def record_draft_pr(self, owner: str, loop_id: str, record: dict) -> bool:
         """Store the report on the Draft PR of a Loop. False when the store refuses it.
@@ -144,7 +175,8 @@ class Store(Protocol):
 
     def add_experiment(self, owner: str, loop_id: str, number: int, override: dict, change: str,
                        first_run: RunPlan, *, control_model: str | None = None,
-                       base_experiment: int | None = None, proposed_edit: dict | None = None,
+                       base_experiment: int | None = None, base_rationale: str | None = None,
+                       proposed_edit: dict | None = None,
                        proposed_estimate_usd: Decimal | None = None) -> bool: ...
     def add_run(self, owner: str, loop_id: str, experiment: int, number: int, plan: RunPlan) -> bool: ...
     def record_experiment_id(self, owner: str, loop_id: str, experiment: int, kitaru_id: str) -> bool: ...
@@ -260,6 +292,17 @@ def validate_transition(status: str, outcome: str) -> None:
         raise ValueError(f"Invalid terminal Loop state: {status!r}, {outcome!r}.")
 
 
+def judge_calls_for_pricing(calls: list[dict], reported_at: datetime | None) -> list[dict]:
+    """Use the first receipt of this attempt for calls that omitted their start time.
+
+    Rows stored before receipts were recorded retain the Kitaru timestamp fallback during collection.
+    """
+    if reported_at is None:
+        return calls
+    receipt = {"started_at": reported_at.isoformat()}
+    return [receipt | call for call in calls]
+
+
 def dump_store_json(value) -> str:
     """Encode persisted JSON, keeping amounts exact when callers pass a Decimal."""
     def encode(item):
@@ -297,13 +340,13 @@ def _lock_running_loop(connection, owner, loop_id) -> dict | None:
 
 
 def _insert_experiment(connection, loop_id, number, override, change, *, base_experiment=None,
-                       proposed_edit=None, proposed_estimate_usd=None) -> None:
+                       base_rationale=None, proposed_edit=None, proposed_estimate_usd=None) -> None:
     connection.execute("""
-        INSERT INTO experiments (loop_id, number, name, override, change, base_experiment,
+        INSERT INTO experiments (loop_id, number, name, override, change, base_experiment, base_rationale,
                                  proposed_edit, proposed_estimate_usd)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
     """, (loop_id, number, f"evalve-{loop_id}-exp-{number}", _jsonb(override), change, base_experiment,
-          _jsonb(proposed_edit) if proposed_edit is not None else None, proposed_estimate_usd))
+          base_rationale, _jsonb(proposed_edit) if proposed_edit is not None else None, proposed_estimate_usd))
 
 
 def _insert_run(connection, loop_id, experiment, number, plan: RunPlan) -> None:
@@ -388,6 +431,30 @@ class PostgresStore:
 
     def _connect(self):
         return psycopg.connect(**self._options, row_factory=dict_row)
+
+    def record_judge_usage(self, task_id: UUID, attempt: int, calls: list[dict]) -> JudgeUsageWrite:
+        with self._connect() as connection:
+            inserted = connection.execute("""
+                INSERT INTO judge_usage (task_id, attempt, calls) VALUES (%s, %s, %s)
+                ON CONFLICT (task_id, attempt) DO NOTHING
+                RETURNING 1
+            """, (task_id, attempt, Jsonb(calls))).fetchone()
+            if inserted:
+                return "saved"
+            existing = connection.execute("""
+                SELECT calls FROM judge_usage WHERE task_id = %s AND attempt = %s
+            """, (task_id, attempt)).fetchone()
+            return "replayed" if existing["calls"] == calls else "conflict"
+
+    def judge_usage_for_tasks(self, task_ids: set[UUID]) -> dict[tuple[str, int], list[dict]]:
+        if not task_ids:
+            return {}
+        with self._connect() as connection:
+            rows = connection.execute("""
+                SELECT task_id, attempt, calls, reported_at FROM judge_usage WHERE task_id = ANY(%s)
+            """, (list(task_ids),)).fetchall()
+        return {(str(row["task_id"]), row["attempt"]): judge_calls_for_pricing(row["calls"], row["reported_at"])
+                for row in rows}
 
     def begin_model_catalog_attempt(
         self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,
@@ -542,7 +609,7 @@ class PostgresStore:
         experiments = {}
         for experiment in connection.execute("""
             SELECT loop_id, number, name, override, change, experiment_id, state,
-                   base_experiment, proposed_edit, proposed_estimate_usd
+                   base_experiment, base_rationale, proposed_edit, proposed_estimate_usd
             FROM experiments WHERE loop_id = ANY(%s) ORDER BY loop_id, number
         """, (ids,)):
             loop_id = experiment.pop("loop_id")
@@ -591,6 +658,47 @@ class PostgresStore:
                   AND experiment_number = %s AND number = %s
             """, (owner, owner, loop_id, experiment, run)).fetchone()
 
+    def get_replay_chunk(self, key: ReplayKey, offset: int) -> dict | None:
+        # Later Control Runs can change which evaluations count in previously collected evidence.
+        part, within = divmod(offset, REPLAY_CHUNK_CHARACTERS)
+        with self._connect() as connection:
+            rows = connection.execute("""
+                SELECT part, revision, total_characters, content FROM replay_chunks
+                WHERE loop_id = %s AND experiment_number = %s AND run_number = %s AND replay_id = %s
+                  AND format_version = %s AND layout_hash = %s AND part IN (0, %s, %s)
+                  AND control_run = (SELECT coalesce(max(number), 0) FROM runs
+                                     WHERE loop_id = %s AND experiment_number = 0 AND collected_at IS NOT NULL)
+            """, (*key, REPLAY_CHUNK_FORMAT_VERSION, REPLAY_CHUNK_LAYOUT, part, part + 1, key.loop_id)).fetchall()
+        # Part zero supplies the length and revision even for an offset past the end.
+        # Unaligned character offsets can span two adjacent parts.
+        parts = {row["part"]: row for row in rows}
+        if 0 not in parts:
+            return None
+        content = "".join(parts[n]["content"] for n in (part, part + 1) if n in parts)
+        return {"revision": parts[0]["revision"], "total_characters": parts[0]["total_characters"],
+                "text": content[within:within + REPLAY_CHUNK_CHARACTERS]}
+
+    def save_replay_chunks(self, key: ReplayKey, control_run: int, revision: str, text: str) -> None:
+        # Publishing all parts atomically keeps a concurrent reader on one format and Control decision.
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.executemany("""
+                INSERT INTO replay_chunks
+                    (loop_id, experiment_number, run_number, replay_id, part, format_version, layout_hash, control_run,
+                     revision, total_characters, content)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (loop_id, experiment_number, run_number, replay_id, part) DO UPDATE
+                    SET format_version = excluded.format_version, layout_hash = excluded.layout_hash,
+                        control_run = excluded.control_run, revision = excluded.revision,
+                        total_characters = excluded.total_characters, content = excluded.content
+                    WHERE (replay_chunks.format_version, replay_chunks.control_run)
+                        < (excluded.format_version, excluded.control_run)
+                       OR (replay_chunks.format_version = excluded.format_version
+                           AND replay_chunks.control_run = excluded.control_run
+                           AND replay_chunks.layout_hash IS DISTINCT FROM excluded.layout_hash)
+            """, ((*key, part, REPLAY_CHUNK_FORMAT_VERSION, REPLAY_CHUNK_LAYOUT, control_run, revision, len(text),
+                   text[start:start + REPLAY_CHUNK_CHARACTERS])
+                  for part, start in enumerate(range(0, len(text), REPLAY_CHUNK_CHARACTERS))))
+
     def expire_waiting_loop(self, owner: str, loop_id: str, waiting_since: datetime, reason: str) -> bool:
         """Only expire the wait we observed. A concurrent proposal may have cleared it."""
         status, outcome = loop_rules.END_STATES["stop_idle"]
@@ -615,7 +723,8 @@ class PostgresStore:
 
     def add_experiment(self, owner: str, loop_id: str, number: int, override: dict, change: str,
                        first_run: RunPlan, *, control_model: str | None = None,
-                       base_experiment: int | None = None, proposed_edit: dict | None = None,
+                       base_experiment: int | None = None, base_rationale: str | None = None,
+                       proposed_edit: dict | None = None,
                        proposed_estimate_usd: Decimal | None = None) -> bool:
         with self._connect() as connection:
             loop = _lock_running_loop(connection, owner, loop_id)
@@ -627,7 +736,8 @@ class PostgresStore:
             if number != latest["number"] + 1:
                 return False
             _insert_experiment(connection, loop_id, number, override, change, base_experiment=base_experiment,
-                               proposed_edit=proposed_edit, proposed_estimate_usd=proposed_estimate_usd)
+                               base_rationale=base_rationale, proposed_edit=proposed_edit,
+                               proposed_estimate_usd=proposed_estimate_usd)
             _insert_run(connection, loop_id, number, 1, first_run)
             connection.execute("""
                 UPDATE loops SET waiting_since = NULL, pending_change = NULL, updated_at = now(),

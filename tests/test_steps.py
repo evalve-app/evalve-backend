@@ -14,8 +14,10 @@ from decimal import Decimal
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from uuid import UUID, uuid4
 
 import boto3
+import httpx
 from botocore.exceptions import ReadTimeoutError
 from botocore.stub import ANY, Stubber
 
@@ -26,7 +28,7 @@ from evalve_backend.loop_tasks import hash_secret
 from evalve_backend.pricing import judge_cost
 from evalve_backend.settings import FargateSettings
 from evalve_backend.steps import _run_judge_cost
-from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, EVALUATOR_ID, FakeKitaru
+from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, EVALUATOR_ID, FakeKitaru, fake_task_credential
 from helpers import REFRESHED_JUDGE, TOKEN, client, refreshed_catalog
 from memory_store import MemoryStore
 
@@ -400,6 +402,187 @@ class PassingTest(StepsTest):
         self.assertEqual([case["baseline_session_id"] for case in passing], self.kitaru.members[:3])
         self.assertEqual([case["run_number"] for case in passing], [1, 1, 1])
 
+        latest = needs["latest_run"]
+        self.assertEqual((latest["experiment_number"], latest["run_number"]), (1, 5))
+        self.assertEqual(len(latest["sessions"]), 9)
+        self.assertEqual(latest["evidence_page"], {"total": 8, "remaining": 2, "next_offset": 6})
+        self.assertEqual([case["baseline_session_id"] for case in latest["failed_cases"]], self.kitaru.members[:6])
+        self.assertEqual([base["experiment_number"] for base in needs["eligible_bases"]], [0, 1])
+        self.assertEqual(needs["eligible_bases"][0]["system_prompt"], needs["system_prompt"])
+        page = self.api.get(f"{LOOPS}/{loop_id}/experiments/1/runs/5", headers=OWNER,
+                            params={"replays": "failed", "offset": latest["evidence_page"]["next_offset"]}).json()
+        self.assertEqual(page["evidence_page"], {"total": 8, "remaining": 0, "next_offset": None})
+        self.assertEqual([case["baseline_session_id"] for case in page["evidence"]], self.kitaru.members[6:8])
+
+    def test_run_evidence_counts_failures_beyond_the_first_page_of_replays(self):
+        for number in range(3, 10):
+            self.kitaru.add_member(f"recorded-{number}")
+        loop_id = self.started(n=1, k=1, target="1")
+        self.kitaru.finish(self.latest_run(), results={(7, "policy"): [False], (8, "policy"): [False]})
+        self.status(loop_id)
+        path = f"{LOOPS}/{loop_id}/experiments/0/runs/1"
+        all_replays = self.api.get(path, headers=OWNER, params={"offset": 0}).json()
+        self.assertEqual(all_replays["failed_count"], 2)
+        self.assertEqual(all_replays["failed_cases"], [])
+        failed = self.api.get(path, headers=OWNER, params={"offset": 0, "replays": "failed"}).json()
+        self.assertEqual(failed["failed_count"], 2)
+        self.assertEqual([row["baseline_session_id"] for row in failed["evidence"]], self.kitaru.members[7:])
+        self.assertEqual(failed["failed_cases"], [])
+        first = self.api.get(path, headers=OWNER, params={"replays": "failed", "page_size": 1}).json()
+        self.assertEqual(first["evidence_page"], {"total": 2, "remaining": 1, "next_offset": 8})
+        last = self.api.get(path, headers=OWNER, params={"replays": "failed", "offset": 8}).json()
+        self.assertEqual([row["baseline_session_id"] for row in last["evidence"]], self.kitaru.members[8:])
+
+    def test_compact_status_keeps_one_copy_of_the_exact_prompt(self):
+        prompt = "an exact Control prompt"
+        loop_id = self.started(n=1, k=1, target="1", control_prompt=prompt, allowed_models=["gpt-4.1"])
+        self.finish("fail")
+        for nodes in self.kitaru.session_nodes.values():
+            nodes[0]["inputs"]["instructions"] = prompt
+        self.status(loop_id)
+        response = self.propose(loop_id, {"experiment": 1, "change": "Compare models.", "model": "gpt-4.1",
+                                         "estimate_usd": "0.15"})
+        self.assertEqual(response.status_code, 201, response.text)
+        self.finish("fail")
+        normal = self.status(loop_id)
+        compact = self.api.get(f"{LOOPS}/{loop_id}", headers=OWNER, params={"compact": True}).json()
+        self.assertEqual(normal["setup"]["control_prompt"], prompt)
+        self.assertIsNone(compact["setup"].get("control_prompt"))
+        self.assertEqual(compact["needs"]["system_prompt"], prompt)
+        self.assertEqual(json.dumps(compact).count(prompt), 1)
+        control, candidate = compact["needs"]["eligible_bases"]
+        self.assertEqual(candidate["model"], "gpt-4.1")
+        for base in (control, candidate):
+            self.assertTrue(base["system_prompt_omitted"])
+            self.assertEqual(base["system_prompt_from_experiment"], compact["needs"]["base_experiment"])
+
+    def test_compact_terminal_status_omits_previous_prompts_but_preserves_a_draft_prs_inputs(self):
+        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_COMMIT"] = "a" * 40
+        for successful in (False, True):
+            with self.subTest(successful=successful):
+                loop_id = self.waiting_for_a_change(key=f"compact-{successful}", n=1, k=1, max_experiments=2,
+                                                   draft_pr=successful)
+                tried_prompt = "Tried prompt. " * 3000
+                winning_prompt = "Winning prompt. " * 3000
+                self.assertEqual(self.propose(loop_id, CHANGE | {"system_prompt": tried_prompt}).status_code, 201)
+                self.finish("fail")
+                self.status(loop_id)
+                response = self.propose(loop_id, CHANGE | {"experiment": 2, "system_prompt": winning_prompt})
+                self.assertEqual(response.status_code, 201, response.text)
+                for _ in range(2 if successful else 1):
+                    self.finish("pass" if successful else "fail")
+                    self.status(loop_id)
+                path = f"{LOOPS}/{loop_id}"
+                compact = self.api.get(path, headers=OWNER, params={"compact": True})
+                self.assertEqual(compact.status_code, 200, compact.text[:400])
+                detail = compact.json()
+                self.assertEqual(detail["outcome"], "passed" if successful else "max_experiments")
+                self.assertNotIn(tried_prompt, compact.text)
+                self.assertEqual(compact.text.count(winning_prompt), int(successful))
+                self.assertEqual(detail["setup"]["control_prompt"], START["control_prompt"] if successful else None)
+                self.assertTrue(detail["experiments"][1]["proposed_system_prompt_omitted"])
+                self.assertEqual(detail["experiments"][1]["proposed_edit"], {})
+                self.assertEqual(self.api.get(f"{path}/experiments/1/prompt", headers=OWNER).json()["system_prompt"],
+                                 tried_prompt)
+
+    def test_oversized_prompts_and_failures_remain_available_by_explicit_request(self):
+        prompt = "é" * 13_000
+        reply = 'é🙂"\n' * 9_000
+        loop_id = self.started(n=1, k=1, target="1", control_prompt=prompt)
+        self.kitaru.finish(self.latest_run(), results={(0, "policy"): [False], (1, "policy"): [False]})
+        first_replay = next(iter(self.kitaru.replays.values()))
+        self.kitaru.sessions[first_replay["result_session_id"]]["outputs"] = reply
+        for nodes in self.kitaru.session_nodes.values():
+            nodes[0]["inputs"]["instructions"] = prompt
+        path = f"{LOOPS}/{loop_id}"
+        detail = self.api.get(path, headers=OWNER, params={"compact": True}).json()
+        needs = detail["needs"]
+        self.assertTrue(needs["system_prompt_omitted"])
+        self.assertIsNone(needs["system_prompt"])
+        self.assertIsNone(needs["eligible_bases"][0]["system_prompt_from_experiment"])
+        page = needs["latest_run"]
+        self.assertEqual(len(page["sessions"]), 2)
+        self.assertEqual(page["failed_cases"], [])
+        self.assertEqual(page["evidence_page"], {"total": 2, "remaining": 2, "next_offset": 0})
+        base = self.api.get(f"{path}/experiments/0/prompt", headers=OWNER).json()
+        self.assertEqual(base["system_prompt"], prompt)
+
+        run_path = f"{path}/experiments/0/runs/1"
+        evidence = self.api.get(run_path, headers=OWNER, params={"replays": "failed", "offset": 0}).json()
+        self.assertEqual(evidence["oversized_replay_id"], first_replay["id"])
+        self.assertEqual(evidence["evidence"], [])
+        self.assertEqual(evidence["evidence_page"], {"total": 2, "remaining": 1, "next_offset": 1})
+        next_page = self.api.get(run_path, headers=OWNER,
+                                 params={"replays": "failed", "offset": evidence["evidence_page"]["next_offset"]}).json()
+        self.assertEqual([row["reply"] for row in next_page["evidence"]], ["reply 1"])
+        self.assertIsNone(next_page["evidence_page"]["next_offset"])
+
+        chunk_path = f"{run_path}/replays/{first_replay['id']}/chunk"
+        read_run = self.enterContext(patch.object(self.store, "get_run", wraps=self.store.get_run))
+        chunks, offset, revision = [], 0, None
+        while offset is not None:
+            query = {"offset": offset, "revision": revision} if revision is not None else {"offset": offset}
+            chunk = self.api.get(chunk_path, headers=OWNER, params=query)
+            self.assertEqual(chunk.status_code, 200, chunk.text[:400])
+            self.assertLess(len(chunk.content), 24_000)
+            data = chunk.json()
+            chunks.append(data["text"])
+            revision = data["revision"]
+            if data["next_offset"] is not None:
+                self.assertEqual(data["next_offset"], offset + len(data["text"]))
+            offset = data["next_offset"]
+        read_run.assert_called_once_with(None, loop_id, 0, 1)
+        original = self.api.get(run_path, headers=OWNER).json()["evidence"][0]
+        self.assertEqual(original["reply"], reply)
+        self.assertEqual(json.loads("".join(chunks)), original)
+        stale = self.api.get(chunk_path, headers=OWNER, params={"offset": 4000, "revision": "0" * 64})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(self.api.get(f"{run_path}/replays/missing/chunk", headers=OWNER).status_code, 404)
+
+    def test_evidence_pages_respect_the_byte_budget_and_requested_row_count(self):
+        for number in range(3, 7):
+            self.kitaru.add_member(f"session-{number}")
+        loop_id = self.started(n=1, k=1, target="1")
+        self.kitaru.finish(self.latest_run(), results={(i, "policy"): [False] for i in range(6)})
+        for session in self.kitaru.sessions.values():
+            session["outputs"] = "x" * 7_000
+        self.status(loop_id)
+        path = f"{LOOPS}/{loop_id}/experiments/0/runs/1"
+        for replays in ("failed", "all"):
+            page = self.api.get(path, headers=OWNER, params={"replays": replays, "offset": 0}).json()
+            self.assertEqual(len(page["evidence"]), 3)
+            self.assertEqual(page["failed_cases"], [])
+            self.assertEqual(page["evidence_page"], {"total": 6, "remaining": 3, "next_offset": 3})
+        small = self.api.get(path, headers=OWNER, params={"replays": "failed", "page_size": 1}).json()
+        self.assertEqual(len(small["evidence"]), 1)
+        self.assertEqual(small["evidence_page"]["next_offset"], 1)
+
+    def test_all_replay_pages_keep_a_large_failure_whole_when_it_fits_once(self):
+        loop_id = self.started(n=1, k=1, target="1")
+        self.finish("fail")
+        first = next(iter(self.kitaru.replays.values()))
+        reply = "x" * 15_000
+        self.kitaru.sessions[first["result_session_id"]]["outputs"] = reply
+        self.status(loop_id)
+        path = f"{LOOPS}/{loop_id}/experiments/0/runs/1"
+        page = self.api.get(path, headers=OWNER, params={"replays": "all", "offset": 0}).json()
+        self.assertIsNone(page["oversized_replay_id"])
+        self.assertEqual(page["evidence"][0]["reply"], reply)
+        self.assertEqual(page["failed_cases"], [])
+        unpaged = self.api.get(path, headers=OWNER).json()
+        self.assertEqual(unpaged["failed_cases"], [unpaged["evidence"][0]])
+
+    def test_a_later_passing_run_does_not_hide_the_previous_failure(self):
+        loop_id = self.started(n=2, k=2, target="1")
+        self.finish("fail")
+        self.status(loop_id)
+        self.finish("pass")
+        needs = self.status(loop_id)["needs"]
+        latest = needs["latest_run"]
+        self.assertEqual((latest["experiment_number"], latest["run_number"]), (0, 1))
+        self.assertEqual([session["result"] for session in latest["sessions"]], ["fail", "pass"])
+        self.assertEqual([row["reply"] for row in latest["failed_cases"]], ["reply 0"])
+
     def test_status_caps_each_preview_and_run_evidence_returns_the_original_values(self):
         loop_id = self.started(n=1, k=1, target="0.9")
         run_id = self.latest_run()
@@ -435,6 +618,8 @@ class PassingTest(StepsTest):
         self.assertEqual(row["input"], replay_input)
         self.assertEqual(row["reply"], reply)
         self.assertEqual(row["evaluations"]["policy@1"]["explanation"], explanation)
+        [original] = needs["latest_run"]["failed_cases"]
+        self.assertEqual(original, row)
 
     def test_a_control_experiment_in_which_each_session_passes_each_run_is_already_passing(self):
         loop_id = self.started()
@@ -524,10 +709,72 @@ class PassingTest(StepsTest):
         self.assertEqual((needs["experiment"], needs["base_experiment"], needs["mean"]), (2, 1, "1.0000"))
         self.assertEqual((needs["system_prompt"], needs["model"]), (prompt, CONTROL_MODEL))
         self.assertEqual(needs["overrides_tried"], [{"system_prompt": prompt[:1200]}])
+        compact = self.api.get(f"{LOOPS}/{loop_id}", headers=OWNER, params={"compact": True}).json()
+        self.assertEqual(compact["needs"]["overrides_tried"], [{"system_prompt_omitted": True}])
         self.assertEqual(self.stored(loop_id)["experiments"][1]["proposed_edit"], {"system_prompt": prompt})
         self.assertEqual([session["group"] for session in needs["sessions"]], ["consistent_pass", "consistent_pass"])
         self.assertEqual(needs["failed_cases"], [])
         self.assertEqual([case["run_number"] for case in needs["passing_cases"]], [1, 1])
+
+    def test_proposer_can_choose_control_and_record_why_even_when_a_candidate_scored_higher(self):
+        loop_id = self.waiting_for_a_change(n=1, k=1, allowed_changes=["model", "system_prompt"],
+                                            allowed_models=["gpt-4.1"])
+        first = self.propose(loop_id, CHANGE | {"base_experiment": 0, "base_rationale": "Start from Control."})
+        self.assertEqual(first.status_code, 201, first.text)
+        for outcome in ("pass", "fail"):
+            self.finish(outcome)
+            self.status(loop_id)
+        needs = self.status(loop_id)["needs"]
+        self.assertEqual(needs["base_experiment"], 1)
+        retry = self.propose(loop_id)
+        self.assertEqual(retry.status_code, 201, retry.text)
+        self.assertEqual(retry.json()["experiment_id"], first.json()["experiment_id"])
+        self.assertEqual([base["experiment_number"] for base in needs["eligible_bases"]], [0, 1])
+        body = {"experiment": 2, "change": "Try a different model", "model": "gpt-4.1", "estimate_usd": "0.15", "base_experiment": 0,
+                "base_rationale": "Keep the original prompt for the model comparison."}
+        reply = self.propose(loop_id, body)
+        self.assertEqual(reply.status_code, 201, reply.text)
+        self.assertEqual(reply.json()["base_rationale"], body["base_rationale"])
+        stored = self.status(loop_id)["experiments"][2]
+        self.assertEqual(stored["base_experiment"], 0)
+        self.assertEqual(stored["base_rationale"], body["base_rationale"])
+        self.assertEqual(stored["override"]["system_prompt"], needs["eligible_bases"][0]["system_prompt"])
+        self.assertEqual(self.propose(loop_id, body).json(), reply.json())
+        retried = self.propose(loop_id, body | {"base_rationale": "Use the Control prompt for comparison."})
+        self.assertEqual(retried.status_code, 201, retried.text)
+        self.assertEqual(retried.json()["experiment_id"], reply.json()["experiment_id"])
+        self.assertEqual(retried.json()["base_rationale"], body["base_rationale"])
+        self.assertEqual(retried.json()["notice"]["differing_fields"], ["base_rationale"])
+        self.assertEqual(self.propose(loop_id, body | {"base_experiment": 1}).status_code, 409)
+        implicit = {key: value for key, value in body.items() if key not in ("base_experiment", "base_rationale")}
+        self.assertEqual(self.propose(loop_id, implicit).status_code, 409)
+
+    def test_retry_can_name_the_original_default_base_without_rewriting_its_rationale(self):
+        loop_id = self.waiting_for_a_change(n=1, k=1)
+        original = self.propose(loop_id)
+        self.assertEqual(original.status_code, 201, original.text)
+        request = CHANGE | {"base_experiment": 0, "base_rationale": "It is the recorded Control prompt."}
+        retried = self.propose(loop_id, request)
+        self.assertEqual(retried.status_code, 201, retried.text)
+        self.assertEqual(retried.json()["experiment_id"], original.json()["experiment_id"])
+        self.assertIsNone(retried.json()["base_rationale"])
+        self.assertEqual(retried.json()["notice"]["differing_fields"], ["base_rationale"])
+        self.assertIsNone(self.status(loop_id)["experiments"][1]["base_rationale"])
+        self.assertEqual(self.propose(loop_id, request | {"base_experiment": 1}).status_code, 409)
+
+    def test_proposer_cannot_select_an_incomplete_experiment_or_omit_the_rationale(self):
+        loop_id = self.waiting_for_a_change(n=1, k=1)
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        for _ in range(2):
+            self.finish("incomplete")
+            self.status(loop_id)
+        body = CHANGE | {"experiment": 2, "system_prompt": "A second prompt."}
+        no_reason = self.propose(loop_id, body | {"base_experiment": 0})
+        self.assertEqual(no_reason.status_code, 422)
+        incomplete = self.propose(loop_id, body | {"base_experiment": 1, "base_rationale": "It had one useful edit."})
+        self.assertEqual(incomplete.status_code, 422)
+        self.assertEqual(incomplete.json()["detail"], "Choose an earlier Experiment with all of its qualification Runs scored.")
+        self.assertEqual(len(self.status(loop_id)["experiments"]), 2)
 
     def test_a_model_outside_the_start_list_is_refused_before_a_run_starts(self):
         allowed_models = ["provider/zeta:2026-12-01", "provider/Alpha-v2"]
@@ -656,6 +903,38 @@ class WhereAnEvaluatorAppliesTest(StepsTest):
         self.assertEqual(((reply["result"]["passed"], reply["result"]["failed"]), reply["failed_cases"]), ((2, 0), []))
         case_1 = reply["evidence"][0]
         self.assertEqual((case_1["passed"], case_1["evaluations"]["tone@1"]["counts"]), (True, False))
+
+    def test_a_failure_page_continues_after_a_later_control_run_removes_an_earlier_failure(self):
+        loop_id = self.started(**TWO_EVALUATORS, target="0.9")
+        self.finish_with(tone_1=[False], policy_2=[False])
+        self.status(loop_id)
+        path = f"{LOOPS}/{loop_id}/experiments/0/runs/1"
+        query = {"page_size": 1, "replays": "failed"}
+        first = self.api.get(path, headers=OWNER, params=query).json()
+        self.assertEqual([row["case"] for row in first["evidence"]], ["Case 1"])
+        self.assertEqual(first["evidence_page"], {"total": 2, "remaining": 1, "next_offset": 1})
+        self.finish_with(tone_1=[None])
+        self.status(loop_id)
+        second = self.api.get(path, headers=OWNER, params=query | {"offset": first["evidence_page"]["next_offset"]}).json()
+        self.assertEqual([row["case"] for row in second["evidence"]], ["Case 2"])
+        self.assertEqual(second["evidence_page"], {"total": 1, "remaining": 0, "next_offset": None})
+
+    def test_replay_chunk_continuations_detect_a_changed_control_verdict(self):
+        loop_id = self.started(**TWO_EVALUATORS, target="0.9")
+        self.finish_with(tone_1=[False])
+        replay = next(iter(self.kitaru.replays.values()))
+        self.kitaru.sessions[replay["result_session_id"]]["outputs"] = "x" * 9000
+        self.status(loop_id)
+        path = f"{LOOPS}/{loop_id}/experiments/0/runs/1/replays/{replay['id']}/chunk"
+        first = self.api.get(path, headers=OWNER).json()
+        self.finish_with(tone_1=[None])
+        self.status(loop_id)
+        continuation = self.api.get(path, headers=OWNER, params={
+            "offset": first["next_offset"], "revision": first["revision"],
+        })
+        self.assertEqual(continuation.status_code, 409)
+        fresh = self.api.get(path, headers=OWNER).json()
+        self.assertNotEqual(fresh["revision"], first["revision"])
 
     def test_needs_change_uses_finalized_control_applicability_to_pick_the_first_failure(self):
         loop_id = self.started(**TWO_EVALUATORS, target="0.9")
@@ -1369,9 +1648,19 @@ class LoopResultTest(StepsTest):
                          ("max_experiments", None, False))
         best = {"experiment": 1, "experiment_id": detail["experiments"][1]["experiment_id"],
                 "override": {"system_prompt": CHANGE["system_prompt"], "model": CONTROL_MODEL}, "change": CHANGE["change"],
-                "mean": "0.6666666666666666666666666667", "runs": 3, "control_mean": "0.5000", "control_runs": 3}
+                "mean": "0.6666666666666666666666666667", "runs": 3, "control_mean": "0.5000", "control_runs": 3,
+                "system_prompt_omitted": False}
         self.assertEqual(detail["best_experiment"], best)
         self.assertEqual(self.report(loop_id)["best_experiment"], best)
+        path = f"{LOOPS}/{loop_id}"
+        compact = self.api.get(path, headers=OWNER, params={"compact": True}).json()
+        self.assertEqual(compact["best_experiment"], best | {
+            "override": {"model": CONTROL_MODEL}, "system_prompt_omitted": True,
+        })
+        self.assertTrue(compact["experiments"][1]["system_prompt_omitted"])
+        self.assertFalse(compact["experiments"][0]["system_prompt_omitted"])
+        prompt = self.api.get(f"{path}/experiments/1/prompt", headers=OWNER).json()
+        self.assertEqual(prompt["system_prompt"], CHANGE["system_prompt"])
         item = self.list_item()
         self.assertEqual((item["control_mean"], item["winner_mean"]), ("0.5000", None))
 
@@ -1635,20 +1924,509 @@ class RunJudgeCostTest(unittest.TestCase):
             "evaluators": [{"evaluator": name, "version": 1, "version_id": name}
                            for name in ("judge", "unknown", "deterministic")],
         }
-        estimate, unknown, evaluated = _run_judge_cost(evidence, state)
+        recorded, estimate, unknown, evaluated, matched, incomplete = _run_judge_cost(evidence, state, {}, {})
+        self.assertEqual(recorded, 0)
         self.assertEqual(unknown, ["unknown@1"])
         self.assertEqual(evaluated, ["deterministic@1", "judge@1", "unknown@1"])
         # One evaluator task can write several named results for a session: the Judge ran once.
         evidence.evaluations.append({"session_id": "replay-result", "evaluator_version_id": "judge"})
-        self.assertEqual(_run_judge_cost(evidence, state), (estimate, ["unknown@1"], evaluated))
+        self.assertEqual(_run_judge_cost(evidence, state, {}, {}), (recorded, estimate, ["unknown@1"], evaluated, matched, incomplete))
         evidence.evaluations.pop()
         with patch("evalve_backend.steps.judge_cost", return_value=Decimal("0.1")) as cost:
-            _run_judge_cost(evidence, state)
+            _run_judge_cost(evidence, state, {}, {})
         self.assertEqual(cost.call_count, 3)
         self.assertGreater(estimate, 0)
 
 
+    def test_unpriced_earlier_attempts_use_fallback_even_with_a_priced_final_attempt(self):
+        task_id = str(uuid4())
+        row = {"session_id": "result", "evaluator_version_id": "judge", "task_id": task_id}
+        evidence = RunEvidence(replays=[{"result_session_id": "result"}], evaluations=[row, row], sessions={})
+        state = {
+            "preflight": {},
+            "evaluators": [{"evaluator": "judge", "version": 1, "version_id": "judge"}],
+        }
+        call = {"provider": "openai", "model": "gpt-4.1", "input_tokens": 25000, "output_tokens": 10000}
+        unpriced = [call | {"model": "unknown-model"}]
+        reports = {(task_id, 1): unpriced, (task_id, 2): unpriced, (task_id, 3): [call]}
+
+        for config, estimated, unknown in (({}, Decimal(0), ["judge@1"]),
+                                           ({"judge_estimate_usd": "0.05"}, Decimal("0.10"), [])):
+            with self.subTest(config=config):
+                self.assertEqual(_run_judge_cost(evidence, state | {"config": config}, reports, {task_id: 3}),
+                                 (Decimal("0.13"), estimated, unknown, ["judge@1"], {UUID(task_id)}, bool(unknown)))
+        # A reported but unpriceable final attempt needs one estimate, just like an absent final report.
+        state["config"] = {"judge_estimate_usd": "0.05"}
+        reports[task_id, 3] = unpriced
+        self.assertEqual(_run_judge_cost(evidence, state, reports, {task_id: 3}),
+                         (Decimal(0), Decimal("0.15"), [], ["judge@1"], {UUID(task_id)}, False))
+
+
 class ModelSpendTest(StepsTest):
+    def test_boolean_and_numeric_settings_keep_separate_verdicts_and_judge_estimates(self):
+        for flag, number in ((False, 0), (True, 1)):
+            with self.subTest(flag=flag):
+                params = {"rules": [{"strict": flag}], "limit": 3}
+                loop_id = self.started(key=str(flag), name=f"Typed params {flag}", n=1, k=1,
+                                       judge_estimate_usd="0.15", judge_models={"policy@1": "unknown-model"},
+                                       evaluators=[{"ref": "policy@1", "params": params}])
+                run_id = self.latest_run()
+                self.finish("fail")
+                passed = next(row for row in self.kitaru.evaluations.values()
+                              if row["experiment_run_id"] == run_id and row["passed"])
+                passed["evaluator_params"] = {"limit": 3, "rules": [{"strict": flag}]}
+                other_id = str(uuid4())
+                self.kitaru.evaluations[other_id] = passed | {
+                    "id": other_id, "task_id": str(uuid4()), "passed": False,
+                    "evaluator_params": {"limit": 3, "rules": [{"strict": number}]},
+                }
+
+                result = self.status(loop_id)["experiments"][0]["runs"][0]["result"]
+                self.assertEqual((result["passed"], result["failed"], Decimal(result["judge_estimate_usd"])),
+                                 (1, 1, Decimal("0.30")))
+
+    def test_submitted_evaluator_params_match_verdicts_and_keep_unreported_judge_cost_in_the_budget(self):
+        params = {"optional": None, "rules": [None, {"strict": False, "threshold": None}]}
+        loop_id = self.started(n=2, k=1, budget_usd="0.65", control_estimate_usd="0.10",
+                               judge_estimate_usd="0.15", judge_models={"policy@1": "unknown-model"},
+                               evaluators=[{"ref": "policy@1", "params": params}])
+        self.finish("fail", cost="0.005")
+        passed = next(row for row in self.kitaru.evaluations.values() if row["passed"])
+        self.assertEqual(passed["evaluator_params"], {"rules": [None, {"strict": False}]})
+        self.kitaru.evaluations["other-settings"] = passed | {
+            "id": "other-settings", "task_id": str(uuid4()), "passed": False,
+            "evaluator_params": {"rules": [None, {"strict": True}]},
+        }
+
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual((result["outcome"], result["passed"], result["failed"]), ("complete", 1, 1))
+        self.assertEqual(Decimal(result["judge_estimate_usd"]), Decimal("0.30"))
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.31"))
+        self.assertEqual(detail["outcome"], "budget_reached")
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
+    def test_zero_token_judge_reports_keep_the_estimate_and_stop_the_next_run(self):
+        loop_id = self.started(n=2, k=1, budget_usd="0.65", control_estimate_usd="0.10",
+                               judge_estimate_usd="0.15", judge_models={"policy@1": "unknown-model"})
+        self.finish("fail", cost="0.005")
+        call = {"call_id": "empty-usage", "provider": "openai", "model": "gpt-4.1",
+                "input_tokens": 0, "output_tokens": 0}
+        for verdict in self.kitaru.evaluations.values():
+            task_id = str(uuid4())
+            verdict["task_id"] = task_id
+            self.kitaru.tasks[task_id] = {"id": task_id, "kind": "evaluator", "attempt": 1}
+            credential = fake_task_credential(task_id, 1)
+            self.kitaru.task_credentials[credential] = task_id
+            reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": [call]},
+                                  headers={"Authorization": credential})
+            self.assertEqual(reply.status_code, 204, reply.text)
+
+        detail = self.status(loop_id)
+        self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), Decimal(0))
+        self.assertEqual(Decimal(detail["spend"]["judge_estimate_usd"]), Decimal("0.30"))
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.31"))
+        self.assertEqual(detail["outcome"], "budget_reached")
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
+    def test_cache_write_lifetime_changes_whether_the_next_run_fits_the_budget(self):
+        for hourly, expected_cost, expected_runs in ((0, "0.390", 2), (100000, "0.615", 1)):
+            with self.subTest(hourly=hourly):
+                loop_id = self.started(key=str(hourly), name=f"Cache writes {hourly}", n=2, k=1,
+                                       budget_usd="1.00", control_estimate_usd="0.10")
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, "fail", cost="0.005")
+                verdict = next(row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id)
+                task_id = str(uuid4())
+                verdict["task_id"] = task_id
+                self.kitaru.tasks[task_id] = {"id": task_id, "kind": "evaluator", "attempt": 1}
+                credential = fake_task_credential(task_id, 1)
+                self.kitaru.task_credentials[credential] = task_id
+                call = {"call_id": "sonnet", "provider": "anthropic", "model": "claude-sonnet-4-5",
+                        "input_tokens": 100000, "cache_write_input_tokens": 100000, "output_tokens": 1000}
+                if hourly:
+                    call["cache_write_1h_input_tokens"] = hourly
+                reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": [call]},
+                                      headers={"Authorization": credential})
+                self.assertEqual(reply.status_code, 204, reply.text)
+                detail = self.status(loop_id)
+                self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), Decimal(expected_cost))
+                self.assertEqual(detail["runs"]["used"], expected_runs)
+                if hourly:
+                    self.assertEqual(detail["outcome"], "budget_reached")
+
+    def test_requeued_judges_use_each_calls_rate_with_and_without_a_verdict(self):
+        loop_id = self.started(n=1, k=1)
+        self.kitaru.finish(self.latest_run(), results={(1, "policy"): []})
+        before, after = "2026-03-12T23:59:00Z", "2026-03-13T00:01:00Z"
+        [verdict] = self.kitaru.evaluations.values()
+        verdict["created"] = after
+        call = {"call_id": "opus", "provider": "vertex", "model": "claude-opus-4-6",
+                "input_tokens": 300000, "output_tokens": 1000}
+        for old_id, task in list(self.kitaru.tasks.items()):
+            if task["kind"] != "evaluator":
+                continue
+            task_id = str(uuid4())
+            del self.kitaru.tasks[old_id]
+            task.update(id=task_id, updated=after)
+            self.kitaru.tasks[task_id] = task
+            if task["status"] == "completed":
+                verdict["task_id"] = task_id
+            for attempt, timestamp in enumerate((before, after), start=1):
+                task["attempt"] = attempt
+                credential = fake_task_credential(task_id, attempt)
+                self.kitaru.task_credentials[credential] = task_id
+                response = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage",
+                                         json={"calls": [call | {"started_at": timestamp}]},
+                                         headers={"Authorization": credential})
+                self.assertEqual(response.status_code, 204, response.text)
+        result = self.status(loop_id)["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertEqual(Decimal(result["judge_recorded_usd"]), 2 * (Decimal("3.0375") + Decimal("1.525")))
+
+    def test_collection_charges_requeued_attempts_and_estimates_an_unmetered_final_attempt(self):
+        loop_id = self.started(judge_models={"policy@1": "gpt-4.1"})
+        self.kitaru.finish(self.latest_run(), "pass", cost="0.02", results={(0, "policy"): [True, None]})
+        first, second, third = self.kitaru.evaluations.values()
+        self.assertEqual(first["session_id"], second["session_id"])
+        task_id, other_task_id = str(uuid4()), str(uuid4())
+        first["task_id"] = second["task_id"] = task_id
+        third["task_id"] = other_task_id
+        self.kitaru.tasks[task_id] = {"id": task_id, "kind": "evaluator", "attempt": 1}
+        first_credential = fake_task_credential(task_id, 1)
+        self.kitaru.task_credentials[first_credential] = task_id
+        usage = {"call_id": "call-1", "provider": "openai", "model": "gpt-4.1",
+                 "input_tokens": 10, "cached_input_tokens": 2, "output_tokens": 3}
+        reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": [usage]},
+                              headers={"Authorization": first_credential})
+        self.assertEqual(reply.status_code, 204)
+        self.kitaru.tasks[task_id]["attempt"] = 2
+        credential = fake_task_credential(task_id, 2)
+        self.kitaru.task_credentials[credential] = task_id
+        calls = [usage | {"call_id": f"call-{index}"} for index in (2, 3)]
+        for _ in range(2):
+            reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": calls},
+                                  headers={"Authorization": credential})
+            self.assertEqual(reply.status_code, 204)
+        self.kitaru.tasks[other_task_id] = {"id": other_task_id, "kind": "evaluator", "attempt": 2}
+        other_credential = fake_task_credential(other_task_id, 2)
+        self.kitaru.task_credentials[other_credential] = other_task_id
+        self.store.record_judge_usage(UUID(other_task_id), 1, calls)
+        incomplete = [usage, {"call_id": "call-2", "provider": "openai"}]
+        reply = self.api.post(f"/evalve/v1/evaluator-tasks/{other_task_id}/usage", json={"calls": incomplete},
+                              headers={"Authorization": other_credential})
+        self.assertEqual(reply.status_code, 422)
+        self.store.record_judge_usage(uuid4(), 1, [usage])
+        detail = self.status(loop_id)
+        run = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(run["passed"], 2)
+        # One historical call and two final calls for the first task, plus two historical calls for the second.
+        metered = Decimal("0.000205")
+        estimated = judge_cost({}, {"ref": "policy@1", "provider": None}, None,
+                               {"judge_models": {"policy@1": "gpt-4.1"}})
+        self.assertEqual(Decimal(run["judge_recorded_usd"]), metered)
+        self.assertEqual(Decimal(run["judge_estimate_usd"]), estimated)
+        self.assertEqual(Decimal(run["recorded_cost_usd"]), Decimal("0.04") + metered)
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.04") + metered + estimated)
+        self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), metered)
+
+    def test_an_entirely_unpriced_report_uses_the_run_estimate_for_the_budget(self):
+        loop_id = self.started(n=2, k=1, budget_usd="0.15", control_estimate_usd="0.10")
+        self.finish("fail", cost="0.005")
+        verdict = next(iter(self.kitaru.evaluations.values()))
+        task_id = uuid4()
+        verdict["task_id"] = str(task_id)
+        self.kitaru.tasks[str(task_id)] = {"id": str(task_id), "kind": "evaluator", "attempt": 1}
+        self.store.record_judge_usage(task_id, 1, [{
+            "call_id": "unpriced", "provider": "openai", "model": "unknown-model",
+            "input_tokens": 1000, "output_tokens": 100,
+        }])
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["outcome"], "complete")
+        self.assertEqual(result["judge_cost_unknown"], ["policy@1"])
+        self.assertTrue(result["cost_incomplete"])
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.10"))
+        self.assertEqual(detail["outcome"], "budget_reached")
+        self.assertEqual(detail["runs"]["used"], 1)
+
+    def test_mixed_price_judge_reports_keep_known_spend_and_only_add_the_estimate_gap(self):
+        for with_verdict, estimate, top_up in ((True, "0.03", "0"), (False, "0.18", "0.05"),
+                                               (True, None, "0"), (False, None, "0")):
+            with self.subTest(with_verdict=with_verdict, estimate=estimate):
+                name = f"mixed-{with_verdict}-{estimate}"
+                loop_id = self.started(key=name, name=name, n=1, k=1, target="1",
+                                       judge_estimate_usd=estimate, control_estimate_usd="0.20")
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, cost="0.04", results={(0, "policy"): [True] if with_verdict else []})
+                jobs = [key for key, job in self.kitaru.jobs.items() if job["experiment_run_id"] == run_id]
+                task = next(row for row in self.kitaru.tasks.values()
+                            if row["job_id"] == jobs[0] and row["kind"] == "evaluator")
+                replay = next(row for row in self.kitaru.replays.values() if row["experiment_run_id"] == run_id)
+                verdicts = [row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id]
+                task_id = str(uuid4())
+                self.kitaru.tasks[task_id] = task | {
+                    "id": task_id, "plugin_version_id": verdicts[-1]["evaluator_version_id"],
+                    "input_session_id": replay["result_session_id"],
+                }
+                if with_verdict:
+                    verdicts[0]["task_id"] = task_id
+                call = {"call_id": "priced", "provider": "openai", "model": "gpt-4.1",
+                        "input_tokens": 25000, "output_tokens": 10000}
+                unpriced = call | {"call_id": "unpriced", "model": "unknown-model"}
+                calls = [call, unpriced] if with_verdict else [unpriced, call]
+                self.store.record_judge_usage(UUID(task_id), 1, calls)
+
+                detail = self.status(loop_id)
+                result = detail["experiments"][0]["runs"][0]["result"]
+                self.assertEqual(result["outcome"], "complete" if with_verdict else "incomplete")
+                self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("0.13"))
+                self.assertEqual(Decimal(result["judge_estimate_usd"]), Decimal(top_up))
+                self.assertTrue(result["cost_incomplete"])
+                self.assertEqual(result["judge_cost_unknown"], ["policy@1"] if estimate is None else [])
+                self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.21") + Decimal(top_up))
+
+    def test_incomplete_run_charges_a_reported_evaluator_task_without_a_verdict(self):
+        loop_id = self.started(n=1, k=1, judge_models={"policy@1": "gpt-4.1"})
+        self.kitaru.finish(self.latest_run(), results={(0, "policy"): [], (1, "policy"): [True]})
+        failed_id, task = next((key, task) for key, task in self.kitaru.tasks.items()
+                               if task["kind"] == "evaluator" and task["status"] == "failed")
+        task_id = str(uuid4())
+        del self.kitaru.tasks[failed_id]
+        self.kitaru.tasks[task_id] = task | {"id": task_id, "status": "running"}
+        credential = fake_task_credential(task_id, 1)
+        self.kitaru.task_credentials[credential] = task_id
+        usage = {"call_id": "failed-task-call", "provider": "openai", "model": "gpt-4.1",
+                 "input_tokens": 25000, "output_tokens": 10000}
+        reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": [usage]},
+                              headers={"Authorization": credential})
+        self.assertEqual(reply.status_code, 204, reply.text)
+        self.kitaru.tasks[task_id]["status"] = "failed"
+        completed_id, completed = next((key, row) for key, row in self.kitaru.tasks.items()
+                                       if row["kind"] == "evaluator" and row["status"] == "completed")
+        completed_task = str(uuid4())
+        del self.kitaru.tasks[completed_id]
+        self.kitaru.tasks[completed_task] = completed | {"id": completed_task}
+        [verdict] = self.kitaru.evaluations.values()
+        verdict["task_id"] = completed_task
+        self.store.record_judge_usage(UUID(completed_task), 1, [usage | {"call_id": "completed-task-call"}])
+        other_task = str(uuid4())
+        self.kitaru.tasks[other_task] = task | {"id": other_task, "job_id": "another-run"}
+        self.store.record_judge_usage(UUID(other_task), 1, [usage])
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("0.26"))
+        self.assertEqual(Decimal(result["recorded_cost_usd"]), Decimal("0.34"))
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.34"))
+
+    def test_complete_run_charges_run_owned_reports_even_when_their_verdicts_do_not_match(self):
+        loop_id = self.started(n=1, k=1, target="1")
+        run_id = self.latest_run()
+        self.finish("pass", cost="0.04")
+        verdict = next(iter(self.kitaru.evaluations.values()))
+        owned_task = next(task for task in self.kitaru.tasks.values() if task["kind"] == "evaluator")
+        usage = {"call_id": "paid-call", "provider": "openai", "model": "gpt-4.1",
+                 "input_tokens": 25000, "output_tokens": 10000}
+        for suffix, fields, task in (
+            ("matched", {}, owned_task),
+            ("superseded", {"session_id": "superseded"}, owned_task),
+            ("wrong-params", {"evaluator_params": {"strict": False}}, owned_task),
+            ("foreign", {"evaluator_version_id": "another-version"}, owned_task | {"job_id": "another-run"}),
+        ):
+            task_id = str(uuid4())
+            row_id = f"evaluation-{suffix}"
+            self.kitaru.evaluations[row_id] = verdict | {"id": row_id, "task_id": task_id} | fields
+            self.kitaru.tasks[task_id] = task | {"id": task_id}
+            self.store.record_judge_usage(UUID(task_id), 1, [usage])
+
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(detail["outcome"], "already_passing")
+        self.assertEqual(result["passed"], 2)
+        self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("0.39"))
+        self.assertEqual(Decimal(result["recorded_cost_usd"]), Decimal("0.47"))
+        self.assertTrue(result["cost_incomplete"])
+
+    def test_unattributed_usage_on_an_incomplete_run_keeps_the_conservative_charge(self):
+        for field, value, unknown in (
+            ("plugin_version_id", "unknown-version", []),
+            ("input_session_id", "unknown-session", ["policy@1"]),
+        ):
+            with self.subTest(field=field):
+                loop_id = self.started(key=field, name=field, n=1, k=1, control_estimate_usd="0.20")
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, results={(0, "policy"): []})
+                jobs = {key for key, job in self.kitaru.jobs.items() if job["experiment_run_id"] == run_id}
+                failed_task = next(task for task in self.kitaru.tasks.values()
+                                   if task["job_id"] in jobs and task["kind"] == "evaluator" and task["status"] == "failed")
+                verdict = next(row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id)
+                replay = next(row for row in self.kitaru.replays.values()
+                              if row["experiment_run_id"] == run_id and row["status"] == "failed")
+                task_id = str(uuid4())
+                self.kitaru.tasks[task_id] = failed_task | {
+                    "id": task_id, "plugin_version_id": verdict["evaluator_version_id"],
+                    "input_session_id": replay["result_session_id"], field: value,
+                }
+                self.store.record_judge_usage(UUID(task_id), 1, [{
+                    "call_id": "unpriced", "provider": "openai", "model": "unknown-model",
+                    "input_tokens": 10, "output_tokens": 1,
+                }])
+
+                detail = self.status(loop_id)
+                result = detail["experiments"][0]["runs"][0]["result"]
+                self.assertTrue(result["cost_incomplete"])
+                self.assertEqual(result["judge_cost_unknown"], unknown)
+                self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.20"))
+
+    def test_unpriced_report_without_a_verdict_gets_an_estimate_or_warning(self):
+        for config, estimate, unknown in (({}, Decimal(0), ["policy@1"]),
+                                          ({"judge_estimate_usd": "0.03"}, Decimal("0.03"), [])):
+            with self.subTest(config=config):
+                loop_id = self.started(key=f"unpriced-{estimate}", name=f"Unpriced {estimate}", n=1, k=1, **config)
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, results={(0, "policy"): []})
+                jobs = {key for key, job in self.kitaru.jobs.items() if job["experiment_run_id"] == run_id}
+                failed_id, task = next(
+                    (key, task) for key, task in self.kitaru.tasks.items()
+                    if task["job_id"] in jobs and task["kind"] == "evaluator" and task["status"] == "failed"
+                )
+                replay = next(row for row in self.kitaru.replays.values()
+                              if row["experiment_run_id"] == run_id and row["status"] == "failed")
+                verdict = next(row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id)
+                task_id = uuid4()
+                del self.kitaru.tasks[failed_id]
+                self.kitaru.tasks[str(task_id)] = task | {
+                    "id": str(task_id), "plugin_version_id": verdict["evaluator_version_id"],
+                    "input_session_id": replay["result_session_id"],
+                }
+                self.store.record_judge_usage(task_id, 1, [{
+                    "call_id": "unpriced-call", "provider": "openai", "model": "unknown-model",
+                    "input_tokens": 10, "output_tokens": 1,
+                }])
+                detail = self.status(loop_id)
+                result = detail["experiments"][0]["runs"][0]["result"]
+                self.assertEqual(result["outcome"], "incomplete")
+                self.assertEqual(Decimal(result["judge_estimate_usd"]), estimate)
+                self.assertEqual(result["judge_cost_unknown"], unknown)
+                self.assertEqual(detail["spend"]["judge_cost_unknown"], unknown)
+
+    def test_unavailable_metering_attempts_still_collect_the_verdict_with_an_estimate(self):
+        for fault in ("refused", "malformed_row", "malformed_page"):
+            with self.subTest(fault=fault):
+                loop_id = self.started(key=fault, n=1, k=1, target="1", judge_estimate_usd="0.03",
+                                       control_estimate_usd="0.20")
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, cost="0.04")
+                row = next(row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id)
+                task_id = uuid4()
+                row["task_id"] = str(task_id)
+                task = {"id": str(task_id), "kind": "evaluator"}
+                if fault != "malformed_row":
+                    task["attempt"] = 1
+                if fault == "refused":
+                    self.kitaru.fail("GET", "/api/v1/tasks", 422)
+                elif fault == "malformed_page":
+                    self.kitaru.answer_once("GET", "/api/v1/tasks", httpx.Response(200, json={}))
+                self.kitaru.tasks[str(task_id)] = task
+                usage = {"call_id": "paid-call", "provider": "openai", "model": "gpt-4.1",
+                         "input_tokens": 25000, "output_tokens": 10000}
+                self.store.record_judge_usage(task_id, 1, [usage])
+                detail = self.status(loop_id)
+                result = detail["experiments"][0]["runs"][0]["result"]
+                self.assertEqual(detail["outcome"], "already_passing")
+                self.assertEqual(result["outcome"], "complete")
+                self.assertEqual(Decimal(result["judge_estimate_usd"]), Decimal("0.03"))
+                self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal(0))
+                self.assertTrue(result["cost_incomplete"])
+                self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.20"))
+
+    def test_missing_judge_task_keeps_confirmed_spend_and_uses_the_conservative_run_charge(self):
+        loop_id = self.started(n=1, k=1, target="1", judge_estimate_usd="0.03", control_estimate_usd="0.25")
+        self.finish("pass", cost="0.04")
+        confirmed, missing = self.kitaru.evaluations.values()
+        usage = {"call_id": "paid-call", "provider": "openai", "model": "gpt-4.1",
+                 "input_tokens": 25000, "output_tokens": 10000}
+        for row in (confirmed, missing):
+            task_id = uuid4()
+            row["task_id"] = str(task_id)
+            self.store.record_judge_usage(task_id, 1, [usage])
+        self.kitaru.tasks[confirmed["task_id"]] = {"id": confirmed["task_id"], "kind": "evaluator", "attempt": 1}
+
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(detail["outcome"], "already_passing")
+        self.assertEqual(result["outcome"], "complete")
+        self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("0.13"))
+        self.assertEqual(Decimal(result["judge_estimate_usd"]), Decimal("0.03"))
+        self.assertTrue(result["cost_incomplete"])
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.25"))
+
+    def test_a_malformed_sibling_task_preserves_confirmed_spend_and_stops_the_next_run(self):
+        for with_verdict in (True, False):
+            with self.subTest(with_verdict=with_verdict):
+                loop_id = self.started(key=str(with_verdict), name=f"Mixed tasks {with_verdict}", n=2, k=1,
+                                       budget_usd="0.30", control_estimate_usd="0.10", judge_estimate_usd="0.03")
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, cost="0.005", results={(0, "policy"): [False] if with_verdict else []})
+                job = next(job for job in self.kitaru.jobs.values() if job["experiment_run_id"] == run_id)
+                valid = {"id": str(uuid4()), "kind": "evaluator", "attempt": 1, "job_id": job["id"]}
+                malformed = valid | {"id": str(uuid4()), "attempt": None}
+                usage = {"call_id": "paid", "provider": "openai", "model": "gpt-4.1",
+                         "input_tokens": 250000, "output_tokens": 100000}
+                self.store.record_judge_usage(UUID(valid["id"]), 1, [usage])
+                if with_verdict:
+                    rows = [row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id]
+                    rows[0]["task_id"], rows[1]["task_id"] = valid["id"], malformed["id"]
+                    self.store.record_judge_usage(UUID(malformed["id"]), 1, [usage])
+                self.kitaru.answer_once("GET", "/api/v1/tasks", httpx.Response(200, json={"items": [malformed, valid]}))
+
+                detail = self.status(loop_id)
+                self.assertEqual(detail["outcome"], "budget_reached")
+                self.assertEqual(detail["runs"]["used"], 1)
+                result = detail["experiments"][0]["runs"][0]["result"]
+                self.assertTrue(result["cost_incomplete"])
+                self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("1.30"))
+                if with_verdict:
+                    self.assertEqual(Decimal(result["judge_estimate_usd"]), Decimal("0.03"))
+
+    def test_a_temporary_task_lookup_failure_retries_collection_before_another_run_can_start(self):
+        for with_verdict in (True, False):
+            with self.subTest(with_verdict=with_verdict):
+                loop_id = self.started(key=str(with_verdict), name=f"Retry {with_verdict}", n=2, k=1,
+                                       budget_usd="0.30", control_estimate_usd="0.10")
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, cost="0.005", results={(0, "policy"): [False] if with_verdict else []})
+                job = next(job for job in self.kitaru.jobs.values() if job["experiment_run_id"] == run_id)
+                task = next(task for task in self.kitaru.tasks.values()
+                            if task["job_id"] == job["id"] and task["kind"] == "evaluator")
+                task_id = uuid4()
+                self.kitaru.tasks[str(task_id)] = task | {"id": str(task_id)}
+                if with_verdict:
+                    verdict = next(row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id)
+                    verdict["task_id"] = str(task_id)
+                self.store.record_judge_usage(task_id, 1, [{
+                    "call_id": "paid", "provider": "openai", "model": "gpt-4.1",
+                    "input_tokens": 250000, "output_tokens": 100000,
+                }])
+                self.kitaru.fail("GET", "/api/v1/tasks", 503)
+                self.assertEqual(self.api.get(f"{LOOPS}/{loop_id}", headers=OWNER).status_code, 503)
+                self.assertEqual(self.outcomes(loop_id), [[None]])
+                detail = self.status(loop_id)
+                self.assertEqual(detail["outcome"], "budget_reached")
+                self.assertEqual(detail["runs"]["used"], 1)
+                self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), Decimal("1.30"))
+
+    def test_refused_evaluator_task_history_keeps_the_conservative_run_charge(self):
+        loop_id = self.started(n=1, k=1)
+        self.kitaru.finish(self.latest_run(), cost="0.01", results={(0, "policy"): []})
+        self.kitaru.fail("GET", "/api/v1/tasks", 422)
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertTrue(result["cost_incomplete"])
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.10"))
+
     def test_unknown_judge_warns_at_start_and_after_collection(self):
         warning = ("Judge cost is not included for evaluator policy@1: its model or price is unknown. "
                    "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop.")
@@ -1690,6 +2468,27 @@ class ModelSpendTest(StepsTest):
         self.assertEqual(detail["spend"]["judge_cost_unknown"], [])
         # Preflight could not price policy@1, but the collected Run could: no warning is left.
         self.assertFalse([warning for warning in detail["warnings"] if warning.startswith("Judge cost is not included")])
+
+    def test_priced_reports_clear_a_judges_preflight_warning_even_without_verdicts(self):
+        loop_id = self.started(n=1, k=1, judge_models={"policy@1": "unknown-model"})
+        self.assertIn("policy@1", self.stored(loop_id)["preflight"]["judge_cost_unknown"])
+        self.kitaru.finish(self.latest_run(), results={(0, "policy"): [], (1, "policy"): []})
+        for old_id, task in list(self.kitaru.tasks.items()):
+            if task["kind"] == "evaluator":
+                task_id = uuid4()
+                del self.kitaru.tasks[old_id]
+                self.kitaru.tasks[str(task_id)] = task | {
+                    "id": str(task_id), "plugin_version_id": self.kitaru.evaluator_versions[EVALUATOR_ID, 1]["id"],
+                }
+                self.store.record_judge_usage(task_id, 1, [{
+                    "call_id": "priced", "provider": "openai", "model": "gpt-4.1",
+                    "input_tokens": 25000, "output_tokens": 10000,
+                }])
+        detail = self.status(loop_id)
+        self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["outcome"], "incomplete")
+        self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), Decimal("0.26"))
+        self.assertEqual(detail["spend"]["judge_cost_unknown"], [])
+        self.assertFalse(any(w.startswith("Judge cost is not included") for w in detail["warnings"]))
 
     def test_a_judge_that_wrote_no_result_keeps_its_preflight_warning(self):
         # Both Judges are unknown at Preflight. After the refresh, tone@1 is priced, but policy@1 failed before

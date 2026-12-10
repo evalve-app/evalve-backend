@@ -252,6 +252,12 @@
             "description": "The complete Runs behind `mean`.",
             "title": "Runs",
             "type": "integer"
+          },
+          "system_prompt_omitted": {
+            "default": false,
+            "description": "Compact status omitted the system prompt from override.",
+            "title": "System Prompt Omitted",
+            "type": "boolean"
           }
         },
         "required": [
@@ -840,6 +846,37 @@
         "title": "Evaluator",
         "type": "object"
       },
+      "EvidencePage": {
+        "properties": {
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Position in the Run's full Replay order for the next page.",
+            "title": "Next Offset"
+          },
+          "remaining": {
+            "title": "Remaining",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "remaining",
+          "next_offset"
+        ],
+        "title": "EvidencePage",
+        "type": "object"
+      },
       "ExperimentAccepted": {
         "properties": {
           "base_experiment": {
@@ -854,6 +891,17 @@
             "description": "The base's Loop-local Experiment number. Zero refers to Control.",
             "title": "Base Experiment"
           },
+          "base_rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Rationale"
+          },
           "experiment_id": {
             "title": "Experiment Id",
             "type": "string"
@@ -867,7 +915,7 @@
                 "type": "null"
               }
             ],
-            "description": "Present when a repeated proposal supplies a different summary or estimate."
+            "description": "Present when a repeated proposal supplies a different summary, estimate, or base rationale."
           },
           "warnings": {
             "description": "Warnings to show the person: each names a live worker outside this Loop that can take its tasks (sc-578). The Loop continues. Empty when there is none, when the Loop has ended, when the executor is not `fargate`, or when the worker list could not be read.",
@@ -891,7 +939,8 @@
             "items": {
               "enum": [
                 "change",
-                "estimate_usd"
+                "estimate_usd",
+                "base_rationale"
               ],
               "type": "string"
             },
@@ -1018,6 +1067,18 @@
             "description": "The base's Loop-local Experiment number. Zero refers to Control, which has no base.",
             "title": "Base Experiment"
           },
+          "base_rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the proposer chose this base.",
+            "title": "Base Rationale"
+          },
           "change": {
             "title": "Change",
             "type": "string"
@@ -1100,6 +1161,12 @@
             "description": "The single prompt or model edit proposed for this Experiment. Null for Control or legacy Experiments.",
             "title": "Proposed Edit"
           },
+          "proposed_system_prompt_omitted": {
+            "default": false,
+            "description": "Compact status omitted the proposed system prompt for this Experiment.",
+            "title": "Proposed System Prompt Omitted",
+            "type": "boolean"
+          },
           "removed_evaluators": {
             "description": "Only for the Control Experiment: each evaluator that applies to no session, with the reason. The list can grow while the Control Experiment runs, and it is kept when the Loop ends there. The Loop removes these evaluators from its settings only when it goes on after the Control Experiment: then they do not run in later Runs.",
             "items": {
@@ -1135,6 +1202,12 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "system_prompt_omitted": {
+            "default": false,
+            "description": "Compact status omitted the system prompt from override.",
+            "title": "System Prompt Omitted",
+            "type": "boolean"
           },
           "worse_sessions": {
             "anyOf": [
@@ -1322,6 +1395,111 @@
         "type": "object"
       },
       "JsonValue": {},
+      "JudgeCallUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_write_1h_input_tokens": {
+            "default": 0,
+            "description": "Subset of cache_write_input_tokens written with a one-hour lifetime.",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Cache Write 1H Input Tokens",
+            "type": "integer"
+          },
+          "cache_write_input_tokens": {
+            "default": 0,
+            "description": "Total input tokens written to the provider cache, including one-hour writes.",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Cache Write Input Tokens",
+            "type": "integer"
+          },
+          "cached_input_tokens": {
+            "default": 0,
+            "description": "Input tokens read from the provider cache.",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Cached Input Tokens",
+            "type": "integer"
+          },
+          "call_id": {
+            "description": "A stable provider response ID or another ID unique to this call.",
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "input_tokens": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+            "title": "Model",
+            "type": "string"
+          },
+          "output_tokens": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "provider": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time the provider call started, including its UTC offset.",
+            "title": "Started At"
+          }
+        },
+        "required": [
+          "call_id",
+          "provider",
+          "model",
+          "input_tokens",
+          "output_tokens"
+        ],
+        "title": "JudgeCallUsage",
+        "type": "object"
+      },
+      "JudgeUsageReport": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "description": "Usage for every call made by the evaluator task.",
+            "items": {
+              "$ref": "#/components/schemas/JudgeCallUsage"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Calls",
+            "type": "array"
+          }
+        },
+        "required": [
+          "calls"
+        ],
+        "title": "JudgeUsageReport",
+        "type": "object"
+      },
       "LoopDetail": {
         "properties": {
           "agent_id": {
@@ -2675,6 +2853,14 @@
             "title": "Base Experiment",
             "type": "integer"
           },
+          "eligible_bases": {
+            "description": "Eligible Experiments and their exact prompts when included. Verdicts are in experiments[].runs.",
+            "items": {
+              "$ref": "#/components/schemas/ProposalBase"
+            },
+            "title": "Eligible Bases",
+            "type": "array"
+          },
           "experiment": {
             "title": "Experiment",
             "type": "integer"
@@ -2697,6 +2883,16 @@
               }
             ],
             "title": "Idle Deadline"
+          },
+          "latest_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProposalRunEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "mean": {
             "anyOf": [
@@ -2722,18 +2918,9 @@
             "title": "Model"
           },
           "overrides_tried": {
-            "description": "Previously tried edits. System prompts are capped at 1,200 characters.",
+            "description": "Previously tried edits in Experiment order, starting at Experiment 1. Full status caps prompt previews at 1,200 characters. Compact status marks an omitted prompt with system_prompt_omitted.",
             "items": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "propertyNames": {
-                "enum": [
-                  "system_prompt",
-                  "model"
-                ]
-              },
-              "type": "object"
+              "$ref": "#/components/schemas/TriedOverride"
             },
             "title": "Overrides Tried",
             "type": "array"
@@ -2761,8 +2948,13 @@
                 "type": "null"
               }
             ],
-            "description": "The exact system prompt of the base Experiment, without a preview limit.",
+            "description": "The exact system prompt of the recommended base when included.",
             "title": "System Prompt"
+          },
+          "system_prompt_omitted": {
+            "default": false,
+            "title": "System Prompt Omitted",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2777,14 +2969,137 @@
           "overrides_tried",
           "failed_cases",
           "passing_cases",
-          "idle_deadline"
+          "idle_deadline",
+          "eligible_bases"
         ],
         "title": "NeedsChange",
+        "type": "object"
+      },
+      "ProposalBase": {
+        "properties": {
+          "experiment_number": {
+            "title": "Experiment Number",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "system_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Prompt"
+          },
+          "system_prompt_from_experiment": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Experiment whose identical prompt is included elsewhere in this status reply.",
+            "title": "System Prompt From Experiment"
+          },
+          "system_prompt_omitted": {
+            "default": false,
+            "title": "System Prompt Omitted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "experiment_number",
+          "system_prompt",
+          "model"
+        ],
+        "title": "ProposalBase",
+        "type": "object"
+      },
+      "ProposalRunEvidence": {
+        "properties": {
+          "evidence_page": {
+            "$ref": "#/components/schemas/EvidencePage"
+          },
+          "experiment_number": {
+            "title": "Experiment Number",
+            "type": "integer"
+          },
+          "failed_cases": {
+            "items": {
+              "$ref": "#/components/schemas/ReplayEvidence"
+            },
+            "title": "Failed Cases",
+            "type": "array"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "run_number": {
+            "title": "Run Number",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/RunSession"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "experiment_number",
+          "run_number",
+          "run_id",
+          "sessions",
+          "failed_cases",
+          "evidence_page"
+        ],
+        "title": "ProposalRunEvidence",
         "type": "object"
       },
       "ProposeExperiment": {
         "additionalProperties": false,
         "properties": {
+          "base_experiment": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Experiment"
+          },
+          "base_rationale": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Rationale"
+          },
           "change": {
             "minLength": 1,
             "title": "Change",
@@ -2905,6 +3220,53 @@
           "reason"
         ],
         "title": "RemovedEvaluator",
+        "type": "object"
+      },
+      "ReplayChunk": {
+        "properties": {
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "replay_id": {
+            "title": "Replay Id",
+            "type": "string"
+          },
+          "revision": {
+            "description": "Pass this revision with every continuation offset.",
+            "title": "Revision",
+            "type": "string"
+          },
+          "text": {
+            "description": "Concatenate chunks in offset order to reconstruct the Replay JSON.",
+            "title": "Text",
+            "type": "string"
+          },
+          "total_characters": {
+            "title": "Total Characters",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "replay_id",
+          "offset",
+          "text",
+          "revision",
+          "total_characters",
+          "next_offset"
+        ],
+        "title": "ReplayChunk",
         "type": "object"
       },
       "ReplayEvidence": {
@@ -3114,16 +3476,32 @@
             ],
             "title": "Evidence"
           },
+          "evidence_page": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidencePage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "experiment_number": {
             "title": "Experiment Number",
             "type": "integer"
           },
           "failed_cases": {
+            "description": "Failed Replays in an unpaged response. In paged responses the Replay rows are in evidence.",
             "items": {
               "$ref": "#/components/schemas/ReplayEvidence"
             },
             "title": "Failed Cases",
             "type": "array"
+          },
+          "failed_count": {
+            "description": "Total failed Replays in the Run, across all pages.",
+            "title": "Failed Count",
+            "type": "integer"
           },
           "loop_id": {
             "title": "Loop Id",
@@ -3132,6 +3510,18 @@
           "number": {
             "title": "Number",
             "type": "integer"
+          },
+          "oversized_replay_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replay at this page's offset that must be read through the Replay chunk route.",
+            "title": "Oversized Replay Id"
           },
           "result": {
             "anyOf": [
@@ -3172,6 +3562,7 @@
           "loop_id",
           "experiment_number",
           "evidence",
+          "failed_count",
           "failed_cases"
         ],
         "title": "RunDetail",
@@ -3263,6 +3654,12 @@
             "default": "0",
             "description": "Estimated Judge cost for this Run.",
             "title": "Judge Estimate Usd",
+            "type": "string"
+          },
+          "judge_recorded_usd": {
+            "default": "0",
+            "description": "Judge cost priced from reported usage for this Run.",
+            "title": "Judge Recorded Usd",
             "type": "string"
           },
           "kitaru_cost_usd": {
@@ -3521,6 +3918,12 @@
             "default": "0",
             "description": "Estimated Judge cost across collected Runs.",
             "title": "Judge Estimate Usd",
+            "type": "string"
+          },
+          "judge_recorded_usd": {
+            "default": "0",
+            "description": "Judge cost priced from reported usage across collected Runs.",
+            "title": "Judge Recorded Usd",
             "type": "string"
           },
           "recorded_usd": {
@@ -3905,6 +4308,24 @@
         "title": "ToolPolicy",
         "type": "object"
       },
+      "TriedOverride": {
+        "properties": {
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "system_prompt": {
+            "title": "System Prompt",
+            "type": "string"
+          },
+          "system_prompt_omitted": {
+            "title": "System Prompt Omitted",
+            "type": "boolean"
+          }
+        },
+        "title": "TriedOverride",
+        "type": "object"
+      },
       "WinningChange": {
         "properties": {
           "change": {
@@ -4004,6 +4425,11 @@
         "type": "apiKey"
       },
       "HTTPBearer": {
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "KitaruTaskBearer": {
+        "description": "The Kitaru task credential provided to the evaluator process.",
         "scheme": "bearer",
         "type": "http"
       },
@@ -4434,6 +4860,98 @@
         ]
       }
     },
+    "/evalve/v1/evaluator-tasks/{task_id}/usage": {
+      "post": {
+        "description": "Record all calls of one evaluator task, with a 256 KiB request limit. An identical retry returns 204.",
+        "operationId": "report_judge_usage_evalve_v1_evaluator_tasks__task_id__usage_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JudgeUsageReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "KitaruTaskBearer": []
+          }
+        ],
+        "summary": "Report Judge Usage",
+        "tags": [
+          "Judge usage"
+        ]
+      }
+    },
     "/evalve/v1/loops": {
       "get": {
         "description": "List Loops across the deployment, newest first.\n\nThe list reads the Loop store only. It makes no Kitaru call apart from the identity check, and\nit does not move a Loop.",
@@ -4790,7 +5308,7 @@
     },
     "/evalve/v1/loops/{loop_id}": {
       "get": {
-        "description": "Read saved status. A call from the Loop owner also moves a running Loop.\n\nWith a Bearer credential, the call can drive the Loop: it records a finished Run and starts the\nnext Run. With a dashboard session, the call can only refresh the Loop: it records a finished Run\nand applies an end state, and it starts no Run. After a refresh, `next.action` can be\n`start_control`, `resume_start`, `replay` or `retry`: the Loop waits for a call that drives it.\nThe wait limit applies to the two types of credential.\nBenchmark modes require the owner's Bearer credential and EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1.\nBoth driving modes include Loop task attempts. Single-Run mode will recover the current Run\nand collect it but will not start the next Run. Observe mode only reads stored state.",
+        "description": "Read saved status. A call from the Loop owner also moves a running Loop.\n\nWith a Bearer credential, the call can drive the Loop: it records a finished Run and starts the\nnext Run. With a dashboard session, the call can only refresh the Loop: it records a finished Run\nand applies an end state, and it starts no Run. After a refresh, `next.action` can be\n`start_control`, `resume_start`, `replay` or `retry`: the Loop waits for a call that drives it.\nThe wait limit applies to the two types of credential. Compact status limits prompt text\nfor active Loops. Read an individual Experiment's exact prompt from its prompt route.\nBenchmark modes require the owner's Bearer credential and EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1.\nBoth driving modes include Loop task attempts. Single-Run mode will recover the current Run\nand collect it but will not start the next Run. Observe mode only reads stored state.",
         "operationId": "loop_status_evalve_v1_loops__loop_id__get",
         "parameters": [
           {
@@ -4821,6 +5339,16 @@
                 }
               ],
               "title": "Benchmark"
+            }
+          },
+          {
+            "in": "query",
+            "name": "compact",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Compact",
+              "type": "boolean"
             }
           }
         ],
@@ -5207,9 +5735,101 @@
         ]
       }
     },
+    "/evalve/v1/loops/{loop_id}/experiments/{experiment}/prompt": {
+      "get": {
+        "description": "Read the exact system prompt and model of an Experiment.",
+        "operationId": "experiment_prompt_evalve_v1_loops__loop_id__experiments__experiment__prompt_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "loop_id",
+            "required": true,
+            "schema": {
+              "title": "Loop Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "experiment",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Experiment",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalBase"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "CsrfToken": [],
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Experiment Prompt",
+        "tags": [
+          "Loops"
+        ]
+      }
+    },
     "/evalve/v1/loops/{loop_id}/experiments/{experiment}/runs/{run}": {
       "get": {
-        "description": "Read the evidence collected for one Run.",
+        "description": "Read original Replay evidence. A page can include all Replays or only failures.",
         "operationId": "run_evidence_evalve_v1_loops__loop_id__experiments__experiment__runs__run__get",
         "parameters": [
           {
@@ -5239,6 +5859,55 @@
               "minimum": 1,
               "title": "Run",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Offset"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 50,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Page Size"
+            }
+          },
+          {
+            "in": "query",
+            "name": "replays",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "failed"
+              ],
+              "title": "Replays",
+              "type": "string"
             }
           }
         ],
@@ -5304,6 +5973,155 @@
           }
         ],
         "summary": "Run Evidence",
+        "tags": [
+          "Loops"
+        ]
+      }
+    },
+    "/evalve/v1/loops/{loop_id}/experiments/{experiment}/runs/{run}/replays/{replay_id}/chunk": {
+      "get": {
+        "description": "Read one chunk of a Replay as JSON text, with offsets measured in characters.",
+        "operationId": "replay_chunk_evalve_v1_loops__loop_id__experiments__experiment__runs__run__replays__replay_id__chunk_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "loop_id",
+            "required": true,
+            "schema": {
+              "title": "Loop Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "experiment",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Experiment",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Run",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "replay_id",
+            "required": true,
+            "schema": {
+              "title": "Replay Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revision",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayChunk"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "CsrfToken": [],
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Replay Chunk",
         "tags": [
           "Loops"
         ]

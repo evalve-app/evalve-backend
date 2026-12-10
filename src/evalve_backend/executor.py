@@ -85,17 +85,9 @@ class ExperimentExecutor(Protocol):
     async def cancel(self, run_id: str) -> None: ...
 
 
-def _without_nulls(value):
-    if isinstance(value, dict):
-        return {key: _without_nulls(item) for key, item in value.items() if item is not None}
-    if isinstance(value, list):
-        return [_without_nulls(item) for item in value]
-    return value
-
-
 def evaluator_configs(specs: list[dict]) -> list[dict]:
     """The `evaluators` of an experiment create body, from the preflight's evaluator specs."""
-    return [_without_nulls({
+    return [loop_rules.without_nulls({
         "evaluator": spec["evaluator"], "version": spec["version"], "params": spec["params"],
         "connection_id": spec["connection_id"],
     }) for spec in specs]
@@ -112,7 +104,7 @@ def _evaluator_keys(evaluators: list[dict], pinned_connections: set[str]) -> lis
 
 def _tool_policy(policy: dict | None) -> dict:
     # Kitaru may leave out an empty `tools` map, and the stored setup always has one.
-    policy = _without_nulls(policy or {})
+    policy = loop_rules.without_nulls(policy or {})
     return policy | {"tools": policy.get("tools") or {}}
 
 
@@ -156,7 +148,7 @@ class KitaruExecutor:
         pinned = {item["evaluator"] for item in spec.evaluators if item["connection_id"] is not None}
         same = (
             experiment.get("agent_id") == spec.agent_id
-            and _without_nulls(experiment.get("override") or {}) == spec.override
+            and loop_rules.without_nulls(experiment.get("override") or {}) == spec.override
             and _tool_policy(experiment.get("tool_policy")) == _tool_policy(spec.tool_policy)
             and _evaluator_keys(experiment.get("evaluators") or [], pinned)
             == _evaluator_keys(evaluator_configs(spec.evaluators), pinned)

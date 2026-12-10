@@ -73,9 +73,11 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             await client.call_tool("evalve_loop_status", {"loop_id": "loop-1"})
             await client.call_tool("evalve_loop_list", {"status": "running", "cursor": "abc"})
             await client.call_tool(
-                "evalve_loop_propose_experiment", {"loop_id": "loop-1", "experiment": 1, "change": "x", "model": "m"},
+                "evalve_loop_propose_experiment", {"loop_id": "loop-1", "experiment": 1, "change": "x", "model": "m",
+                                                   "base_experiment": 0, "base_rationale": "Compare against Control."},
             )
             await client.call_tool("evalve_loop_cancel", {"loop_id": "loop-1"})
+            await client.call_tool("evalve_loop_experiment_prompt", {"loop_id": "loop-1", "experiment": 0})
             await client.call_tool("evalve_loop_run_evidence", {"loop_id": "loop-1", "experiment": 0, "run": 1})
             await client.call_tool("evalve_loop_record_draft_pr", {"loop_id": "loop-1", "state": "failed", "reason": "r"})
         self.routes = [
@@ -87,7 +89,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         return shape(self.tools[name], self.tools[name])
 
     def test_each_request_is_a_route_of_the_contract_with_its_parameters(self):
-        self.assertEqual(len(self.routes), 8)
+        self.assertEqual(len(self.routes), 9)
         for request, route in self.routes:
             with self.subTest(route=f"{request.method} {request.url.path}"):
                 self.assertLessEqual(set(request.url.params), set(parameters(route, "query")))
@@ -137,7 +139,15 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
     def test_the_path_parameters_have_the_types_of_the_contract(self):
         route = operation("GET", "/evalve/v1/loops/loop-1/experiments/0/runs/1")
         path = {name: shape(schema, CONTRACT) for name, schema in parameters(route, "path").items()}
-        self.assertEqual(self.tool_shape("evalve_loop_run_evidence")["fields"], path)
+        query = parameters(route, "query")
+        self.assertEqual(self.tool_shape("evalve_loop_run_evidence")["fields"], path | {
+            name: shape(query[name], CONTRACT) for name in ("replays", "page_size")
+        } | {"offset": ("integer",)})
+        chunk = operation("GET", "/evalve/v1/loops/loop-1/experiments/0/runs/1/replays/replay-2/chunk")
+        self.assertEqual(self.tool_shape("evalve_loop_replay_chunk")["fields"], {
+            name: shape(schema, CONTRACT)
+            for where in ("path", "query") for name, schema in parameters(chunk, where).items()
+        })
         for name in ("evalve_loop_status", "evalve_loop_cancel"):
             self.assertEqual(self.tool_shape(name), {"fields": {"loop_id": ("string",)}, "required": ["loop_id"]})
 

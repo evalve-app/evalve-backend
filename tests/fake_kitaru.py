@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from base64 import urlsafe_b64encode
 from datetime import datetime, timedelta, timezone
 from itertools import count
 
@@ -40,6 +41,12 @@ TONE_EVALUATOR_VERSION_ID = "evaluator-version-2"
 CONTROL_MODEL = "gpt-small"
 MEMBERS = ("recorded-1", "recorded-2")
 WORKER_TOKEN_LIFETIME = timedelta(seconds=3600)
+
+
+def fake_task_credential(task_id: str, attempt: int) -> str:
+    """Build the shape of the claim that stock Kitaru authenticates."""
+    payload = urlsafe_b64encode(json.dumps({"sub": f"task:{task_id}", "attempt": attempt}).encode()).decode().rstrip("=")
+    return f"Bearer fake.{payload}.signature"
 
 
 class FakeKitaru:
@@ -90,6 +97,7 @@ class FakeKitaru:
         self.evaluations: dict[str, dict] = {}
         self.jobs: dict[str, dict] = {}
         self.tasks: dict[str, dict] = {}
+        self.task_credentials: dict[str, str] = {}
         # The workers that are registered now, and the token of each worker that was registered.
         self.workers: dict[str, dict] = {}
         self.worker_tokens: dict[str, str] = {}
@@ -239,9 +247,17 @@ class FakeKitaru:
         else:
             session = (request.headers.get("cookie"), request.headers.get("x-csrf-token"))
             account = self.dashboard_sessions.get(session)
-        if account is None:
-            return httpx.Response(401, json={"detail": "Not authenticated."})
         path = request.url.path
+        task_id = self.task_credentials.get(request.headers.get("authorization"))
+        if task_id is not None:
+            # Kitaru's account route rejects task principals. Its task GET accepts
+            # the task principal only for the task named by the credential.
+            if path == "/api/v1/accounts/me":
+                return httpx.Response(403, json={"detail": "Task credentials are not accepted on this route."})
+            if path != f"/api/v1/tasks/{task_id}":
+                return httpx.Response(403, json={"detail": "Task access denied."})
+        elif account is None:
+            return httpx.Response(401, json={"detail": "Not authenticated."})
         if path == "/api/v1/accounts/me":
             return httpx.Response(200, json=account)
         for method, pattern, callback in self._observers:
@@ -312,6 +328,7 @@ class FakeKitaru:
             ("GET", r"/api/v1/workers", lambda r: self._page(r, [w for w in self.workers.values() if w["live"]])),
             ("DELETE", r"/api/v1/workers/([^/]+)", self._delete_worker),
             ("GET", r"/api/v1/tasks", lambda r: self._page(r, self.tasks.values())),
+            ("GET", r"/api/v1/tasks/([^/]+)", lambda r, i: self._one(self.tasks, i)),
             ("GET", r"/api/v1/replays", lambda r: self._page(r, self.replays.values())),
             ("GET", r"/api/v1/evaluations", lambda r: self._page(r, self.evaluations.values())),
         )
@@ -445,8 +462,10 @@ class FakeKitaru:
 def _matches(condition: dict, item: dict, field) -> bool:
     if "and" in condition:
         return all(_matches(part, item, field) for part in condition["and"])
-    assert condition["op"] == "eq", condition
     value = field(item, condition["field"])
+    if condition["op"] == "in":
+        return value in condition["value"]
+    assert condition["op"] == "eq", condition
     return condition["value"] in value if isinstance(value, list) else value == condition["value"]
 
 

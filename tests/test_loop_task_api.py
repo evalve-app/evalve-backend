@@ -192,11 +192,17 @@ class LoopTaskPollTest(unittest.TestCase):
         requests = [
             ("GET", "/evalve/v1/me", {}), ("GET", LOOPS, {}), ("GET", detail, {}), ("GET", f"{detail}/report", {}),
             ("GET", f"{LOOPS}/baseline-preview", {}),
-            ("GET", f"{detail}/experiments/0/runs/1", {}), ("POST", LOOPS, {"json": {}}),
+            ("GET", f"{detail}/experiments/0/prompt", {}),
+            ("GET", f"{detail}/experiments/0/runs/1", {}),
+            ("GET", f"{detail}/experiments/0/runs/1/replays/replay-1/chunk", {}),
+            ("POST", LOOPS, {"json": {}}),
             ("POST", f"{detail}/experiments", {"json": {}}),
             ("POST", f"{detail}/cancel", {}),
             ("PUT", f"{detail}/draft-pr", {"json": {}}),
             ("POST", "/evalve/v1/agent-images/push-credential", {}),
+            ("POST", "/evalve/v1/evaluator-tasks/690c52c4-1ba8-4594-9680-719f51875024/usage",
+             {"json": {"calls": [{"call_id": "call", "provider": "openai", "model": "gpt-4.1",
+                                  "input_tokens": 10, "output_tokens": 1}]}}),
             ("GET", catalog, {}), ("PUT", attempt, {}), ("PUT", f"{attempt}/result", {"json": {}}),
         ]
         paths = {path for path, operations in self.api.app.openapi()["paths"].items() if path != "/evalve/health"}

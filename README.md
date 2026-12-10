@@ -381,7 +381,7 @@ The block has these lines:
 
 The PR body of a draft PR gives the Target and the Rigor in the same words, with no spend line.
 
-`needs_change` gives text previews for Replay inputs, replies, and evaluator explanations. Each preview has its own truncation flag and a 1,200-character limit. Prompt text in `needs.overrides_tried` has the same limit. `needs.system_prompt` gives the full base prompt, and Run evidence returns the full original Replay values.
+`needs_change` gives text previews for Replay inputs, replies, and evaluator explanations. Each preview has its own truncation flag and a 1,200-character limit. Prompt text in `needs.overrides_tried` has the same limit. Compact status uses `system_prompt_omitted` on tried edits whose prompt is available through the Experiment prompt route. `needs.system_prompt` gives the full base prompt, and Run evidence returns the full original Replay values.
 
 - **Judge cost.** `evalve_loop_start` takes `judge_models`, the model ID that each LLM Judge calls, keyed by the same evaluator `ref` as in `evaluators`, and `judge_estimate_usd`, a fixed cost per grade for a Judge whose model or price is unknown. The coding agent finds each model in the evaluator's config or code. On the direct path, it asks the Teammate only when it cannot. When neither knows the model, and on the Handoff path with no question, it still sends the evaluator in `judge_models` with the value `"unknown"`, because the backend takes an evaluator that is not in `judge_models` and has no LLM provider for one that calls no LLM, and leaves out its cost with no warning. It leaves out evaluators that call no LLM, because the backend prices every evaluator in `judge_models` as a Judge, and the bundled TypeSafe evaluators, whose model the backend knows. See [sc-701](https://app.shortcut.com/team-4-1/story/701).
 - **Warnings.** Show each warning in a start, status or proposal reply to the Teammate word for word, including the suggested action. There are two kinds: a live worker outside this Loop that can take its tasks, and a Judge whose cost is not included in the spend. The Loop continues: do not cancel it because of a warning. A warning does not prevent an outside worker from taking its tasks. See [sc-578](https://app.shortcut.com/team-4-1/story/578) for the worker check and response field.
@@ -397,7 +397,7 @@ On the Handoff path the coding agent asks no question, before or after the start
 
 - **The approved setup.** It uses each value of the labeled lines exactly, and it leaves out a parameter that has no line. It never starts with a different agent version, cohort version, evaluator, limit or scope of change.
 - **Models.** The `Allowed models` line is a JSON array of model ID strings. When `Allowed changes` includes `model`, the coding agent sends the exact nonempty array as `allowed_models`, in the approved order. The list stays fixed for the Loop. A prompt-only setup may omit the line or give `Allowed models: []`. Both send `allowed_models: []`. A malformed or conflicting list, or a missing or empty list for model changes, requires a new approval and handoff prompt.
-- **Values outside the approved setup** (`tool_policy`, the `params` and `connection_id` of each evaluator, `judge_models`, the Control selectors). It finds each one in this order: what the agent project states; the newest earlier Loop on the same agent that has ended and completed its Control Experiment (`setup` in its status; Control selectors only from a Loop on the same agent version); the default. It reads no running Loop for this, because a status call with the key of the Loop owner moves a running Loop and can start a Run of it. It uses the `setup` of the earlier Loop only, and it makes no draft PR for that Loop.
+- **Values outside the approved setup** (`tool_policy`, the `params` and `connection_id` of each evaluator, `judge_models`, the Control selectors). It finds each one in this order: what the agent project states; the newest earlier Loop on the same agent that has ended and completed its Control Experiment (`setup` in its status; Control selectors only from a Loop on the same agent version); the default. It reads no running Loop for this, because a status call with the key of the Loop owner moves a running Loop and can start a Run of it. If the preview still shows multiple candidate pairs and compact status omitted the Control prompt, it reads Experiment 0 using `evalve_loop_experiment_prompt` on the earlier Loop on the same agent version. It uses the selectors from the single candidate that matches the resolved prompt and model. It makes no draft PR for the earlier Loop.
 - **Defaults.** `tool_policy` is `{"default": {"type": "history", "scope": "baseline", "on_miss": "fail"}}`, and never live tools. Evaluator `params` and `connection_id` are left out. A Judge whose model is not found is sent as `"unknown"`, with no `judge_estimate_usd`. No Control selector is sent, unless the preview shows more than one prompt and model pair.
 - **Blockers.** A blocker is a reason for which the coding agent does not start the Loop. When a value of the approved setup cannot be used, only a new approval in New Loop and a new handoff prompt allow a start. When a value outside the approved setup is not resolved, the Teammate's answer in the same conversation allows the start. The coding agent reports each blocker that it knows before the start in one message, then stops. It makes no start call to find more blockers, and after a refused start it does not try again with changed values.
 - **After the start.** It cancels a Loop with no defensible change, makes the draft PR and shows each warning with no request from the Teammate. This applies to the Loop that the handoff prompt started, and to no other Loop. It selects the target branch as the draft PR instruction says: the default branch when it contains the commit, and if not, the one remote branch that contains it. Only when the default branch does not contain the commit, and several branches contain it, or none, the draft PR instruction has a question about the target branch. The coding agent does not send it: it reports `failed` with a reason that names each branch, and it gives that reason in the final report. A target branch from the Teammate allows a later try.
@@ -491,7 +491,7 @@ Authorization: EvalveLoopTask <secret>
 - **One Run can use three Loop tasks.** The initial task and two replacements count, including replacements that fail to start. After the third becomes unavailable, the backend cancels the Run and records it as `incomplete`. Each Run pins its initial task attempt in the database, including a reused task. If a lost or failed submission settles without creating a Kitaru Run after this allowance is exhausted, the Loop ends as `failed` / `error` with the task-limit reason.
 - **Incomplete Runs have claim-based budget accounting.** Zero is charged to the Loop budget only when every agent task is proven unclaimed using Kitaru’s `attempt` field. Requeued tasks still count as claimed. Claimed or unknown history is charged at least the estimate; recorded provider cost remains visible. An incomplete Run is outside the complete-Run projection and still counts toward the two-incomplete limit. This accounting does not waive AWS or provider charges.
 - **Status includes `loop_task`** with the saved state, consecutive failed starts, limit, and retry message; it is null with the `kitaru` executor. A driving call inspects a task in ECS at most once when its poll is stale. Temporary ECS status failures defer replacement without changing counters or extending the Run deadline. Dashboard reads do not launch, inspect, or replace tasks.
-- **The collect checks which worker ran each task (the `worker_id` check).** With the executor setting `fargate`, each complete Run is checked before its result is stored, whether a session failed in it or not. The backend reads the jobs of the Run and the tasks of each job from Kitaru. A task with the kind `agent` or `evaluator` and the status `completed` must have the worker that the backend registered for its job. If one task does not, the Run is `incomplete`, and its result has `foreign_tasks` (the number of such tasks) and a `run_error` that tells the Loop owner which workers to stop. If Kitaru cannot answer, the call answers 503 and stores no result, and the next call collects the Run. If Kitaru refuses the task list, the Loop ends as `failed`. A task shows only the worker of its last attempt.
+- **The collect checks which worker ran each task (the `worker_id` check).** With the executor setting `fargate`, each complete Run is checked before its result is stored, whether a session failed in it or not. The backend reads the jobs of the Run and the tasks of each job from Kitaru. A task with the kind `agent` or `evaluator` and the status `completed` must have the worker that the backend registered for its job. If one task does not, the Run is `incomplete`, and its result has `foreign_tasks` (the number of such tasks) and a `run_error` that tells the Loop owner which workers to stop. If the jobs lookup returns 404 after collection, the Run is missing and unscored. Its collected costs, including Judge spend, still count toward the budget. If Kitaru cannot answer, the call answers 503 and stores no result, and the next call collects the Run. If Kitaru refuses the task list, the Loop ends as `failed`. A task shows only the worker of its last attempt.
 - **A reply warns about a worker outside the Loop ([sc-578](https://app.shortcut.com/team-4-1/story/578)).** With the executor `fargate`, the replies of start, status and a proposal have a list `warnings`. It names each live worker, of any account, that has no job scope and can take a task of the Loop, and says to stop it or to start it with `--claim importer --claim analyzer`. The warning does not prevent the claim: the Loop continues, and the `worker_id` check makes such a Run `incomplete`. If Kitaru cannot give the worker list, the reply has no warning.
 - **The call that collects a Run erases its worker tokens and then deletes its workers in Kitaru.** When Kitaru cannot delete a worker, each later call from the Loop owner tries again. The call that ends a Loop cancels a Run that is still open and deletes each worker that is left. The backend never logs a worker token.
 - **A live task's poll with `"last": true` ends its secret.** A task awaiting failure cleanup retains authentication until cancellation or replacement settles.
@@ -621,6 +621,99 @@ That restore requires compatible Loop rules. Version 0.6.0 (the Loop rules of AD
 database: do not restore a snapshot from a release before 0.6.0 into it. The
 [end state check](docs/runbooks/loop-ends-check.md) and the [live check](docs/runbooks/loop-steps-live-check.md)
 apply to 0.6.0 and later.
+
+### Proposal evidence
+
+When a Loop needs a change, status includes verdicts and the first page of full failures
+from the latest scored Experiment's last failing Run. If it has no failing Run, status
+uses its latest scored Run. The response includes exact prompts and models for eligible
+bases and compact verdicts in each Experiment's Run results. The first page limits the
+bytes of full failure text, and its continuation can start at offset 0 when the first
+failure is too large to include. MCP polls with `compact=true`, which includes proposal
+prompts once within a text budget. An eligible base with `system_prompt_from_experiment`
+shares the prompt shown for that Experiment in the reply. Completed Loops omit historical prompts from
+compact status. When a change wins, compact status keeps its exact prompt and includes
+the Control prompt if the Loop requested a Draft PR. Use the Experiment prompt route
+(`GET /evalve/v1/loops/{loop_id}/experiments/{experiment}/prompt`) to read any omitted
+prompt. Use the Run evidence route
+to read any Run or continue a failure page with `replays=failed` and its `next_offset`.
+This offset is a position in the Run's full Replay order. A later Control verdict can
+remove a failure while paging, and the next page still starts at the same Replay position.
+The MCP Run evidence tool defaults to failures. Choose `replays=all` to browse passing
+and failing Replays. Paged requests limit the bytes of Replay rows. Pass `page_size`
+to request fewer rows. When a page provides an `oversized_replay_id`, read it with
+`evalve_loop_replay_chunk` and pass its `revision` with each `next_offset` until the
+offset is null. The first read of a multi-chunk Replay saves its serialized chunks in PostgreSQL.
+Continuation reads reuse those chunks. A newly collected Control Run invalidates the saved
+representation because it can change which evaluations count. A change to the serialized
+Replay schema or chunk size automatically invalidates the cache, including for finished Loops.
+Bump `REPLAY_CHUNK_FORMAT_VERSION` when verdict or serialization logic changes the text
+without changing the schema. Restart at zero if the revision changes.
+Join the chunk `text` fields in order to recover the Replay JSON, then use the evidence
+page's `next_offset` to continue through the Run. Paged responses carry all returned
+rows in `evidence` and give the Run-wide `failed_count`.
+The proposer can submit an eligible Experiment number and rationale with its edited prompt
+or model. Evalve records the selection on the new Experiment. Without an explicit selection,
+the API uses its recommended base. On a retry, omitting the base selects the Experiment
+that was recommended for the original proposal. A retry with the same edit and base receives the
+original acceptance. If the retry supplies a different rationale, Evalve keeps the
+original rationale and lists the difference in the retry notice. Related edits can span sections when they serve one
+behavioral goal and preserve unrelated instructions.
+
+## Judge usage reporting
+
+Send one complete usage report to `POST /evalve/v1/evaluator-tasks/{task_id}/usage` before
+returning the verdict. Use the Kitaru task bearer token and send a `calls` array covering
+all of the task's provider calls. Each entry includes a stable `call_id`, provider, exact
+model ID, total input tokens and output tokens. Include cache reads in `cached_input_tokens`
+and all cache writes in `cache_write_input_tokens`. These are disjoint parts of `input_tokens`.
+For one-hour writes, also send the portion of that write total in `cache_write_1h_input_tokens`.
+All three counts default to zero. The provider catalog prices one-hour writes and the remaining writes separately.
+Send each call's `started_at` as a timestamp with a UTC offset to select the rate in effect
+when it ran. If a call omits it, Evalve uses the time it first received that attempt's report.
+Reports stored before receipt times were recorded use the Kitaru verdict or task timestamp.
+The endpoint accepts at most 100 calls and 256 KiB per report. When the provider supplies no usable count for a call, omit the report so
+collection can use the fallback estimate. If a reported call has zero input and output tokens,
+Evalve keeps any known request fee and applies the attempt estimate to the missing usage.
+A model billed solely per request has a complete price even with zero tokens.
+
+Evalve verifies the task through Kitaru and stores the report atomically in its own
+database. An identical retry returns 204. A report with different usage for the same
+task attempt returns 409. Collection uses the reported provider's catalog price, resolving provider
+aliases first. A provider absent from the catalog makes that call unpriced.
+Scoring and Judge accounting match verdict parameters against the parameters sent to Kitaru.
+Submission omits null fields in parameter objects and preserves null elements in arrays.
+Matching uses Kitaru's sorted JSON representation, so object key order is irrelevant and
+a verdict for `{"strict": 0}` stays separate from one for `{"strict": false}`.
+Collection prices each reported attempt once, including
+attempts from before a requeue. It also prices reports from Run-owned tasks with a verdict
+that was skipped during scoring, or with no verdict on an incomplete Run. A priced report that
+identifies its evaluator clears that Judge's Preflight cost warning. Any collected Run with an
+unknown cost for the same Judge still contributes a warning. Evalve estimates
+reported attempts it cannot price when Kitaru identifies the evaluator and Replay. For a report
+with both priced and unpriced calls, Evalve keeps the priced subtotal and adds only the amount
+needed to reach the whole-attempt estimate, if higher. It marks the Run cost incomplete because
+the exact total is unknown. If a reported attempt has neither a price nor a usable estimate, the Run cost is
+incomplete and the conservative Run charge applies. It also estimates a final attempt that wrote a verdict without a report. A temporary failure reading evaluator task history returns 503. The next poll retries
+collection before another Run can start. If Kitaru returns only part of the task history,
+Evalve retains confirmed spend and uses the available Judge estimate for unconfirmed tasks.
+Incomplete costs still receive the conservative Run charge. The next-Run forecast uses the largest
+applicable estimate or collected cost.
+An unexpected Kitaru account denial during verification is logged as a warning.
+
+### Kitaru task guarantees behind Judge metering
+
+- **One evaluator task per Replay and evaluator version.** Stock Kitaru 0.27.6 creates a
+  task with a single result session and plugin version. The task can emit several named
+  results for that session. Evalve charges its matching report once so those results
+  share the same Judge cost. Recheck this assumption when upgrading Kitaru.
+  [Kitaru Replay task creation](https://github.com/zenml-io/kitaru/blob/96dfb8236f09720a3d31a9c3a67cf4ac7e19ca91/src/kitaru/server/application/services/replay_pipeline.py#L340-L363)
+- **Task credentials are scoped to one task.** Evalve distinguishes task credentials
+  from account and worker credentials before asking Kitaru for the named task. Kitaru
+  compares the authenticated task ID to the requested ID, including for sibling tasks
+  in the same job. Evalve also checks the task kind and compares the authenticated
+  token's attempt with the task's current attempt before storing the report.
+  [Kitaru task authorization](https://github.com/zenml-io/kitaru/blob/96dfb8236f09720a3d31a9c3a67cf4ac7e19ca91/src/kitaru/server/application/services/task_service.py#L198-L220)
 
 ## Tests
 

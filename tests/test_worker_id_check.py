@@ -7,11 +7,14 @@ each task of a finished run the worker of its job, and a test then changes a tas
 
 import json
 import unittest
+from decimal import Decimal
 from unittest import mock
+from uuid import uuid4
 
 from evalve_backend import kitaru_api
+from fake_kitaru import fake_task_credential
 from test_run_workers import JOBS, ONE_WORKER, WORKERS, RunWorkersTest
-from test_steps import LOOPS, OWNER, SESSION
+from test_steps import LOOPS, OWNER, RUNS, SESSION
 
 TASKS = "/api/v1/tasks"
 FOREIGN_WORKER = "worker-of-a-teammate"
@@ -227,6 +230,33 @@ class KitaruCannotAnswerTest(WorkerIdCheckTest):
         self.kitaru.fail("GET", JOBS, 404, "Experiment run not found.")
         self.assertEqual(self.checked(loop_id), ("incomplete", "The Kitaru run no longer exists.", None))
         self.assertEqual(self.task_calls(), [])
+
+    def test_judge_spend_stops_a_second_run_when_the_first_disappears_at_the_worker_check(self):
+        loop_id = self.started(n=2, k=1, budget_usd="0.30", control_estimate_usd="0.10")
+        self.finish("fail", cost="0.005")
+        task = self.tasks("evaluator")[0]
+        task_id = str(uuid4())
+        del self.kitaru.tasks[task["id"]]
+        self.kitaru.tasks[task_id] = task | {"id": task_id}
+        next(iter(self.kitaru.evaluations.values()))["task_id"] = task_id
+        credential = fake_task_credential(task_id, 1)
+        self.kitaru.task_credentials[credential] = task_id
+        call = {"call_id": "paid", "provider": "openai", "model": "gpt-4.1",
+                "input_tokens": 250000, "output_tokens": 100000}
+        reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": [call]},
+                              headers={"Authorization": credential})
+        self.assertEqual(reply.status_code, 204, reply.text)
+        self.kitaru.fail("GET", JOBS, 404, "Experiment run not found.")
+
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual((result["run_status"], result["outcome"]), ("missing", "incomplete"))
+        self.assertTrue(all(session["result"] == "unscored" for session in result["sessions"]))
+        self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("1.30"))
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("1.31"))
+        self.assertEqual(detail["outcome"], "budget_reached")
+        self.assertEqual(detail["runs"]["used"], 1)
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
 
     def test_a_task_list_that_kitaru_refuses_ends_the_loop_and_stores_no_result(self):
         # The check never passes a Run that it could not read. A refusal comes again with each call,

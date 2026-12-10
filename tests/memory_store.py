@@ -11,8 +11,8 @@ from uuid import uuid4
 from evalve_backend import loop_rules
 from evalve_backend.store import (
     CATALOG_ATTEMPT_PRUNE_BATCH, CATALOG_ATTEMPT_RETENTION,
-    LIVE_TASK_STATES, LoopStart, RunPlan, RunWorker, StartResult, Store, PollResult, dump_store_json, run_is_open,
-    task_accepts,
+    REPLAY_CHUNK_CHARACTERS, LIVE_TASK_STATES, LoopStart, RunPlan, RunWorker, StartResult, Store, PollResult, dump_store_json, run_is_open,
+    judge_calls_for_pricing, task_accepts,
     validate_task_end, validate_transition,
 )
 
@@ -40,6 +40,24 @@ class MemoryStore(Store):
         self._catalog_attempts = {}
         self._catalog_numbers = count(1)
         self._catalogs = {}
+        self._replay_chunks = {}
+        self._replay_chunk_lock = threading.Lock()
+        self._judge_usage = {}
+        self._judge_usage_lock = threading.Lock()
+
+    def record_judge_usage(self, task_id, attempt, calls):
+        with self._judge_usage_lock:
+            key = (task_id, attempt)
+            if key in self._judge_usage:
+                return "replayed" if self._judge_usage[key][0] == calls else "conflict"
+            self._judge_usage[key] = (deepcopy(calls), datetime.now(timezone.utc))
+            return "saved"
+
+    def judge_usage_for_tasks(self, task_ids):
+        with self._judge_usage_lock:
+            return {(str(task_id), attempt): judge_calls_for_pricing(calls, reported_at)
+                    for (task_id, attempt), (calls, reported_at) in self._judge_usage.items()
+                    if task_id in task_ids}
 
     def begin_model_catalog_attempt(self, version_id, request_id, owner, run_spec_fingerprint,
                                     binding_revisions, started_at):
@@ -127,7 +145,7 @@ class MemoryStore(Store):
         return {
             "number": number, "name": f"evalve-{loop_id}-exp-{number}", "override": json.loads(dump_store_json(override)),
             "change": change, "experiment_id": None, "state": "running", "runs": [MemoryStore._run(1, first_run)],
-            "base_experiment": None, "proposed_edit": None, "proposed_estimate_usd": None,
+            "base_experiment": None, "base_rationale": None, "proposed_edit": None, "proposed_estimate_usd": None,
         }
 
     @staticmethod
@@ -179,6 +197,25 @@ class MemoryStore(Store):
         saved = self._find_run(parent, run)
         return deepcopy(saved) | {"loop_id": loop_id, "experiment_number": experiment} if saved else None
 
+    def get_replay_chunk(self, key, offset):
+        with self._replay_chunk_lock:
+            cached = self._replay_chunks.get(key)
+            if cached is None:
+                return None
+            runs = self._loops[key.loop_id]["experiments"][0]["runs"]
+            control_run = max((run["number"] for run in runs if run["collected_at"] is not None), default=0)
+            generation, revision, text = cached
+            if generation != control_run:
+                return None
+            return {"revision": revision, "total_characters": len(text),
+                    "text": text[offset:offset + REPLAY_CHUNK_CHARACTERS]}
+
+    def save_replay_chunks(self, key, control_run, revision, text):
+        with self._replay_chunk_lock:
+            current = self._replay_chunks.get(key)
+            if current is None or current[0] < control_run:
+                self._replay_chunks[key] = (control_run, revision, text)
+
     def expire_waiting_loop(self, owner, loop_id, waiting_since, reason):
         loop = self._running_loop(owner, loop_id)
         if loop is None or loop["waiting_since"] != waiting_since:
@@ -196,12 +233,12 @@ class MemoryStore(Store):
             return True
 
     def add_experiment(self, owner, loop_id, number, override, change, first_run, *, control_model=None,
-                       base_experiment=None, proposed_edit=None, proposed_estimate_usd=None):
+                       base_experiment=None, base_rationale=None, proposed_edit=None, proposed_estimate_usd=None):
         loop = self._running_loop(owner, loop_id)
         if loop is None or loop["waiting_since"] is None or number != loop["experiments"][-1]["number"] + 1:
             return False
         experiment = self._experiment(loop_id, number, override, change, first_run)
-        experiment.update(base_experiment=base_experiment, proposed_edit=proposed_edit,
+        experiment.update(base_experiment=base_experiment, base_rationale=base_rationale, proposed_edit=proposed_edit,
                           proposed_estimate_usd=proposed_estimate_usd)
         loop["experiments"].append(experiment)
         if control_model is not None:

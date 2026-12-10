@@ -4,7 +4,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, StringConstraints, field_validator
+
+from typing_extensions import TypedDict
 
 from evalve_backend.task_sizing import TaskSizeReason
 
@@ -113,6 +115,8 @@ class StartLoop(LoopSettings):
 
 class ProposeExperiment(Input):
     experiment: Annotated[StrictInt, Field(ge=1)]
+    base_experiment: Annotated[StrictInt, Field(ge=0)] | None = None
+    base_rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)] | None = None
     change: Nonempty
     system_prompt: Nonempty | None = None
     model: Nonempty | None = None
@@ -201,6 +205,7 @@ class RunResult(BaseModel):
     kitaru_cost_usd: Decimal = Field(description="Known model-call costs supplied by Kitaru.")
     repriced_cost_usd: Decimal = Field(description="Model-call costs calculated by the backend from recorded usage.")
     judge_estimate_usd: Decimal = Field(default=Decimal(0), description="Estimated Judge cost for this Run.")
+    judge_recorded_usd: Decimal = Field(default=Decimal(0), description="Judge cost priced from reported usage for this Run.")
     judge_cost_unknown: list[str] = Field(default_factory=list, description="Evaluator references with unknown Judge cost.")
     recorded_cost_usd: Decimal
     cost_usd: Decimal = Field(description="Run cost before any budget adjustment for incomplete cost or scoring.")
@@ -255,11 +260,33 @@ class ReplayEvidence(CaseEvidence):
     input: JsonValue = Field(default=None, description="The original input of the Replay's result session.")
 
 
+class EvidencePage(BaseModel):
+    total: int
+    remaining: int
+    next_offset: int | None = Field(description="Position in the Run's full Replay order for the next page.")
+
+
 class RunDetail(RunSummary):
     loop_id: str
     experiment_number: int
     evidence: list[ReplayEvidence] | None
-    failed_cases: list[ReplayEvidence]
+    failed_count: int = Field(description="Total failed Replays in the Run, across all pages.")
+    failed_cases: list[ReplayEvidence] = Field(description=(
+        "Failed Replays in an unpaged response. In paged responses the Replay rows are in evidence."
+    ))
+    evidence_page: EvidencePage | None = None
+    oversized_replay_id: str | None = Field(
+        default=None, description="Replay at this page's offset that must be read through the Replay chunk route.",
+    )
+
+
+class ReplayChunk(BaseModel):
+    replay_id: str
+    offset: int
+    text: str = Field(description="Concatenate chunks in offset order to reconstruct the Replay JSON.")
+    revision: str = Field(description="Pass this revision with every continuation offset.")
+    total_characters: int
+    next_offset: int | None
 
 
 class RemovedEvaluator(BaseModel):
@@ -296,9 +323,14 @@ class ExperimentSummary(BaseModel):
     base_experiment: int | None = Field(
         default=None, description="The base's Loop-local Experiment number. Zero refers to Control, which has no base.",
     )
+    base_rationale: str | None = Field(default=None, description="Why the proposer chose this base.")
     override: dict[ChangeType, str] = Field(description="The prompt and model override sent to Kitaru.")
+    system_prompt_omitted: bool = Field(default=False, description="Compact status omitted the system prompt from override.")
     proposed_edit: dict[ChangeType, str] | None = Field(
         default=None, description="The single prompt or model edit proposed for this Experiment. Null for Control or legacy Experiments.",
+    )
+    proposed_system_prompt_omitted: bool = Field(
+        default=False, description="Compact status omitted the proposed system prompt for this Experiment.",
     )
     change: str
     state: ExperimentState = Field(description=(
@@ -335,7 +367,7 @@ class ExperimentSummary(BaseModel):
 
 
 class ExperimentRetryNotice(BaseModel):
-    differing_fields: list[Literal["change", "estimate_usd"]]
+    differing_fields: list[Literal["change", "estimate_usd", "base_rationale"]]
     message: str
 
 
@@ -349,8 +381,9 @@ WORKER_WARNINGS = (
 class ExperimentAccepted(BaseModel):
     experiment_id: str
     base_experiment: int | None = Field(description="The base's Loop-local Experiment number. Zero refers to Control.")
+    base_rationale: str | None = None
     notice: ExperimentRetryNotice | None = Field(
-        default=None, description="Present when a repeated proposal supplies a different summary or estimate.",
+        default=None, description="Present when a repeated proposal supplies a different summary, estimate, or base rationale.",
     )
     warnings: list[str] = Field(default_factory=list, description=WORKER_WARNINGS)
 
@@ -373,6 +406,7 @@ class BestExperiment(BaseModel):
     experiment: int
     experiment_id: str | None
     override: dict[ChangeType, str]
+    system_prompt_omitted: bool = Field(default=False, description="Compact status omitted the system prompt from override.")
     change: str
     mean: Decimal = Field(description=(
         "The mean pass^k over each complete Run of the Experiment, its confirmation Runs too, before target-comparison rounding."
@@ -400,6 +434,7 @@ class Spend(BaseModel):
     accounted_usd: Decimal
     repriced_usd: Decimal = Field(description="Model-call costs calculated by the backend across collected Runs.")
     judge_estimate_usd: Decimal = Field(default=Decimal(0), description="Estimated Judge cost across collected Runs.")
+    judge_recorded_usd: Decimal = Field(default=Decimal(0), description="Judge cost priced from reported usage across collected Runs.")
     judge_cost_unknown: list[str] = Field(default_factory=list, description="Evaluator references with unknown Judge cost across collected Runs.")
     budget_usd: Decimal
 
@@ -448,19 +483,52 @@ class FailedChangeSample(ChangeSample):
     scored_runs: int
 
 
+class ProposalRunEvidence(BaseModel):
+    experiment_number: int
+    run_number: int
+    run_id: str
+    sessions: list[RunSession]
+    failed_cases: list[ReplayEvidence]
+    evidence_page: EvidencePage
+
+
+class ProposalBase(BaseModel):
+    experiment_number: int
+    system_prompt: str | None
+    model: str | None
+    system_prompt_omitted: bool = False
+    system_prompt_from_experiment: int | None = Field(
+        default=None, description="Experiment whose identical prompt is included elsewhere in this status reply.",
+    )
+
+
+class TriedOverride(TypedDict, total=False):
+    model: str
+    system_prompt: str
+    system_prompt_omitted: bool
+
+
 class NeedsChange(BaseModel):
     experiment: int
     base_experiment: int
-    system_prompt: str | None = Field(description="The exact system prompt of the base Experiment, without a preview limit.")
+    system_prompt: str | None = Field(description="The exact system prompt of the recommended base when included.")
+    system_prompt_omitted: bool = False
     model: str | None
     mean: Decimal | None = Field(description="Mean pass^k over the base Experiment's first n complete Runs, before target-comparison rounding.")
     sessions: list[SessionScore]
     allowed_changes: list[ChangeType]
     allowed_models: list[str]
-    overrides_tried: list[dict[ChangeType, str]] = Field(description="Previously tried edits. System prompts are capped at 1,200 characters.")
+    overrides_tried: list[TriedOverride] = Field(description=(
+        "Previously tried edits in Experiment order, starting at Experiment 1. Full status caps prompt previews "
+        "at 1,200 characters. Compact status marks an omitted prompt with system_prompt_omitted."
+    ))
     failed_cases: list[FailedChangeSample]
     passing_cases: list[ChangeSample]
     idle_deadline: datetime | None
+    latest_run: ProposalRunEvidence | None = None
+    eligible_bases: list[ProposalBase] = Field(
+        description="Eligible Experiments and their exact prompts when included. Verdicts are in experiments[].runs.",
+    )
 
 
 

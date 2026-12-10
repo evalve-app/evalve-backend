@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import json
 import logging
+from base64 import urlsafe_b64decode
+from collections.abc import AsyncIterator
+from uuid import UUID
 
 import httpx
 
-from evalve_backend.auth import Credential
+from evalve_backend.auth import ACCOUNT_PATH, Credential
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +28,10 @@ WORKER_PLATFORM = "fargate"
 
 class KitaruTransient(Exception):
     """Kitaru could not answer now. The same call can succeed later."""
+
+
+class KitaruMalformedResponse(KitaruTransient):
+    """Kitaru returned a success response that does not match its API contract."""
 
 
 class KitaruForbidden(KitaruTransient):
@@ -134,7 +141,7 @@ class KitaruApi:
                 return response.json()
             except ValueError:
                 logger.warning("Kitaru answered a %s request with a body that is not JSON.", method)
-                raise KitaruTransient from None
+                raise KitaruMalformedResponse from None
         logger.warning("Kitaru answered a %s request with HTTP %d.", method, status)
         if status == 403:
             raise KitaruForbidden
@@ -154,7 +161,10 @@ class KitaruApi:
         return await self._send("GET", path, params=params)
 
     async def _list(self, path: str, filter: dict | None = None, **extra) -> list[dict]:
-        items, cursor = [], None
+        return [item async for page in self._list_pages(path, filter, **extra) for item in page]
+
+    async def _list_pages(self, path: str, filter: dict | None = None, **extra) -> AsyncIterator[list[dict]]:
+        cursor = None
         while True:
             params = {"size": PAGE_SIZE, **extra}
             if filter is not None:
@@ -162,10 +172,14 @@ class KitaruApi:
             if cursor:
                 params["cursor"] = cursor
             page = await self._get(path, params)
-            items.extend(page["items"])
+            if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+                raise KitaruMalformedResponse
+            yield page["items"]
             cursor = page.get("next_cursor")
+            if cursor is not None and not isinstance(cursor, str):
+                raise KitaruMalformedResponse
             if not cursor:
-                return items
+                return
 
     # Setup reads, for the preflight.
 
@@ -268,6 +282,96 @@ class KitaruApi:
         the same job. A task has `kind`, `status` and `worker_id`: the worker of its last attempt."""
         of_job = condition("job_id", job_id)
         return await self._list("/api/v1/tasks", of_job if kind is None else {"and": [of_job, condition("kind", kind)]})
+
+    async def _metering_list(self, path: str, filter: dict | None = None) -> tuple[list[dict], bool]:
+        """Keep confirmed pages on a permanent lookup failure. Temporary failures retry collection."""
+        rows = []
+        try:
+            async for page in self._list_pages(path, filter):
+                rows.extend(page)
+        except (KitaruForbidden, KitaruMalformedResponse, KitaruRejected):
+            return rows, True
+        return rows, False
+
+    async def _evaluator_tasks(self, field: str, ids: list[str]) -> tuple[list[dict], bool]:
+        tasks = []
+        incomplete = False
+        for index in range(0, len(ids), 100):
+            batch = ids[index:index + 100]
+            selector = {"field": field, "op": "in", "value": batch}
+            if field == "job_id":
+                selector = {"and": [selector, condition("kind", "evaluator")]}
+            rows, missing_page = await self._metering_list("/api/v1/tasks", selector)
+            incomplete |= missing_page
+            for row in rows:
+                kind = row.get("kind") if isinstance(row, dict) else None
+                if not isinstance(kind, str) or not kind:
+                    incomplete = True
+                    continue
+                if kind != "evaluator":
+                    continue
+                task_id, attempt = row.get("id"), row.get("attempt")
+                if (not isinstance(task_id, str) or not task_id or type(attempt) is not int
+                        or attempt < 0 or row.get(field) not in batch):
+                    incomplete = True
+                    continue
+                tasks.append(row)
+        return tasks, incomplete
+
+    async def list_run_evaluator_tasks(self, run_id: str) -> tuple[list[dict], bool]:
+        """Return verified Run tasks, including tasks without verdicts, and whether the list is incomplete."""
+        jobs, missing_page = await self._metering_list(f"/api/v1/experiment-runs/{run_id}/jobs")
+        job_ids = [job["id"] for job in jobs if isinstance(job, dict) and isinstance(job.get("id"), str) and job["id"]]
+        tasks, missing_tasks = await self._evaluator_tasks("job_id", job_ids)
+        return tasks, missing_page or len(job_ids) != len(jobs) or missing_tasks
+
+    async def verify_evaluator_task(self, task_id: UUID) -> int:
+        """Return the verified evaluator task attempt for this credential."""
+        headers = dict(self._credential.headers)
+        try:
+            # The task GET also accepts accounts, including the anonymous account of auth=none.
+            # Stock Kitaru uses distinct account-route denials for task and worker credentials.
+            account = await self._client.get(ACCOUNT_PATH, headers=headers)
+            if account.status_code in (200, 401):
+                raise KitaruForbidden
+            if account.status_code != 403:
+                raise KitaruTransient
+            denial = _detail(account)
+            if denial != "Task credentials are not accepted on this route.":
+                if denial != "Worker credentials are not accepted on this route.":
+                    logger.warning("Kitaru returned an unexpected account denial while verifying a Judge usage report.")
+                raise KitaruForbidden
+            task = await self._client.get(f"/api/v1/tasks/{task_id}", headers=headers)
+            if task.status_code in (401, 403, 404):
+                raise KitaruForbidden
+            if task.status_code != 200:
+                raise KitaruTransient
+            data = task.json()
+        except (httpx.HTTPError, ValueError):
+            raise KitaruTransient from None
+        if not isinstance(data, dict) or data.get("id") != str(task_id):
+            raise KitaruTransient
+        if data.get("kind") != "evaluator":
+            raise KitaruForbidden
+        attempt = data.get("attempt")
+        if type(attempt) is not int or attempt < 1:
+            raise KitaruTransient
+
+        # Kitaru has authenticated this exact token and authorized it for the requested ID.
+        # Its task GET allows a superseded attempt, so compare the verified token's claim.
+        try:
+            _, payload, _ = headers["Authorization"].split()[1].split(".")
+            claims = json.loads(urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        except (ValueError, IndexError):
+            raise KitaruForbidden from None
+        if not isinstance(claims, dict) or claims.get("attempt") != attempt:
+            raise KitaruForbidden
+        return attempt
+
+    async def evaluator_attempts(self, task_ids: set[str]) -> dict[str, int]:
+        """Return confirmed attempts. Collection estimates the requested tasks missing from this mapping."""
+        tasks, _ = await self._evaluator_tasks("id", sorted(task_ids))
+        return {task["id"]: task["attempt"] for task in tasks}
 
     # The evidence of one run.
 

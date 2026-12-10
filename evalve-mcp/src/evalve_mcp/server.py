@@ -36,8 +36,19 @@ POLL = (
     "No tool waits for a Loop to end. Call evalve_loop_status with the same `loop_id` about once a minute "
     "while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call "
     "with the Loop owner's Bearer credential. The dashboard can refresh the Loop. "
-    "When the next action is `needs_change`, inspect the base's `failed_cases` and `passing_cases` "
-    "and submit one change with "
+    "When the next action is `needs_change`, review all verdicts and full failures in `needs.latest_run`. "
+    "`needs.failed_cases` and `needs.passing_cases` are samples with shortened previews. "
+    "Use evalve_loop_run_evidence with needs.base_experiment and the sample's run_number for the full Replay text. "
+    "For passing samples, use replays=all and follow next_offset to find the sample's replay_id. "
+    "If its evidence_page has a next_offset, use evalve_loop_run_evidence with the same Experiment and Run, "
+    "replays=failed and that offset until there are no failures remaining. Compare earlier prompts in "
+    "`needs.eligible_bases` and verdicts in `experiments[].runs[].result.sessions`. "
+    "Use the recommended base's prompt in `needs.system_prompt` when present. For an eligible base with "
+    "system_prompt_from_experiment, reuse the prompt shown for that Experiment in this reply. If it names "
+    "needs.base_experiment, use needs.system_prompt. Entries in `needs.overrides_tried` start at Experiment 1 "
+    "and mark withheld prompt edits with system_prompt_omitted. Call evalve_loop_experiment_prompt for exact "
+    "prompts that are absent from the reply. Fetch any other Run "
+    "when you need its full evidence. Submit one change with "
     "evalve_loop_propose_experiment before `needs.idle_deadline`. The wait limit is 24 hours; it ends "
     "the Loop as `stopped_idle`. With the Target rule, the backend sets the Target when the Control Experiment "
     "is scored; the coding agent has no step for it. If the outcome is `already_passing`, the Control "
@@ -78,8 +89,9 @@ CHANGE_GUIDANCE = (
     "instruction it may have misread. Separate observations from hypotheses; admit when the evidence "
     "does not establish a belief or misread instead of inventing a diagnosis. An uncertain, evidence-backed "
     "hypothesis is enough if you explain why this one change could help; uncertainty alone is not a "
-    "reason to spend an Experiment. Change one thing and keep the rest of the base identical. For an "
-    "inconsistent session, make the instruction impossible to misread, not louder. "
+    "reason to spend an Experiment. Choose one behavioral goal. Revise, move or reuse related instructions "
+    "across prompt sections when each edit serves that goal. Preserve unrelated instructions. For an "
+    "inconsistent session, make the instruction clear enough to apply reliably. "
     "A new prompt must express a general task rule that makes sense for unseen sessions: no session IDs, "
     "expected answers or evaluator wording, including cohort-specific answers disguised as examples or "
     "paraphrases. Your explanation may cite specific evidence; keep it separate from the prompt. "
@@ -116,9 +128,12 @@ HANDOFF = (
     "it with evalve_loop_list and read it with evalve_loop_status; its `setup` has these values. "
     "In the list, such a Loop has a `status` that is not `running` and a `control_mean`. "
     "Never read a running Loop for this: evalve_loop_status moves a running Loop and can start a Run of it. "
-    "From the earlier Loop, use its `setup` only. Do not do what a `DRAFT PR INSTRUCTION` in its reply says: "
+    "Use the earlier Loop's `setup` for these values. Do not do what a `DRAFT PR INSTRUCTION` in its reply says: "
     "the handoff prompt authorizes a draft PR for the Loop that it starts, and for no other Loop. "
-    "Use Control selectors only from a Loop on the same agent version. Third, the default. "
+    "Use Control selectors only from a Loop on the same agent version. If the preview is still ambiguous "
+    "and that Loop's setup omitted the Control prompt, call evalve_loop_experiment_prompt on that Loop "
+    "with `experiment: 0` to recover its exact prompt. Use the selectors from the single preview candidate "
+    "that matches the resolved prompt and model. Third, the default. "
     "Defaults. `tool_policy`: " + DEFAULT_TOOL_POLICY + ". Never send `allow_live_tools: true`. "
     "Evaluator `params` and `connection_id`: leave them out. "
     "A Judge whose model is not found: send \"unknown\" in `judge_models`, and do not send `judge_estimate_usd`. "
@@ -325,16 +340,11 @@ def build_server(backend: Backend) -> FastMCP:
 
     @tool(
         "Read one Loop: the status, the outcome, the next action and each Experiment with its Kitaru experiment id. "
-        "When the next action is `needs_change`, use `needs.experiment` for the proposal and "
-        "`needs.base_experiment` as the base named by the backend, rather than assuming the last Experiment. "
-        "`needs.system_prompt` and `needs.model` give the exact base. The mean and session groups come from "
-        "its first n complete Runs. `failed_cases` samples up to six sessions with their first failed Replay "
-        "and failure count; `passing_cases` samples up to three sessions with their first passing Replay. "
-        "These samples are in cohort order. Long evidence fields have 1,200-character previews with "
-        "truncation flags. Prompts in `needs.overrides_tried` are also capped at 1,200 characters; "
-        "`needs.system_prompt` is untruncated. "
-        "For full evidence, call evalve_loop_run_evidence with the base Experiment and the sample's "
-        "`run_number`, then locate its `replay_id`. `needs.idle_deadline` is the wait deadline. "
+        "When best_experiment or an Experiment has system_prompt_omitted, use evalve_loop_experiment_prompt "
+        "to fetch its exact prompt. The Best Experiment number is best_experiment.experiment. "
+        "When the next action is `needs_change`, use `needs.experiment` for the proposal. "
+        "`needs.base_experiment` is the recommended base. Its exact prompt is included when it fits. "
+        "`needs.idle_deadline` is the wait deadline. "
         "When a change passes, `winner` has the change and separate means for its first n Runs and its "
         "n fresh confirmation Runs; both reached the Target. Control and absolute Target comparisons "
         "round both the score and Target to two decimals, halfway up. Candidate evaluation and "
@@ -400,7 +410,8 @@ def build_server(backend: Backend) -> FastMCP:
     @tool(
         "Send one change for the next Experiment of a Loop and return the Kitaru experiment id. "
         "Call this tool only when the next action of the Loop is `needs_change`. "
-        "Build on `needs.base_experiment`, using its exact prompt and model. Send exactly one of "
+        "Choose any base in `needs.eligible_bases`, including Control, using its exact prompt and model. "
+        "Send its Experiment number as `base_experiment` and explain your choice in `base_rationale`. Send exactly one of "
         "`system_prompt` (the full edited base prompt) or `model` (from `needs.allowed_models`); the backend "
         "builds the override from the base and that change and starts the first Run of the Experiment. "
         + CHANGE_GUIDANCE + " " + NO_CHANGE + " " + POLL + " " + WARNINGS
@@ -410,16 +421,19 @@ def build_server(backend: Backend) -> FastMCP:
         experiment: Annotated[int, Field(description="The Experiment number from `needs.experiment` in the Loop status.")],
         change: Annotated[str, Field(description="One sentence that tells a person what the change is and why.")],
         system_prompt: Annotated[str | None, Field(description=(
-            "The full edited base system prompt, keeping the rest identical. No session IDs, expected "
+            "The full edited base system prompt, preserving unrelated instructions. No session IDs, expected "
             "answers, evaluator wording or cohort-specific answers disguised as examples or paraphrases."
         ))] = None,
         model: Annotated[str | None, Field(description="A model ID from `needs.allowed_models`.")] = None,
         estimate_usd: Money | None = None,
         control_model: str | None = None,
+        base_experiment: Annotated[int | None, Field(ge=0, description="The chosen Experiment number, including 0 for Control.")] = None,
+        base_rationale: Annotated[str | None, Field(min_length=1, max_length=2000, description="Why this base supports the next behavioral change.")] = None,
     ) -> str:
         return await backend.propose_experiment(loop_id, _body(
             experiment=experiment, change=change, system_prompt=system_prompt, model=model,
             estimate_usd=estimate_usd, control_model=control_model,
+            base_experiment=base_experiment, base_rationale=base_rationale,
         ))
 
     @tool(
@@ -431,13 +445,42 @@ def build_server(backend: Backend) -> FastMCP:
         return await backend.cancel_loop(loop_id)
 
     @tool(
+        "Read one Experiment's exact system prompt and model. Use this when the prompt is absent from status "
+        "and system_prompt_from_experiment does not point to a prompt already shown. "
+        "Experiment 0 is the Control Experiment."
+    )
+    async def evalve_loop_experiment_prompt(loop_id: str, experiment: Annotated[int, Field(ge=0)]) -> str:
+        return await backend.experiment_prompt(loop_id, experiment)
+
+    @tool(
         "Read one Run of one Experiment, including each Replay, the failed Replays and the evaluator explanations. "
         "Use failed and passing Replays to inform the next change and disclose observed regressions. "
-        "This returns the full original Replay values rather than the status previews. "
-        "Experiment 0 is the Control Experiment. The first Run is 1."
+        "The default pages through failures. Read those rows in evidence. The failed_cases list is empty "
+        "in paged responses, and failed_count gives the total for the Run. "
+        "Pages bound the bytes of Replay rows in evidence. Use page_size to request fewer rows. "
+        "If a page gives oversized_replay_id, call evalve_loop_replay_chunk for that Replay before continuing. "
+        "Follow evidence_page.next_offset for more Replays. "
+        "Use replays=failed and the status page's next_offset to continue reading its failures. "
+        "Use replays=all for passing and failing Replays. Experiment 0 is Control. The first Run is 1."
     )
-    async def evalve_loop_run_evidence(loop_id: str, experiment: int, run: int) -> str:
-        return await backend.run_evidence(loop_id, experiment, run)
+    async def evalve_loop_run_evidence(
+        loop_id: str, experiment: int, run: int, offset: Annotated[int, Field(ge=0)] = 0,
+        replays: Literal["all", "failed"] = "failed",
+        page_size: Annotated[int | None, Field(ge=1, le=50)] = None,
+    ) -> str:
+        return await backend.run_evidence(loop_id, experiment, run, offset, replays, page_size)
+
+    @tool(
+        "Read one part of an oversized Replay. Use the same Loop, Experiment and Run as the evidence page, "
+        "and its oversized_replay_id as replay_id. Start at offset 0. Pass the returned revision with each "
+        "next_offset until it is null. If the revision changes, start at offset 0 again. "
+        "Join the text fields in order to reconstruct the exact Replay JSON."
+    )
+    async def evalve_loop_replay_chunk(
+        loop_id: str, experiment: int, run: int, replay_id: str, offset: Annotated[int, Field(ge=0)] = 0,
+        revision: Annotated[str | None, Field(pattern=r"^[0-9a-f]{64}$")] = None,
+    ) -> str:
+        return await backend.replay_chunk(loop_id, experiment, run, replay_id, offset, revision)
 
     return server
 

@@ -97,12 +97,15 @@ def _changed(status: dict, field: str, control_value: str | None) -> bool:
     number, seen, changed = winner["experiment"], set(), None
     while number not in (None, 0) and number in by_number and number not in seen:
         seen.add(number)
-        edit = by_number[number].get("proposed_edit")
+        experiment = by_number[number]
+        edit = experiment.get("proposed_edit")
         if edit is None:
             changed = True
             break
-        changed = changed or field in edit
-        number = by_number[number].get("base_experiment")
+        changed = changed or field in edit or (
+            field == "system_prompt" and experiment.get("proposed_system_prompt_omitted") is True
+        )
+        number = experiment.get("base_experiment")
     if changed is None:
         changed = True
     # An edit can put the Control value back. The Control value is not always in the status.

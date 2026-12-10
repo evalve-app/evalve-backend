@@ -201,6 +201,43 @@ MIGRATIONS = (
                 REFERENCES model_catalog_attempts (agent_version_id, number)
         );
     """),
+    (10, """
+        CREATE TABLE judge_usage (
+            task_id uuid NOT NULL,
+            attempt integer NOT NULL CHECK (attempt > 0),
+            calls jsonb NOT NULL,
+            PRIMARY KEY (task_id, attempt)
+        );
+    """),
+    (11, """
+        ALTER TABLE experiments ADD COLUMN base_rationale text;
+    """),
+    (12, """
+        CREATE TABLE replay_chunks (
+            loop_id text NOT NULL,
+            experiment_number integer NOT NULL,
+            run_number integer NOT NULL,
+            replay_id text NOT NULL,
+            part integer NOT NULL,
+            control_run integer NOT NULL,
+            revision text NOT NULL,
+            total_characters integer NOT NULL,
+            content text NOT NULL,
+            PRIMARY KEY (loop_id, experiment_number, run_number, replay_id, part),
+            FOREIGN KEY (loop_id, experiment_number, run_number)
+                REFERENCES runs (loop_id, experiment_number, number) ON DELETE CASCADE
+        );
+    """),
+    (13, """
+        ALTER TABLE replay_chunks ADD COLUMN format_version integer NOT NULL DEFAULT 1;
+    """),
+    (14, """
+        ALTER TABLE judge_usage ADD COLUMN reported_at timestamptz;
+        ALTER TABLE judge_usage ALTER COLUMN reported_at SET DEFAULT now();
+    """),
+    (15, """
+        ALTER TABLE replay_chunks ADD COLUMN layout_hash text;
+    """),
 )
 
 

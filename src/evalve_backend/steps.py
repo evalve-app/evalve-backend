@@ -23,13 +23,14 @@ ends and workers are deleted. Dashboard refreshes leave that retry to an owner d
 from __future__ import annotations
 
 import copy
-import json
 import logging
 from asyncio import to_thread
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Protocol, TypeVar
+from uuid import UUID
 
 import httpx
 
@@ -40,10 +41,12 @@ from evalve_backend.control_baseline import ControlBaselineError, resolve_contro
 from evalve_backend.executor import (
     START_SETTLES_WITHIN, AmbiguousRun, ExecutionFailed, ExperimentSpec, KitaruExecutor, RunEvidence, RunGone, RunSpec,
 )
-from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected, KitaruTransient
+from evalve_backend.kitaru_api import (
+    KitaruApi, KitaruNotFound, KitaruRejected, KitaruTransient,
+)
 from evalve_backend.loop_steps import PreparedStart, StepUnavailable
 from evalve_backend.preflight import preflight, run_spec_hash
-from evalve_backend.pricing import fill_session_cost, judge_cost
+from evalve_backend.pricing import fill_session_cost, judge_cost, recorded_judge_cost
 from evalve_backend.settings import Executor
 from evalve_backend.store import RunPlan, RunWorker, Store
 from evalve_backend.task_failures import LoopTaskUnavailable, terminal_failure_reason
@@ -72,33 +75,71 @@ def rules_state(loop: dict) -> dict:
     }
 
 
-def _run_judge_cost(evidence: RunEvidence, state: dict) -> tuple[Decimal, list[str], list[str]]:
-    """The Judge cost estimate of a Run, the evaluators whose cost is unknown, and every evaluator that wrote a
-    result for a result session. Only an evaluator that wrote a result was priced (or found unknown)."""
-    providers = state["preflight"].get("evaluator_providers", {})
-    # A Loop stored before Judge models were kept has none: it prices with the newest jev model.
-    default_models = state["preflight"].get("judge_default_models", {})
-    refs = {spec["version_id"]: loop_rules.evaluator_ref(spec) for spec in state["evaluators"]}
+def _task_uuid(task_id: str | None) -> UUID | None:
+    if isinstance(task_id, str):
+        try:
+            return UUID(task_id)
+        except ValueError:
+            pass
+    return None
+
+
+def _estimate_judge(session: dict, state: dict, spec: dict, *, usage_reported: bool) -> Decimal | None:
+    ref = loop_rules.evaluator_ref(spec)
+    preflight = state["preflight"]
+    evaluator = {
+        "ref": ref, "provider": preflight.get("evaluator_providers", {}).get(ref),
+        "default_model": preflight.get("judge_default_models", {}).get(ref), "usage_reported": usage_reported,
+    }
+    return judge_cost(session, evaluator, spec.get("params", {}), state["config"])
+
+
+def _run_judge_cost(
+    evidence: RunEvidence, state: dict, reports: dict[tuple[str, int], list[dict]], attempts: dict[str, int],
+) -> tuple[Decimal, Decimal, list[str], list[str], set[UUID], bool]:
+    """Charge Judge attempts for the evaluations that count toward the Run score."""
+    reports_by_task = defaultdict(dict)
+    for (task_id, attempt), calls in reports.items():
+        reports_by_task[task_id][attempt] = calls
     result_ids = {replay.get("result_session_id") for replay in evidence.replays if replay.get("result_session_id")}
-    total, unknown, charged, evaluated = Decimal(0), set(), set(), set()
-    for row in evidence.evaluations:
-        ref = refs.get(row.get("evaluator_version_id"))
-        session_id = row["session_id"]
-        if ref is None or session_id not in result_ids:
-            continue
-        # One evaluator task can write several named results for a session; the Judge ran once.
-        task = (session_id, row.get("evaluator_version_id"), json.dumps(row.get("evaluator_params"), sort_keys=True))
+    recorded = estimated = Decimal(0)
+    unknown, charged, evaluated = set(), set(), set()
+    incomplete = False
+    for row, spec in loop_rules.matching_evaluations(state["evaluators"], evidence.evaluations, result_ids):
+        version_id, session_id = spec["version_id"], row["session_id"]
+        ref = loop_rules.evaluator_ref(spec)
+        # Older evaluation rows may omit task IDs. Their estimates use the session and evaluator.
+        task_id = _task_uuid(row.get("task_id"))
+        task = task_id or (session_id, version_id)
         if task in charged:
             continue
         charged.add(task)
         evaluated.add(ref)
-        evaluator = {"ref": ref, "provider": providers.get(ref), "default_model": default_models.get(ref)}
-        cost = judge_cost(evidence.sessions.get(session_id, {}), evaluator, row.get("evaluator_params"), state["config"])
+        task_reports = reports_by_task.get(str(task_id), {})
+        current_attempt = attempts.get(str(task_id), 0)
+        attempts_to_estimate = {current_attempt: Decimal(0)}
+        for attempt, calls in task_reports.items():
+            if attempt > current_attempt:
+                continue
+            cost, unpriced = recorded_judge_cost(calls, row.get("created"))
+            recorded += cost
+            if unpriced or not calls:
+                attempts_to_estimate[attempt] = cost
+                incomplete |= 0 < unpriced < len(calls)
+            else:
+                attempts_to_estimate.pop(attempt, None)
+        if not attempts_to_estimate:
+            continue
+        cost = _estimate_judge(evidence.sessions.get(session_id, {}), state, spec, usage_reported=bool(task_reports))
         if cost is None:
             unknown.add(ref)
+            incomplete |= bool(task_reports)
         else:
-            total += cost
-    return total, sorted(unknown), sorted(evaluated)
+            # The fallback is for a whole attempt. Add only the part above the known subtotal.
+            estimated += sum(max(Decimal(0), cost - subtotal) for subtotal in attempts_to_estimate.values())
+    matched_tasks = {task for task in charged if isinstance(task, UUID)}
+    return recorded, estimated, sorted(unknown), sorted(evaluated), matched_tasks, incomplete
+
 
 
 class LoopTaskLifecycle(Protocol):
@@ -534,10 +575,39 @@ class _Step:
                 except KitaruRejected:
                     continue
                 filled_costs[session_id] = fill_session_cost(session, nodes)
-            judge_estimate, unknown_judges, judge_evaluated = _run_judge_cost(evidence, state)
+            task_ids = {task_id for row in evidence.evaluations if (task_id := _task_uuid(row.get("task_id"))) is not None}
+            reports = await to_thread(self.store.judge_usage_for_tasks, task_ids)
+            reported_task_ids = {task_id for task_id, _ in reports}
+            attempts = await self.api.evaluator_attempts(reported_task_ids)
+            judge_recorded, judge_estimate, unknown_judges, judge_evaluated, matched_tasks, judge_cost_incomplete = _run_judge_cost(
+                evidence, state, reports, attempts,
+            )
+            matched_ids = {str(task_id) for task_id in matched_tasks}
+            matched_reports_missing = (reported_task_ids & matched_ids) - attempts.keys()
+            if matched_reports_missing:
+                logger.warning("Kitaru could not confirm all Judge task attempts. Using estimates for unconfirmed tasks.")
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
-                                          filled_costs, judge_estimate=judge_estimate, unknown_judges=unknown_judges,
-                                          judge_evaluated=judge_evaluated)
+                                          filled_costs, judge_recorded=judge_recorded, judge_estimate=judge_estimate,
+                                          unknown_judges=unknown_judges, judge_evaluated=judge_evaluated)
+            result["cost_incomplete"] |= judge_cost_incomplete or bool(matched_reports_missing)
+            skipped_report_ids = reported_task_ids - matched_ids
+            # Kitaru creates evaluator tasks only after a Replay has a result session.
+            missing_verdict = result["outcome"] == "incomplete" and any(
+                row["result_session_id"] and any(item["id"] is None for item in row["evaluations"].values())
+                for row in result["rows"]
+            )
+            if skipped_report_ids or missing_verdict:
+                extra_recorded, extra_estimated, extra_unknown, extra_evaluated, incomplete = await self.unmatched_judge_cost(
+                    run["run_id"], matched_tasks, skipped_report_ids, state, evidence,
+                )
+                result["cost_incomplete"] |= incomplete
+                for field, extra in (
+                    ("judge_recorded_usd", extra_recorded), ("recorded_cost_usd", extra_recorded),
+                    ("judge_estimate_usd", extra_estimated), ("cost_usd", extra_recorded + extra_estimated),
+                ):
+                    result[field] = str(loop_rules.dollars(result[field]) + extra)
+                result["judge_cost_unknown"] = sorted(set(result["judge_cost_unknown"]) | extra_unknown)
+                result["judge_evaluated"] = sorted(set(result["judge_evaluated"]) | extra_evaluated)
             if stopped_at_deadline:
                 # The run is not completed, so the score is already `incomplete`.
                 result["run_error"] = interruption or self.deadline_reason(run)
@@ -545,7 +615,12 @@ class _Step:
         if self.loop_task_workers and result["outcome"] == "complete":
             foreign = await self.foreign_tasks(experiment["number"], run)
             if foreign is None:
-                result = self.missing_result(run)
+                # The missing Run cannot supply a trusted score. Its costs were collected before this check.
+                costs = {field: result[field] for field in (
+                    "costs", "kitaru_cost_usd", "repriced_cost_usd", "recorded_cost_usd", "cost_usd",
+                    "judge_recorded_usd", "judge_estimate_usd", "judge_cost_unknown", "judge_evaluated",
+                )}
+                result = self.missing_result(run) | costs
             elif foreign:
                 result |= {"outcome": "incomplete", "run_error": FOREIGN_TASKS_REASON.format(count=foreign),
                            "foreign_tasks": foreign}
@@ -586,6 +661,9 @@ class _Step:
             saved = await to_thread(self.store.get_run, self.owner, self.loop_id, experiment["number"], run["number"])
             rows.extend(saved["evidence"])
         session_ids = dict.fromkeys(row["result_session_id"] for row in rows if row["result_session_id"])
+        if result["run_status"] == "missing" and not session_ids:
+            # A budget stop can end Control before any Replay is available to resolve its baseline.
+            return {}
         nodes = []
         for session_id in session_ids:
             nodes.extend(await self.api.list_session_nodes(session_id))
@@ -629,6 +707,52 @@ class _Step:
             raise StepUnavailable from None
         await self.load()
         return True
+
+    async def unmatched_judge_cost(
+        self, run_id: str, matched_tasks: set[UUID], skipped_report_ids: set[str], state: dict, evidence: RunEvidence,
+    ) -> tuple[Decimal, Decimal, set[str], set[str], bool]:
+        """Charge reports from verified Run tasks outside the scored evaluations."""
+        tasks, incomplete = await self.api.list_run_evaluator_tasks(run_id)
+        unmatched = {
+            task_id: task for task in tasks
+            if (task_id := _task_uuid(task.get("id"))) is not None and task_id not in matched_tasks
+        }
+        reports = await to_thread(self.store.judge_usage_for_tasks, set(unmatched))
+        recorded = estimated = Decimal(0)
+        unknown, evaluated = set(), set()
+        incomplete |= bool(skipped_report_ids - {str(task_id) for task_id in unmatched})
+        specs = {spec["version_id"]: spec for spec in state["evaluators"]}
+        result_ids = {replay.get("result_session_id") for replay in evidence.replays}
+        for (task_id, attempt), calls in reports.items():
+            task = unmatched[UUID(task_id)]
+            if attempt > task["attempt"]:
+                incomplete = True
+                continue
+            subtotal, unpriced = recorded_judge_cost(calls, task.get("updated"))
+            recorded += subtotal
+            version = task.get("plugin_version_id")
+            spec = specs.get(version) if isinstance(version, str) else None
+            if spec is not None:
+                # A verified usage report identifies a Judge that ran even when it wrote no verdict.
+                evaluated.add(loop_rules.evaluator_ref(spec))
+            if calls and not unpriced:
+                continue
+            incomplete |= 0 < unpriced < len(calls)
+            if spec is None:
+                incomplete = True
+                continue
+            # Apply an evaluator's estimate only when Kitaru identifies its version and Replay.
+            session = task.get("input_session_id")
+            cost = (_estimate_judge(evidence.sessions.get(session, {}), state, spec, usage_reported=True)
+                    if isinstance(session, str) and session in result_ids else None)
+            if cost is None:
+                incomplete = True
+                unknown.add(loop_rules.evaluator_ref(spec))
+            else:
+                estimated += max(Decimal(0), cost - subtotal)
+        if incomplete:
+            logger.warning("Could not account for all unmatched Judge usage for Loop %s, Run %s.", self.loop_id, run_id)
+        return recorded, estimated, unknown, evaluated, incomplete
 
     async def claimed_agent_tasks(self, run: dict) -> int | None:
         """Count tasks ever claimed, not current worker IDs, which a requeue can erase."""
