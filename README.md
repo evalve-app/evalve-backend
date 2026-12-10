@@ -622,6 +622,14 @@ database: do not restore a snapshot from a release before 0.6.0 into it. The
 [end state check](docs/runbooks/loop-ends-check.md) and the [live check](docs/runbooks/loop-steps-live-check.md)
 apply to 0.6.0 and later.
 
+### Proposal evidence
+
+When a Loop needs a change, status includes verdicts and the first page of full failures
+from the latest scored Experiment's last failing Run. If it has no failing Run, status
+uses its latest scored Run. The response includes exact prompts and models for eligible
+bases and compact verdicts in each Experiment's Run results. Use the Run evidence route
+to read any Run or continue a failure page with `replays=failed` and its `next_offset`.
+
 ## Judge usage reporting
 
 An evaluator can send one provider call to `POST /evalve/v1/evaluator-tasks/{task_id}/usage`

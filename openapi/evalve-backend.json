@@ -840,6 +840,36 @@
         "title": "Evaluator",
         "type": "object"
       },
+      "EvidencePage": {
+        "properties": {
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "remaining": {
+            "title": "Remaining",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "remaining",
+          "next_offset"
+        ],
+        "title": "EvidencePage",
+        "type": "object"
+      },
       "ExperimentAccepted": {
         "properties": {
           "base_experiment": {
@@ -2730,6 +2760,14 @@
             "title": "Base Experiment",
             "type": "integer"
           },
+          "eligible_bases": {
+            "description": "Exact prompts and models of eligible Experiments. Their compact verdicts are in experiments[].runs.",
+            "items": {
+              "$ref": "#/components/schemas/ProposalBase"
+            },
+            "title": "Eligible Bases",
+            "type": "array"
+          },
           "experiment": {
             "title": "Experiment",
             "type": "integer"
@@ -2752,6 +2790,16 @@
               }
             ],
             "title": "Idle Deadline"
+          },
+          "latest_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProposalRunEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "mean": {
             "anyOf": [
@@ -2832,9 +2880,90 @@
           "overrides_tried",
           "failed_cases",
           "passing_cases",
-          "idle_deadline"
+          "idle_deadline",
+          "eligible_bases"
         ],
         "title": "NeedsChange",
+        "type": "object"
+      },
+      "ProposalBase": {
+        "properties": {
+          "experiment_number": {
+            "title": "Experiment Number",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "system_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Prompt"
+          }
+        },
+        "required": [
+          "experiment_number",
+          "system_prompt",
+          "model"
+        ],
+        "title": "ProposalBase",
+        "type": "object"
+      },
+      "ProposalRunEvidence": {
+        "properties": {
+          "evidence_page": {
+            "$ref": "#/components/schemas/EvidencePage"
+          },
+          "experiment_number": {
+            "title": "Experiment Number",
+            "type": "integer"
+          },
+          "failed_cases": {
+            "items": {
+              "$ref": "#/components/schemas/ReplayEvidence"
+            },
+            "title": "Failed Cases",
+            "type": "array"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "run_number": {
+            "title": "Run Number",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/RunSession"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "experiment_number",
+          "run_number",
+          "run_id",
+          "sessions",
+          "failed_cases",
+          "evidence_page"
+        ],
+        "title": "ProposalRunEvidence",
         "type": "object"
       },
       "ProposeExperiment": {
@@ -3168,6 +3297,16 @@
               }
             ],
             "title": "Evidence"
+          },
+          "evidence_page": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidencePage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "experiment_number": {
             "title": "Experiment Number",
@@ -5363,7 +5502,7 @@
     },
     "/evalve/v1/loops/{loop_id}/experiments/{experiment}/runs/{run}": {
       "get": {
-        "description": "Read the evidence collected for one Run.",
+        "description": "Read original Replay evidence. A page can include all Replays or only failures.",
         "operationId": "run_evidence_evalve_v1_loops__loop_id__experiments__experiment__runs__run__get",
         "parameters": [
           {
@@ -5393,6 +5532,55 @@
               "minimum": 1,
               "title": "Run",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Offset"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 50,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Page Size"
+            }
+          },
+          {
+            "in": "query",
+            "name": "replays",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "failed"
+              ],
+              "title": "Replays",
+              "type": "string"
             }
           }
         ],

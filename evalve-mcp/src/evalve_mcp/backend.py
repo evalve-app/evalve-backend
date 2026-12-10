@@ -173,8 +173,11 @@ class Backend:
     async def cancel_loop(self, loop_id: str) -> str:
         return await self._call("POST", f"/v1/loops/{_segment(loop_id)}/cancel")
 
-    async def run_evidence(self, loop_id: str, experiment: int, run: int) -> str:
-        return await self._call("GET", f"/v1/loops/{_segment(loop_id)}/experiments/{experiment}/runs/{run}")
+    async def run_evidence(self, loop_id: str, experiment: int, run: int, offset: int, replays: str) -> str:
+        return await self._call(
+            "GET", f"/v1/loops/{_segment(loop_id)}/experiments/{experiment}/runs/{run}",
+            params={"offset": offset, "replays": replays},
+        )
 
     async def _call(
         self, method: str, path: str, *, refusal_text: Callable[[BackendError], str] = str, **options,

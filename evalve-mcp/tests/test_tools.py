@@ -283,7 +283,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(tool=name):
                 for words in (
                     "No tool waits", "same `loop_id`", "once a minute", "Stop polling",
-                    "Bearer credential", "dashboard can refresh", "needs_change", "failed_cases",
+                    "Bearer credential", "dashboard can refresh", "needs_change", "needs.latest_run", "remaining",
                     "24 hours", "stopped_idle", "already_passing",
                 ):
                     self.assertIn(words, tools[name].description)

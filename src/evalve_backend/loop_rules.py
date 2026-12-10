@@ -484,6 +484,21 @@ def complete_runs(state: dict, number: int) -> list[dict]:
             if run["result"] is not None and run["result"]["outcome"] != "incomplete"]
 
 
+def proposal_evidence_run(state: dict) -> tuple[int, int] | None:
+    """Use the latest Experiment with a scored Run and prefer its most recent failure."""
+    for experiment in reversed(state["experiments"]):
+        number = experiment["number"]
+        runs = complete_runs(state, number)
+        if runs:
+            selected = next(
+                (run for run in reversed(runs)
+                 if any(session["result"] == "fail" for session in run_sessions(state, number, run["result"]))),
+                runs[-1],
+            )
+            return number, selected["number"]
+    return None
+
+
 def complete_results(state: dict, number: int) -> list[dict]:
     """The results of the complete Runs of one Experiment. An incomplete Run decides nothing."""
     return [run["result"] for run in complete_runs(state, number)]

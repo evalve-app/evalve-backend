@@ -401,6 +401,29 @@ class PassingTest(StepsTest):
         self.assertEqual([case["baseline_session_id"] for case in passing], self.kitaru.members[:3])
         self.assertEqual([case["run_number"] for case in passing], [1, 1, 1])
 
+        latest = needs["latest_run"]
+        self.assertEqual((latest["experiment_number"], latest["run_number"]), (1, 5))
+        self.assertEqual(len(latest["sessions"]), 9)
+        self.assertEqual(latest["evidence_page"], {"total": 8, "remaining": 2, "next_offset": 6})
+        self.assertEqual([case["baseline_session_id"] for case in latest["failed_cases"]], self.kitaru.members[:6])
+        self.assertEqual([base["experiment_number"] for base in needs["eligible_bases"]], [0, 1])
+        self.assertEqual(needs["eligible_bases"][0]["system_prompt"], needs["system_prompt"])
+        page = self.api.get(f"{LOOPS}/{loop_id}/experiments/1/runs/5", headers=OWNER,
+                            params={"replays": "failed", "offset": latest["evidence_page"]["next_offset"]}).json()
+        self.assertEqual(page["evidence_page"], {"total": 8, "remaining": 0, "next_offset": None})
+        self.assertEqual([case["baseline_session_id"] for case in page["evidence"]], self.kitaru.members[6:8])
+
+    def test_a_later_passing_run_does_not_hide_the_previous_failure(self):
+        loop_id = self.started(n=2, k=2, target="1")
+        self.finish("fail")
+        self.status(loop_id)
+        self.finish("pass")
+        needs = self.status(loop_id)["needs"]
+        latest = needs["latest_run"]
+        self.assertEqual((latest["experiment_number"], latest["run_number"]), (0, 1))
+        self.assertEqual([session["result"] for session in latest["sessions"]], ["fail", "pass"])
+        self.assertEqual([row["reply"] for row in latest["failed_cases"]], ["reply 0"])
+
     def test_status_caps_each_preview_and_run_evidence_returns_the_original_values(self):
         loop_id = self.started(n=1, k=1, target="0.9")
         run_id = self.latest_run()
@@ -436,6 +459,8 @@ class PassingTest(StepsTest):
         self.assertEqual(row["input"], replay_input)
         self.assertEqual(row["reply"], reply)
         self.assertEqual(row["evaluations"]["policy@1"]["explanation"], explanation)
+        [original] = needs["latest_run"]["failed_cases"]
+        self.assertEqual(original, row)
 
     def test_a_control_experiment_in_which_each_session_passes_each_run_is_already_passing(self):
         loop_id = self.started()

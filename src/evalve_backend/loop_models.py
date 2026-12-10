@@ -256,11 +256,18 @@ class ReplayEvidence(CaseEvidence):
     input: JsonValue = Field(default=None, description="The original input of the Replay's result session.")
 
 
+class EvidencePage(BaseModel):
+    total: int
+    remaining: int
+    next_offset: int | None
+
+
 class RunDetail(RunSummary):
     loop_id: str
     experiment_number: int
     evidence: list[ReplayEvidence] | None
     failed_cases: list[ReplayEvidence]
+    evidence_page: EvidencePage | None = None
 
 
 class RemovedEvaluator(BaseModel):
@@ -450,6 +457,21 @@ class FailedChangeSample(ChangeSample):
     scored_runs: int
 
 
+class ProposalRunEvidence(BaseModel):
+    experiment_number: int
+    run_number: int
+    run_id: str
+    sessions: list[RunSession]
+    failed_cases: list[ReplayEvidence]
+    evidence_page: EvidencePage
+
+
+class ProposalBase(BaseModel):
+    experiment_number: int
+    system_prompt: str | None
+    model: str | None
+
+
 class NeedsChange(BaseModel):
     experiment: int
     base_experiment: int
@@ -463,6 +485,10 @@ class NeedsChange(BaseModel):
     failed_cases: list[FailedChangeSample]
     passing_cases: list[ChangeSample]
     idle_deadline: datetime | None
+    latest_run: ProposalRunEvidence | None = None
+    eligible_bases: list[ProposalBase] = Field(
+        description="Exact prompts and models of eligible Experiments. Their compact verdicts are in experiments[].runs.",
+    )
 
 
 

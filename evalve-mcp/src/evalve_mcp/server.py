@@ -36,8 +36,11 @@ POLL = (
     "No tool waits for a Loop to end. Call evalve_loop_status with the same `loop_id` about once a minute "
     "while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call "
     "with the Loop owner's Bearer credential. The dashboard can refresh the Loop. "
-    "When the next action is `needs_change`, inspect the base's `failed_cases` and `passing_cases` "
-    "and submit one change with "
+    "When the next action is `needs_change`, review all verdicts and full failures in `needs.latest_run`. "
+    "If its evidence_page has a next_offset, use evalve_loop_run_evidence with the same Experiment and Run, "
+    "replays=failed and that offset until there are no failures remaining. Compare earlier prompts in "
+    "`needs.eligible_bases` and verdicts in `experiments[].runs[].result.sessions`. Fetch any other Run "
+    "when you need its full evidence. Submit one change with "
     "evalve_loop_propose_experiment before `needs.idle_deadline`. The wait limit is 24 hours; it ends "
     "the Loop as `stopped_idle`. With the Target rule, the backend sets the Target when the Control Experiment "
     "is scored; the coding agent has no step for it. If the outcome is `already_passing`, the Control "
@@ -325,16 +328,9 @@ def build_server(backend: Backend) -> FastMCP:
 
     @tool(
         "Read one Loop: the status, the outcome, the next action and each Experiment with its Kitaru experiment id. "
-        "When the next action is `needs_change`, use `needs.experiment` for the proposal and "
-        "`needs.base_experiment` as the base named by the backend, rather than assuming the last Experiment. "
-        "`needs.system_prompt` and `needs.model` give the exact base. The mean and session groups come from "
-        "its first n complete Runs. `failed_cases` samples up to six sessions with their first failed Replay "
-        "and failure count; `passing_cases` samples up to three sessions with their first passing Replay. "
-        "These samples are in cohort order. Long evidence fields have 1,200-character previews with "
-        "truncation flags. Prompts in `needs.overrides_tried` are also capped at 1,200 characters; "
-        "`needs.system_prompt` is untruncated. "
-        "For full evidence, call evalve_loop_run_evidence with the base Experiment and the sample's "
-        "`run_number`, then locate its `replay_id`. `needs.idle_deadline` is the wait deadline. "
+        "When the next action is `needs_change`, use `needs.experiment` for the proposal. "
+        "`needs.base_experiment` is the recommended base, with its exact prompt and model. "
+        "`needs.idle_deadline` is the wait deadline. "
         "When a change passes, `winner` has the change and separate means for its first n Runs and its "
         "n fresh confirmation Runs; both reached the Target. Control and absolute Target comparisons "
         "round both the score and Target to two decimals, halfway up. Candidate evaluation and "
@@ -433,11 +429,15 @@ def build_server(backend: Backend) -> FastMCP:
     @tool(
         "Read one Run of one Experiment, including each Replay, the failed Replays and the evaluator explanations. "
         "Use failed and passing Replays to inform the next change and disclose observed regressions. "
-        "This returns the full original Replay values rather than the status previews. "
-        "Experiment 0 is the Control Experiment. The first Run is 1."
+        "Each page contains original Replay values, with evidence_page.remaining and next_offset. "
+        "Use replays=failed and the status page's next_offset to continue reading its failures. "
+        "Use replays=all for passing and failing Replays. Experiment 0 is Control. The first Run is 1."
     )
-    async def evalve_loop_run_evidence(loop_id: str, experiment: int, run: int) -> str:
-        return await backend.run_evidence(loop_id, experiment, run)
+    async def evalve_loop_run_evidence(
+        loop_id: str, experiment: int, run: int, offset: Annotated[int, Field(ge=0)] = 0,
+        replays: Literal["all", "failed"] = "all",
+    ) -> str:
+        return await backend.run_evidence(loop_id, experiment, run, offset, replays)
 
     return server
 

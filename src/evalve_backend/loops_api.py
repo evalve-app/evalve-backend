@@ -137,6 +137,7 @@ LoopStore = Annotated[Store, Depends(get_store)]
 Steps = Annotated[LoopSteps | None, Depends(get_steps)]
 ExperimentNumber = Annotated[int, Path(ge=0)]
 RunNumber = Annotated[int, Path(ge=1)]
+EVIDENCE_PAGE_SIZE = 6
 
 
 def _decimal_string(amount: Decimal) -> str:
@@ -271,6 +272,26 @@ def _failed_cases(run: dict | None) -> list[dict]:
     return [row for row in (run or {}).get("evidence") or [] if row["passed"] is False]
 
 
+def _page_evidence(rows: list[dict], offset: int, page_size: int) -> tuple[list[dict], dict]:
+    page = rows[offset:offset + page_size]
+    remaining = max(0, len(rows) - offset - len(page))
+    return page, {"total": len(rows), "remaining": remaining, "next_offset": offset + len(page) if remaining else None}
+
+
+async def _proposal_evidence(store: Store, loop: dict) -> dict | None:
+    selection = loop_rules.proposal_evidence_run(loop)
+    if selection is None:
+        return None
+    experiment, number = selection
+    saved = await to_thread(store.get_run, None, loop["loop_id"], experiment, number)
+    decided = loop_rules.decided_run(loop, experiment, saved)
+    failures, page = _page_evidence(_failed_cases(decided), 0, EVIDENCE_PAGE_SIZE)
+    return {
+        "experiment_number": experiment, "run_number": number, "run_id": decided["run_id"],
+        "sessions": decided["result"]["sessions"], "failed_cases": failures, "evidence_page": page,
+    }
+
+
 def _baseline_state(loop: dict) -> dict:
     config, preflight = loop["config"], loop["preflight"]
     return {
@@ -331,7 +352,14 @@ async def _change_evidence(store: Store, loop: dict) -> dict:
         evidence[number] = {row["baseline_session_id"]: row | {"run_number": number} for row in rows}
 
     state = _baseline_state(loop)
+    eligible_bases = [
+        {"experiment_number": number, **loop_rules.experiment_prompt_model(state, number, state["control_model"])}
+        for experiment in loop["experiments"]
+        if len(loop_rules.complete_runs(loop, number := experiment["number"])) >= config["n"]
+    ]
     return {
+        "eligible_bases": eligible_bases,
+        "latest_run": await _proposal_evidence(store, loop),
         "base_experiment": base, **loop_rules.experiment_prompt_model(state, base, state["control_model"]),
         "mean": loop_rules.actual_mean_text(scores["mean"]) if scores["mean"] is not None else None,
         "sessions": [{"session_id": session, **score} for session, score in scores["sessions"].items()],
@@ -617,13 +645,24 @@ async def loop_status(
 @router.get(
     "/{loop_id}/experiments/{experiment}/runs/{run}", response_model=models.RunDetail, responses=errors(404),
 )
-async def run_evidence(loop_id: str, experiment: ExperimentNumber, run: RunNumber, caller: SignedIn, store: LoopStore):
-    """Read the evidence collected for one Run."""
+async def run_evidence(
+    loop_id: str, experiment: ExperimentNumber, run: RunNumber, caller: SignedIn, store: LoopStore,
+    offset: Annotated[int | None, Query(ge=0)] = None,
+    page_size: Annotated[int | None, Query(ge=1, le=50)] = None,
+    replays: Literal["all", "failed"] = "all",
+):
+    """Read original Replay evidence. A page can include all Replays or only failures."""
     item = await to_thread(store.get_run, None, loop_id, experiment, run)
     if item is None:
         raise HTTPException(404, "Run not found.")
     decided = loop_rules.decided_run(await _load(store, loop_id), experiment, item)
-    return {**decided, "failed_cases": _failed_cases(decided)}
+    failures = _failed_cases(decided)
+    if offset is None and page_size is None and replays == "all":
+        return {**decided, "failed_cases": failures}
+    rows = failures if replays == "failed" else decided.get("evidence") or []
+    page, pagination = _page_evidence(rows, offset or 0, page_size or EVIDENCE_PAGE_SIZE)
+    return {**decided, "evidence": page, "failed_cases": [row for row in page if row["passed"] is False],
+            "evidence_page": pagination}
 
 
 def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: datetime) -> tuple[dict, RunPlan]:
