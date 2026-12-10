@@ -3,8 +3,10 @@
 import unittest
 from uuid import uuid4
 
+import httpx
+
 from fake_kitaru import FakeKitaru
-from helpers import TOKEN, client
+from helpers import TOKEN, FakeKitaru as MockKitaru, client
 from memory_store import MemoryStore
 
 
@@ -49,6 +51,16 @@ class JudgeUsageTest(unittest.TestCase):
     def test_agent_task_cannot_report_judge_usage(self):
         self.kitaru.tasks[self.task]["kind"] = "agent"
         self.assertEqual(self.report().status_code, 401)
+
+    def test_unexpected_kitaru_denial_is_logged_without_the_response_or_credential(self):
+        self.kitaru = MockKitaru(lambda _request: httpx.Response(403, json={"detail": "private-upstream-text"}))
+        with self.assertLogs("evalve_backend.kitaru_api", "WARNING") as logged:
+            reply = self.report()
+        self.assertEqual(reply.status_code, 401)
+        self.assertEqual(len(self.kitaru.requests), 1)
+        self.assertEqual([entry.getMessage() for entry in logged.records], [
+            "Kitaru returned an unexpected account denial while verifying a Judge usage report.",
+        ])
 
     def test_verification_outage_is_retryable(self):
         self.kitaru.fail("GET", f"/api/v1/tasks/{self.task}", 503)

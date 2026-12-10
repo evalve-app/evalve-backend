@@ -281,7 +281,10 @@ class KitaruApi:
                 raise KitaruForbidden
             if account.status_code != 403:
                 raise KitaruTransient
-            if _detail(account) != "Task credentials are not accepted on this route.":
+            denial = _detail(account)
+            if denial != "Task credentials are not accepted on this route.":
+                if denial != "Worker credentials are not accepted on this route.":
+                    logger.warning("Kitaru returned an unexpected account denial while verifying a Judge usage report.")
                 raise KitaruForbidden
             task = await self._client.get(f"/api/v1/tasks/{task_id}", headers=headers)
             if task.status_code in (401, 403, 404):

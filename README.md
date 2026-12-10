@@ -647,6 +647,7 @@ own database. An identical retry returns 204. Reusing the same call ID for diffe
 returns 409. Send the report before returning the verdict. When collecting the Run, Evalve
 matches reports to Kitaru evaluation task IDs and prices each call once. It still estimates
 completed Judge tasks without usable usage, and the next-Run forecast uses the same rule.
+An unexpected Kitaru account denial during verification is logged as a warning.
 
 ## Tests
 
