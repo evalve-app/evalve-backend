@@ -20,19 +20,22 @@ def status_lines(status: dict) -> list[str]:
 
 
 def spend_text(status: dict) -> str | None:
-    """Say how much of the spend is the Judge estimate: "Spent $1.20 of $5.00 (includes $0.30 Judge cost estimate)".
+    """Show metered and estimated Judge spend when available.
 
-    A Loop with no Judge estimate, or one stored before Judge pricing, gets no Judge text. The status `warnings` name
+    A Loop with no Judge spend gets no Judge text. The status `warnings` name
     each Judge whose cost is not included, so this line does not repeat them.
     """
     spend = status.get("spend")
     if not isinstance(spend, dict) or spend.get("accounted_usd") is None or spend.get("budget_usd") is None:
         return None
     text = f"Spent {_dollars(spend['accounted_usd'])} of {_dollars(spend['budget_usd'])}"
-    judges = spend.get("judge_estimate_usd")
-    if judges is not None and _is_positive(judges):
-        text += f" (includes {_dollars(judges)} Judge cost estimate)"
-    return text
+    judge_parts = [
+        f"{_dollars(spend[field])} {label}"
+        for field, label in (("judge_recorded_usd", "metered Judge cost"),
+                             ("judge_estimate_usd", "Judge cost estimate"))
+        if spend.get(field) is not None and _is_positive(spend[field])
+    ]
+    return f"{text} (includes {' and '.join(judge_parts)})" if judge_parts else text
 
 
 def _is_positive(value) -> bool:

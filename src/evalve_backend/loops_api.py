@@ -254,10 +254,12 @@ def _totals(loop: dict) -> dict:
     results = [run["result"] for experiment in loop["experiments"] for run in experiment["runs"] if run["result"]]
     repriced = sum((loop_rules.dollars(result.get("repriced_cost_usd", "0")) for result in results), Decimal(0))
     judge_estimate = sum((loop_rules.dollars(result.get("judge_estimate_usd", "0")) for result in results), Decimal(0))
+    judge_recorded = sum((loop_rules.dollars(result.get("judge_recorded_usd", "0")) for result in results), Decimal(0))
     judge_unknown = sorted({ref for result in results for ref in result.get("judge_cost_unknown", [])})
     return {
         "spend": {"recorded_usd": recorded, "accounted_usd": accounted, "repriced_usd": repriced,
-                  "judge_estimate_usd": judge_estimate, "judge_cost_unknown": judge_unknown,
+                  "judge_recorded_usd": judge_recorded, "judge_estimate_usd": judge_estimate,
+                  "judge_cost_unknown": judge_unknown,
                   "budget_usd": loop["config"]["budget_usd"]},
         "runs": {"used": sum(len(e["runs"]) for e in loop["experiments"]),
                  "max": loop_rules.complete_run_limit(loop["config"])},

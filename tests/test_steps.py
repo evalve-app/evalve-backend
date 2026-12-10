@@ -14,6 +14,7 @@ from decimal import Decimal
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 import boto3
 from botocore.exceptions import ReadTimeoutError
@@ -1635,20 +1636,50 @@ class RunJudgeCostTest(unittest.TestCase):
             "evaluators": [{"evaluator": name, "version": 1, "version_id": name}
                            for name in ("judge", "unknown", "deterministic")],
         }
-        estimate, unknown, evaluated = _run_judge_cost(evidence, state)
+        recorded, estimate, unknown, evaluated = _run_judge_cost(evidence, state, {})
+        self.assertEqual(recorded, 0)
         self.assertEqual(unknown, ["unknown@1"])
         self.assertEqual(evaluated, ["deterministic@1", "judge@1", "unknown@1"])
         # One evaluator task can write several named results for a session: the Judge ran once.
         evidence.evaluations.append({"session_id": "replay-result", "evaluator_version_id": "judge"})
-        self.assertEqual(_run_judge_cost(evidence, state), (estimate, ["unknown@1"], evaluated))
+        self.assertEqual(_run_judge_cost(evidence, state, {}), (recorded, estimate, ["unknown@1"], evaluated))
         evidence.evaluations.pop()
         with patch("evalve_backend.steps.judge_cost", return_value=Decimal("0.1")) as cost:
-            _run_judge_cost(evidence, state)
+            _run_judge_cost(evidence, state, {})
         self.assertEqual(cost.call_count, 3)
         self.assertGreater(estimate, 0)
 
 
 class ModelSpendTest(StepsTest):
+    def test_collection_prices_one_report_per_call_and_estimates_the_unmetered_task(self):
+        loop_id = self.started(judge_models={"policy@1": "gpt-4.1"})
+        self.kitaru.finish(self.latest_run(), "pass", cost="0.02", results={(0, "policy"): [True, None]})
+        first, second, third = self.kitaru.evaluations.values()
+        self.assertEqual(first["session_id"], second["session_id"])
+        task_id, other_task_id = str(uuid4()), str(uuid4())
+        first["task_id"] = second["task_id"] = task_id
+        third["task_id"] = other_task_id
+        self.kitaru.tasks[task_id] = {"id": task_id, "kind": "evaluator"}
+        self.kitaru.task_credentials["Bearer task-credential"] = task_id
+        usage = {"call_id": "call-1", "provider": "openai", "model": "gpt-4.1",
+                 "input_tokens": 10, "cached_input_tokens": 2, "output_tokens": 3}
+        for _ in range(2):
+            reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json=usage,
+                                  headers={"Authorization": "Bearer task-credential"})
+            self.assertEqual(reply.status_code, 204)
+        self.store.record_judge_usage(uuid4(), "unrelated", {key: val for key, val in usage.items() if key != "call_id"})
+        detail = self.status(loop_id)
+        run = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(run["passed"], 2)
+        metered = Decimal("0.000041")
+        estimated = judge_cost({}, {"ref": "policy@1", "provider": None}, None,
+                               {"judge_models": {"policy@1": "gpt-4.1"}})
+        self.assertEqual(Decimal(run["judge_recorded_usd"]), metered)
+        self.assertEqual(Decimal(run["judge_estimate_usd"]), estimated)
+        self.assertEqual(Decimal(run["recorded_cost_usd"]), Decimal("0.04") + metered)
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.04") + metered + estimated)
+        self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), metered)
+
     def test_unknown_judge_warns_at_start_and_after_collection(self):
         warning = ("Judge cost is not included for evaluator policy@1: its model or price is unknown. "
                    "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop.")

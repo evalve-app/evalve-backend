@@ -83,6 +83,7 @@ class StoreContract:
         self.assertEqual(report(), "replayed")
         self.assertEqual(self.store.record_judge_usage(task_id, "call-2", changed), "saved")
         self.assertEqual(self.store.record_judge_usage(uuid4(), "call-1", changed), "saved")
+        self.assertEqual(self.store.judge_usage_for_tasks({task_id, uuid4()}), {str(task_id): [usage, changed]})
 
     def test_a_catalog_attempt_preserves_the_original_order_and_receipt_on_retry(self):
         version, older, newer, other = (uuid4() for _ in range(4))

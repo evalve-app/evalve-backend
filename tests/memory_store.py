@@ -51,6 +51,14 @@ class MemoryStore(Store):
             self._judge_usage[key] = deepcopy(usage)
             return "saved"
 
+    def judge_usage_for_tasks(self, task_ids):
+        with self._judge_usage_lock:
+            usage = {}
+            for (task_id, _), call in sorted(self._judge_usage.items()):
+                if task_id in task_ids:
+                    usage.setdefault(str(task_id), []).append(deepcopy(call))
+            return usage
+
     def begin_model_catalog_attempt(self, version_id, request_id, owner, run_spec_fingerprint,
                                     binding_revisions, started_at):
         with self._catalog_lock:

@@ -3320,6 +3320,12 @@
             "title": "Judge Estimate Usd",
             "type": "string"
           },
+          "judge_recorded_usd": {
+            "default": "0",
+            "description": "Judge cost priced from reported usage for this Run.",
+            "title": "Judge Recorded Usd",
+            "type": "string"
+          },
           "kitaru_cost_usd": {
             "description": "Known model-call costs supplied by Kitaru.",
             "title": "Kitaru Cost Usd",
@@ -3576,6 +3582,12 @@
             "default": "0",
             "description": "Estimated Judge cost across collected Runs.",
             "title": "Judge Estimate Usd",
+            "type": "string"
+          },
+          "judge_recorded_usd": {
+            "default": "0",
+            "description": "Judge cost priced from reported usage across collected Runs.",
+            "title": "Judge Recorded Usd",
             "type": "string"
           },
           "recorded_usd": {

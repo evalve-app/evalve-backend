@@ -283,6 +283,7 @@ def accounted_spend(state: dict) -> tuple[Decimal, Decimal]:
                 if result["outcome"] == "incomplete" and "claimed_agent_tasks" in result:
                     claimed = result["claimed_agent_tasks"]
                     if type(claimed) is int and claimed == 0:
+                        charged += dollars(result.get("judge_recorded_usd", "0"))
                         charged += dollars(result.get("judge_estimate_usd", "0"))
                         continue
                     charged += max(cost, dollars(run["estimated_cost_usd"]))
@@ -897,7 +898,8 @@ def missing_evaluation_reason(missing: list[tuple[str, str]]) -> str:
 
 
 def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dict], sessions: dict[str, dict],
-              filled_costs: dict[str, SessionCost] | None = None, *, judge_estimate: Decimal = Decimal(0),
+              filled_costs: dict[str, SessionCost] | None = None, *, judge_recorded: Decimal = Decimal(0),
+              judge_estimate: Decimal = Decimal(0),
               unknown_judges: list[str] | None = None, judge_evaluated: list[str] | None = None) -> dict:
     """Score one finished run from what Kitaru returned for it.
 
@@ -987,7 +989,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
             cost_incomplete |= not filled.complete
         else:
             cost_incomplete = True
-    recorded = kitaru_cost + repriced_cost
+    recorded = kitaru_cost + repriced_cost + judge_recorded
     # A session of the cohort can have several replays, each with its own result session, and each was spent.
     spent: dict[str, dict[str, Decimal]] = {}
     for row in rows:
@@ -1010,7 +1012,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
                   for session, by_result in spent.items()},
         "kitaru_cost_usd": str(kitaru_cost), "repriced_cost_usd": str(repriced_cost),
         "recorded_cost_usd": str(recorded), "cost_usd": str(recorded + judge_estimate),
-        "judge_estimate_usd": str(judge_estimate), "judge_cost_unknown": unknown_judges or [],
+        "judge_recorded_usd": str(judge_recorded), "judge_estimate_usd": str(judge_estimate), "judge_cost_unknown": unknown_judges or [],
         "judge_evaluated": judge_evaluated or [],
         "cost_incomplete": cost_incomplete,
         "rows": rows,

@@ -115,6 +115,8 @@ JudgeUsageWrite = Literal["saved", "replayed", "conflict"]
 class Store(Protocol):
     def record_judge_usage(self, task_id: UUID, call_id: str, usage: dict) -> JudgeUsageWrite: ...
 
+    def judge_usage_for_tasks(self, task_ids: set[UUID]) -> dict[str, list[dict]]: ...
+
     def begin_model_catalog_attempt(
         self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,
         binding_revisions: dict[str, str | None] | None, started_at: datetime,
@@ -407,6 +409,19 @@ class PostgresStore:
                 SELECT usage FROM judge_usage WHERE task_id = %s AND call_id = %s
             """, (task_id, call_id)).fetchone()
             return "replayed" if existing["usage"] == usage else "conflict"
+
+    def judge_usage_for_tasks(self, task_ids: set[UUID]) -> dict[str, list[dict]]:
+        if not task_ids:
+            return {}
+        with self._connect() as connection:
+            rows = connection.execute("""
+                SELECT task_id, usage FROM judge_usage WHERE task_id = ANY(%s)
+                ORDER BY task_id, call_id
+            """, (list(task_ids),)).fetchall()
+        usage = {}
+        for row in rows:
+            usage.setdefault(str(row["task_id"]), []).append(row["usage"])
+        return usage
 
     def begin_model_catalog_attempt(
         self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,

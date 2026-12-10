@@ -629,7 +629,9 @@ using its Kitaru task bearer token. Send a stable `call_id`, the provider and ex
 and the input, cached input and output token counts from the provider. Cached input is a subset
 of total input. Evalve verifies the evaluator task through Kitaru and stores the report in its
 own database. An identical retry returns 204. Reusing the same call ID for different usage
-returns 409. Send the report before returning the verdict.
+returns 409. Send the report before returning the verdict. When collecting the Run, Evalve
+matches reports to Kitaru evaluation task IDs and prices each call once. It still estimates
+completed Judge tasks without usable usage, and the next-Run forecast uses the same rule.
 
 ## Tests
 

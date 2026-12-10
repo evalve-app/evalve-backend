@@ -23,13 +23,13 @@ ends and workers are deleted. Dashboard refreshes leave that retry to an owner d
 from __future__ import annotations
 
 import copy
-import json
 import logging
 from asyncio import to_thread
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Protocol, TypeVar
+from uuid import UUID
 
 import httpx
 
@@ -43,7 +43,7 @@ from evalve_backend.executor import (
 from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected, KitaruTransient
 from evalve_backend.loop_steps import PreparedStart, StepUnavailable
 from evalve_backend.preflight import preflight, run_spec_hash
-from evalve_backend.pricing import fill_session_cost, judge_cost
+from evalve_backend.pricing import fill_session_cost, judge_cost, recorded_judge_cost
 from evalve_backend.settings import Executor
 from evalve_backend.store import RunPlan, RunWorker, Store
 from evalve_backend.task_failures import LoopTaskUnavailable, terminal_failure_reason
@@ -72,33 +72,54 @@ def rules_state(loop: dict) -> dict:
     }
 
 
-def _run_judge_cost(evidence: RunEvidence, state: dict) -> tuple[Decimal, list[str], list[str]]:
-    """The Judge cost estimate of a Run, the evaluators whose cost is unknown, and every evaluator that wrote a
-    result for a result session. Only an evaluator that wrote a result was priced (or found unknown)."""
+def _judge_task_id(row: dict) -> UUID | None:
+    task_id = row.get("task_id")
+    if isinstance(task_id, str):
+        try:
+            return UUID(task_id)
+        except ValueError:
+            pass
+    return None
+
+
+def _run_judge_cost(
+    evidence: RunEvidence, state: dict, reports: dict[str, list[dict]],
+) -> tuple[Decimal, Decimal, list[str], list[str]]:
+    """Charge usage once per evaluator task that wrote evaluations for a Replay in this Run."""
     providers = state["preflight"].get("evaluator_providers", {})
     # A Loop stored before Judge models were kept has none: it prices with the newest jev model.
     default_models = state["preflight"].get("judge_default_models", {})
-    refs = {spec["version_id"]: loop_rules.evaluator_ref(spec) for spec in state["evaluators"]}
+    specs = {spec["version_id"]: spec for spec in state["evaluators"]}
     result_ids = {replay.get("result_session_id") for replay in evidence.replays if replay.get("result_session_id")}
-    total, unknown, charged, evaluated = Decimal(0), set(), set(), set()
+    recorded = estimated = Decimal(0)
+    unknown, charged, evaluated = set(), set(), set()
     for row in evidence.evaluations:
-        ref = refs.get(row.get("evaluator_version_id"))
-        session_id = row["session_id"]
-        if ref is None or session_id not in result_ids:
+        version_id, session_id = row.get("evaluator_version_id"), row["session_id"]
+        spec = specs.get(version_id)
+        params = row.get("evaluator_params") or {}
+        if spec is None or session_id not in result_ids or params != spec.get("params", {}):
             continue
-        # One evaluator task can write several named results for a session; the Judge ran once.
-        task = (session_id, row.get("evaluator_version_id"), json.dumps(row.get("evaluator_params"), sort_keys=True))
+        ref = loop_rules.evaluator_ref(spec)
+        # Older evaluation rows may omit task IDs. Their estimates use the session and evaluator.
+        task_id = _judge_task_id(row)
+        task = task_id or (session_id, version_id)
         if task in charged:
             continue
         charged.add(task)
         evaluated.add(ref)
-        evaluator = {"ref": ref, "provider": providers.get(ref), "default_model": default_models.get(ref)}
-        cost = judge_cost(evidence.sessions.get(session_id, {}), evaluator, row.get("evaluator_params"), state["config"])
+        usage = reports.get(str(task_id), [])
+        cost = recorded_judge_cost(usage, row.get("created"))
+        if cost is not None:
+            recorded += cost
+            continue
+        evaluator = {"ref": ref, "provider": providers.get(ref), "default_model": default_models.get(ref),
+                     "usage_reported": bool(usage)}
+        cost = judge_cost(evidence.sessions.get(session_id, {}), evaluator, params, state["config"])
         if cost is None:
             unknown.add(ref)
         else:
-            total += cost
-    return total, sorted(unknown), sorted(evaluated)
+            estimated += cost
+    return recorded, estimated, sorted(unknown), sorted(evaluated)
 
 
 class LoopTaskLifecycle(Protocol):
@@ -534,10 +555,12 @@ class _Step:
                 except KitaruRejected:
                     continue
                 filled_costs[session_id] = fill_session_cost(session, nodes)
-            judge_estimate, unknown_judges, judge_evaluated = _run_judge_cost(evidence, state)
+            task_ids = {task_id for row in evidence.evaluations if (task_id := _judge_task_id(row)) is not None}
+            reports = await to_thread(self.store.judge_usage_for_tasks, task_ids)
+            judge_recorded, judge_estimate, unknown_judges, judge_evaluated = _run_judge_cost(evidence, state, reports)
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
-                                          filled_costs, judge_estimate=judge_estimate, unknown_judges=unknown_judges,
-                                          judge_evaluated=judge_evaluated)
+                                          filled_costs, judge_recorded=judge_recorded, judge_estimate=judge_estimate,
+                                          unknown_judges=unknown_judges, judge_evaluated=judge_evaluated)
             if stopped_at_deadline:
                 # The run is not completed, so the score is already `incomplete`.
                 result["run_error"] = interruption or self.deadline_reason(run)

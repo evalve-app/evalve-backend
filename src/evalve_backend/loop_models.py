@@ -201,6 +201,7 @@ class RunResult(BaseModel):
     kitaru_cost_usd: Decimal = Field(description="Known model-call costs supplied by Kitaru.")
     repriced_cost_usd: Decimal = Field(description="Model-call costs calculated by the backend from recorded usage.")
     judge_estimate_usd: Decimal = Field(default=Decimal(0), description="Estimated Judge cost for this Run.")
+    judge_recorded_usd: Decimal = Field(default=Decimal(0), description="Judge cost priced from reported usage for this Run.")
     judge_cost_unknown: list[str] = Field(default_factory=list, description="Evaluator references with unknown Judge cost.")
     recorded_cost_usd: Decimal
     cost_usd: Decimal = Field(description="Run cost before any budget adjustment for incomplete cost or scoring.")
@@ -400,6 +401,7 @@ class Spend(BaseModel):
     accounted_usd: Decimal
     repriced_usd: Decimal = Field(description="Model-call costs calculated by the backend across collected Runs.")
     judge_estimate_usd: Decimal = Field(default=Decimal(0), description="Estimated Judge cost across collected Runs.")
+    judge_recorded_usd: Decimal = Field(default=Decimal(0), description="Judge cost priced from reported usage across collected Runs.")
     judge_cost_unknown: list[str] = Field(default_factory=list, description="Evaluator references with unknown Judge cost across collected Runs.")
     budget_usd: Decimal
 

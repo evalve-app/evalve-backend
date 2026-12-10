@@ -19,6 +19,11 @@ async def text_lines(status: dict) -> list[str]:
 
 
 class StatusJudgeCostTest(unittest.IsolatedAsyncioTestCase):
+    async def test_metered_and_estimated_judge_spend_are_shown_separately(self):
+        spend = SPEND | {"judge_recorded_usd": "0.10", "judge_estimate_usd": "0.30"}
+        self.assertIn("Spent $1.20 of $5.00 (includes $0.10 metered Judge cost and $0.30 Judge cost estimate)",
+                      await text_lines(STATUS | {"spend": spend}))
+
     async def test_a_loop_with_a_judge_estimate_says_how_much_of_the_spend_it_is(self):
         spend = SPEND | {"judge_estimate_usd": "0.30", "judge_cost_unknown": []}
         self.assertIn("Spent $1.20 of $5.00 (includes $0.30 Judge cost estimate)",

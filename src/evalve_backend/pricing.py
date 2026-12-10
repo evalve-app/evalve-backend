@@ -63,6 +63,19 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
         return None
 
 
+def recorded_judge_cost(usage: list[dict], timestamp: str | None) -> Decimal | None:
+    """Price every reported call, or fall back to estimating the evaluator task as a whole."""
+    if not usage:
+        return None
+    total = Decimal(0)
+    for call in usage:
+        cost = price_call(call["model"], call["provider"], call, started_at=timestamp)
+        if cost is None:
+            return None
+        total += cost
+    return total
+
+
 def judge_tokens(session: dict) -> dict[str, int]:
     tokens = session.get("tokens") or {}
     input_tokens = tokens.get("input_tokens") or 0
@@ -83,7 +96,8 @@ def _is_judge(evaluator: dict, cfg: dict) -> bool:
     """A Judge asks an LLM: its provider is TypeSafe or an LLM provider, or `judge_models` names its model.
     An evaluator registered with no provider, or another one, is deterministic."""
     provider = (evaluator.get("provider") or "").strip().casefold()
-    return is_typesafe(provider) or provider in PROVIDER_IDS or evaluator["ref"] in (cfg.get("judge_models") or {})
+    return (evaluator.get("usage_reported", False) or is_typesafe(provider)
+            or provider in PROVIDER_IDS or evaluator["ref"] in (cfg.get("judge_models") or {}))
 
 
 def judge_model(evaluator: dict, params: dict | None, cfg: dict) -> str | None:
