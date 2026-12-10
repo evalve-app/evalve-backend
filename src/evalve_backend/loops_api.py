@@ -247,7 +247,7 @@ def _winner(loop: dict) -> dict | None:
 def _unknown_judges(loop: dict) -> list[str]:
     """The Judges whose cost is not included in the spend: each one a collected Run could not price, and each one Preflight could not price
     that no collected Run has evaluated yet. A Judge that Preflight could not price may be priced later, after
-    the price catalog is refreshed. A Run that is missing, or stored before `judge_evaluated`, evaluated none."""
+    the price catalog is refreshed. A Run that disappeared before metering has no recorded Judge evaluations."""
     results = [run["result"] for experiment in loop["experiments"] for run in experiment["runs"] if run["result"]]
     unknown = {ref for result in results for ref in result.get("judge_cost_unknown", [])}
     evaluated = {ref for result in results for ref in result.get("judge_evaluated", [])}

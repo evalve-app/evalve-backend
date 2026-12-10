@@ -620,7 +620,12 @@ class _Step:
         if self.loop_task_workers and result["outcome"] == "complete":
             foreign = await self.foreign_tasks(experiment["number"], run)
             if foreign is None:
-                result = self.missing_result(run)
+                # The missing Run cannot supply a trusted score. Its costs were collected before this check.
+                costs = {field: result[field] for field in (
+                    "costs", "kitaru_cost_usd", "repriced_cost_usd", "recorded_cost_usd", "cost_usd",
+                    "judge_recorded_usd", "judge_estimate_usd", "judge_cost_unknown", "judge_evaluated",
+                )}
+                result = self.missing_result(run) | costs
             elif foreign:
                 result |= {"outcome": "incomplete", "run_error": FOREIGN_TASKS_REASON.format(count=foreign),
                            "foreign_tasks": foreign}
@@ -661,6 +666,9 @@ class _Step:
             saved = await to_thread(self.store.get_run, self.owner, self.loop_id, experiment["number"], run["number"])
             rows.extend(saved["evidence"])
         session_ids = dict.fromkeys(row["result_session_id"] for row in rows if row["result_session_id"])
+        if result["run_status"] == "missing" and not session_ids:
+            # A budget stop can end Control before any Replay is available to resolve its baseline.
+            return {}
         nodes = []
         for session_id in session_ids:
             nodes.extend(await self.api.list_session_nodes(session_id))
