@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, StringConstraints, field_validator
 
 from evalve_backend.task_sizing import TaskSizeReason
 
@@ -113,6 +113,8 @@ class StartLoop(LoopSettings):
 
 class ProposeExperiment(Input):
     experiment: Annotated[StrictInt, Field(ge=1)]
+    base_experiment: Annotated[StrictInt, Field(ge=0)] | None = None
+    base_rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)] | None = None
     change: Nonempty
     system_prompt: Nonempty | None = None
     model: Nonempty | None = None
@@ -304,6 +306,7 @@ class ExperimentSummary(BaseModel):
     base_experiment: int | None = Field(
         default=None, description="The base's Loop-local Experiment number. Zero refers to Control, which has no base.",
     )
+    base_rationale: str | None = Field(default=None, description="Why the proposer chose this base.")
     override: dict[ChangeType, str] = Field(description="The prompt and model override sent to Kitaru.")
     proposed_edit: dict[ChangeType, str] | None = Field(
         default=None, description="The single prompt or model edit proposed for this Experiment. Null for Control or legacy Experiments.",
@@ -357,6 +360,7 @@ WORKER_WARNINGS = (
 class ExperimentAccepted(BaseModel):
     experiment_id: str
     base_experiment: int | None = Field(description="The base's Loop-local Experiment number. Zero refers to Control.")
+    base_rationale: str | None = None
     notice: ExperimentRetryNotice | None = Field(
         default=None, description="Present when a repeated proposal supplies a different summary or estimate.",
     )

@@ -209,6 +209,9 @@ MIGRATIONS = (
             PRIMARY KEY (task_id, call_id)
         );
     """),
+    (11, """
+        ALTER TABLE experiments ADD COLUMN base_rationale text;
+    """),
 )
 
 

@@ -555,6 +555,42 @@ class PassingTest(StepsTest):
         self.assertEqual(needs["failed_cases"], [])
         self.assertEqual([case["run_number"] for case in needs["passing_cases"]], [1, 1])
 
+    def test_proposer_can_choose_control_and_record_why_even_when_a_candidate_scored_higher(self):
+        loop_id = self.waiting_for_a_change(n=1, k=1, allowed_changes=["model", "system_prompt"],
+                                            allowed_models=["gpt-4.1"])
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        for outcome in ("pass", "fail"):
+            self.finish(outcome)
+            self.status(loop_id)
+        needs = self.status(loop_id)["needs"]
+        self.assertEqual(needs["base_experiment"], 1)
+        self.assertEqual([base["experiment_number"] for base in needs["eligible_bases"]], [0, 1])
+        body = {"experiment": 2, "change": "Try a different model", "model": "gpt-4.1", "estimate_usd": "0.15", "base_experiment": 0,
+                "base_rationale": "Keep the original prompt for the model comparison."}
+        reply = self.propose(loop_id, body)
+        self.assertEqual(reply.status_code, 201, reply.text)
+        self.assertEqual(reply.json()["base_rationale"], body["base_rationale"])
+        stored = self.status(loop_id)["experiments"][2]
+        self.assertEqual(stored["base_experiment"], 0)
+        self.assertEqual(stored["base_rationale"], body["base_rationale"])
+        self.assertEqual(stored["override"]["system_prompt"], needs["eligible_bases"][0]["system_prompt"])
+        self.assertEqual(self.propose(loop_id, body).json()["experiment_id"], reply.json()["experiment_id"])
+        self.assertEqual(self.propose(loop_id, body | {"base_experiment": 1}).status_code, 409)
+
+    def test_proposer_cannot_select_an_incomplete_experiment_or_omit_the_rationale(self):
+        loop_id = self.waiting_for_a_change(n=1, k=1)
+        self.assertEqual(self.propose(loop_id).status_code, 201)
+        for _ in range(2):
+            self.finish("incomplete")
+            self.status(loop_id)
+        body = CHANGE | {"experiment": 2, "system_prompt": "A second prompt."}
+        no_reason = self.propose(loop_id, body | {"base_experiment": 0})
+        self.assertEqual(no_reason.status_code, 422)
+        incomplete = self.propose(loop_id, body | {"base_experiment": 1, "base_rationale": "It had one useful edit."})
+        self.assertEqual(incomplete.status_code, 422)
+        self.assertEqual(incomplete.json()["detail"], "Choose an earlier Experiment with all of its qualification Runs scored.")
+        self.assertEqual(len(self.status(loop_id)["experiments"]), 2)
+
     def test_a_model_outside_the_start_list_is_refused_before_a_run_starts(self):
         allowed_models = ["provider/zeta:2026-12-01", "provider/Alpha-v2"]
         loop_id = self.waiting_for_a_change(n=1, k=1, allowed_changes=["model"], allowed_models=allowed_models)

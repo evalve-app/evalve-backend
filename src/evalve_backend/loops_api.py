@@ -354,8 +354,7 @@ async def _change_evidence(store: Store, loop: dict) -> dict:
     state = _baseline_state(loop)
     eligible_bases = [
         {"experiment_number": number, **loop_rules.experiment_prompt_model(state, number, state["control_model"])}
-        for experiment in loop["experiments"]
-        if len(loop_rules.complete_runs(loop, number := experiment["number"])) >= config["n"]
+        for number in loop_rules.eligible_bases(config, loop)
     ]
     return {
         "eligible_bases": eligible_bases,
@@ -669,7 +668,9 @@ def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: d
     config = loop["config"]
     state = _baseline_state(loop)
     try:
-        candidate = loop_rules.resolve_candidate(config, state, override, body.change, body.control_model)
+        candidate = loop_rules.resolve_candidate(
+            config, state, override, body.change, body.control_model, base_experiment=body.base_experiment,
+        )
     except loop_rules.CandidateError as error:
         raise HTTPException(422, str(error)) from None
     estimate = loop_rules.estimate_run(state, candidate["override"])
@@ -680,10 +681,14 @@ def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: d
     return candidate, plan
 
 
-def _existing_experiment(loop: dict, number: int, override: dict) -> dict | None:
-    existing = next((item for item in loop["experiments"] if item["number"] == number), None)
+def _existing_experiment(loop: dict, body: models.ProposeExperiment, override: dict) -> dict | None:
+    existing = next((item for item in loop["experiments"] if item["number"] == body.experiment), None)
     if existing and (existing.get("proposed_edit") or existing["override"]) != override:
         raise HTTPException(409, "This Experiment number already has a different change.")
+    if existing and body.base_experiment is not None and (
+        body.base_experiment != existing.get("base_experiment") or body.base_rationale != existing.get("base_rationale")
+    ):
+        raise HTTPException(409, "This Experiment number already has a different base selection.")
     return existing
 
 
@@ -702,7 +707,9 @@ async def propose_experiment(
     loop = await _load(store, loop_id, owner=caller.id)
     override = {key: value for key, value in (("model", body.model), ("system_prompt", body.system_prompt))
                 if value is not None}
-    existing = _existing_experiment(loop, body.experiment, override)
+    if (body.base_experiment is None) != (body.base_rationale is None):
+        raise HTTPException(422, "Provide the base Experiment and its rationale together.")
+    existing = _existing_experiment(loop, body, override)
     if existing is None:
         now = datetime.now(timezone.utc)
         decision = _choose(loop, now=now)
@@ -728,7 +735,7 @@ async def propose_experiment(
                     await to_thread(
                         store.add_experiment, caller.id, loop_id, body.experiment, candidate["override"], candidate["change"], plan,
                         control_model=candidate["control_model"], base_experiment=candidate["base_experiment"],
-                        proposed_edit=override, proposed_estimate_usd=body.estimate_usd,
+                        proposed_edit=override, proposed_estimate_usd=body.estimate_usd, base_rationale=body.base_rationale,
                     )
             finally:
                 await to_thread(lock.release)
@@ -738,7 +745,7 @@ async def propose_experiment(
                 if reason is not None:
                     raise HTTPException(409, reason)
                 loop = await _load(store, loop_id, owner=caller.id)
-        existing = _existing_experiment(loop, body.experiment, override)
+        existing = _existing_experiment(loop, body, override)
         if existing is None:
             raise HTTPException(409, "The Loop is not waiting for this Experiment.")
     loop = await _submit_first(store, steps, caller, loop, existing)
@@ -761,7 +768,8 @@ async def propose_experiment(
             ),
         }
     return {
-        "experiment_id": experiment_id, "base_experiment": accepted.get("base_experiment"), "notice": notice,
+        "experiment_id": experiment_id, "base_experiment": accepted.get("base_experiment"),
+        "base_rationale": accepted.get("base_rationale"), "notice": notice,
         "warnings": await _worker_warnings(request, caller, loop),
     }
 

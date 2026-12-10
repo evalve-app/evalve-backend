@@ -629,6 +629,10 @@ from the latest scored Experiment's last failing Run. If it has no failing Run, 
 uses its latest scored Run. The response includes exact prompts and models for eligible
 bases and compact verdicts in each Experiment's Run results. Use the Run evidence route
 to read any Run or continue a failure page with `replays=failed` and its `next_offset`.
+The proposer can submit an eligible Experiment number and rationale with its edited prompt
+or model. Evalve records the selection on the new Experiment. Without an explicit selection,
+the API uses its recommended base. Related edits can span sections when they serve one
+behavioral goal and preserve unrelated instructions.
 
 ## Judge usage reporting
 

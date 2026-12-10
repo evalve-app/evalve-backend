@@ -884,6 +884,17 @@
             "description": "The base's Loop-local Experiment number. Zero refers to Control.",
             "title": "Base Experiment"
           },
+          "base_rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Rationale"
+          },
           "experiment_id": {
             "title": "Experiment Id",
             "type": "string"
@@ -1047,6 +1058,18 @@
             ],
             "description": "The base's Loop-local Experiment number. Zero refers to Control, which has no base.",
             "title": "Base Experiment"
+          },
+          "base_rationale": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the proposer chose this base.",
+            "title": "Base Rationale"
           },
           "change": {
             "title": "Change",
@@ -2969,6 +2992,31 @@
       "ProposeExperiment": {
         "additionalProperties": false,
         "properties": {
+          "base_experiment": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Experiment"
+          },
+          "base_rationale": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Rationale"
+          },
           "change": {
             "minLength": 1,
             "title": "Change",

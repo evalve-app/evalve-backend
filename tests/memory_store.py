@@ -145,7 +145,7 @@ class MemoryStore(Store):
         return {
             "number": number, "name": f"evalve-{loop_id}-exp-{number}", "override": json.loads(dump_store_json(override)),
             "change": change, "experiment_id": None, "state": "running", "runs": [MemoryStore._run(1, first_run)],
-            "base_experiment": None, "proposed_edit": None, "proposed_estimate_usd": None,
+            "base_experiment": None, "base_rationale": None, "proposed_edit": None, "proposed_estimate_usd": None,
         }
 
     @staticmethod
@@ -214,12 +214,12 @@ class MemoryStore(Store):
             return True
 
     def add_experiment(self, owner, loop_id, number, override, change, first_run, *, control_model=None,
-                       base_experiment=None, proposed_edit=None, proposed_estimate_usd=None):
+                       base_experiment=None, base_rationale=None, proposed_edit=None, proposed_estimate_usd=None):
         loop = self._running_loop(owner, loop_id)
         if loop is None or loop["waiting_since"] is None or number != loop["experiments"][-1]["number"] + 1:
             return False
         experiment = self._experiment(loop_id, number, override, change, first_run)
-        experiment.update(base_experiment=base_experiment, proposed_edit=proposed_edit,
+        experiment.update(base_experiment=base_experiment, base_rationale=base_rationale, proposed_edit=proposed_edit,
                           proposed_estimate_usd=proposed_estimate_usd)
         loop["experiments"].append(experiment)
         if control_model is not None:

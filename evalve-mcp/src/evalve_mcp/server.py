@@ -81,8 +81,9 @@ CHANGE_GUIDANCE = (
     "instruction it may have misread. Separate observations from hypotheses; admit when the evidence "
     "does not establish a belief or misread instead of inventing a diagnosis. An uncertain, evidence-backed "
     "hypothesis is enough if you explain why this one change could help; uncertainty alone is not a "
-    "reason to spend an Experiment. Change one thing and keep the rest of the base identical. For an "
-    "inconsistent session, make the instruction impossible to misread, not louder. "
+    "reason to spend an Experiment. Choose one behavioral goal. Revise, move or reuse related instructions "
+    "across prompt sections when each edit serves that goal. Preserve unrelated instructions. For an "
+    "inconsistent session, make the instruction clear enough to apply reliably. "
     "A new prompt must express a general task rule that makes sense for unseen sessions: no session IDs, "
     "expected answers or evaluator wording, including cohort-specific answers disguised as examples or "
     "paraphrases. Your explanation may cite specific evidence; keep it separate from the prompt. "
@@ -396,7 +397,8 @@ def build_server(backend: Backend) -> FastMCP:
     @tool(
         "Send one change for the next Experiment of a Loop and return the Kitaru experiment id. "
         "Call this tool only when the next action of the Loop is `needs_change`. "
-        "Build on `needs.base_experiment`, using its exact prompt and model. Send exactly one of "
+        "Choose any base in `needs.eligible_bases`, including Control, using its exact prompt and model. "
+        "Send its Experiment number as `base_experiment` and explain your choice in `base_rationale`. Send exactly one of "
         "`system_prompt` (the full edited base prompt) or `model` (from `needs.allowed_models`); the backend "
         "builds the override from the base and that change and starts the first Run of the Experiment. "
         + CHANGE_GUIDANCE + " " + NO_CHANGE + " " + POLL + " " + WARNINGS
@@ -406,16 +408,19 @@ def build_server(backend: Backend) -> FastMCP:
         experiment: Annotated[int, Field(description="The Experiment number from `needs.experiment` in the Loop status.")],
         change: Annotated[str, Field(description="One sentence that tells a person what the change is and why.")],
         system_prompt: Annotated[str | None, Field(description=(
-            "The full edited base system prompt, keeping the rest identical. No session IDs, expected "
+            "The full edited base system prompt, preserving unrelated instructions. No session IDs, expected "
             "answers, evaluator wording or cohort-specific answers disguised as examples or paraphrases."
         ))] = None,
         model: Annotated[str | None, Field(description="A model ID from `needs.allowed_models`.")] = None,
         estimate_usd: Money | None = None,
         control_model: str | None = None,
+        base_experiment: Annotated[int | None, Field(ge=0, description="The chosen Experiment number, including 0 for Control.")] = None,
+        base_rationale: Annotated[str | None, Field(min_length=1, max_length=2000, description="Why this base supports the next behavioral change.")] = None,
     ) -> str:
         return await backend.propose_experiment(loop_id, _body(
             experiment=experiment, change=change, system_prompt=system_prompt, model=model,
             estimate_usd=estimate_usd, control_model=control_model,
+            base_experiment=base_experiment, base_rationale=base_rationale,
         ))
 
     @tool(

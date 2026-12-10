@@ -151,7 +151,8 @@ class Store(Protocol):
 
     def add_experiment(self, owner: str, loop_id: str, number: int, override: dict, change: str,
                        first_run: RunPlan, *, control_model: str | None = None,
-                       base_experiment: int | None = None, proposed_edit: dict | None = None,
+                       base_experiment: int | None = None, base_rationale: str | None = None,
+                       proposed_edit: dict | None = None,
                        proposed_estimate_usd: Decimal | None = None) -> bool: ...
     def add_run(self, owner: str, loop_id: str, experiment: int, number: int, plan: RunPlan) -> bool: ...
     def record_experiment_id(self, owner: str, loop_id: str, experiment: int, kitaru_id: str) -> bool: ...
@@ -304,13 +305,13 @@ def _lock_running_loop(connection, owner, loop_id) -> dict | None:
 
 
 def _insert_experiment(connection, loop_id, number, override, change, *, base_experiment=None,
-                       proposed_edit=None, proposed_estimate_usd=None) -> None:
+                       base_rationale=None, proposed_edit=None, proposed_estimate_usd=None) -> None:
     connection.execute("""
-        INSERT INTO experiments (loop_id, number, name, override, change, base_experiment,
+        INSERT INTO experiments (loop_id, number, name, override, change, base_experiment, base_rationale,
                                  proposed_edit, proposed_estimate_usd)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
     """, (loop_id, number, f"evalve-{loop_id}-exp-{number}", _jsonb(override), change, base_experiment,
-          _jsonb(proposed_edit) if proposed_edit is not None else None, proposed_estimate_usd))
+          base_rationale, _jsonb(proposed_edit) if proposed_edit is not None else None, proposed_estimate_usd))
 
 
 def _insert_run(connection, loop_id, experiment, number, plan: RunPlan) -> None:
@@ -576,7 +577,7 @@ class PostgresStore:
         experiments = {}
         for experiment in connection.execute("""
             SELECT loop_id, number, name, override, change, experiment_id, state,
-                   base_experiment, proposed_edit, proposed_estimate_usd
+                   base_experiment, base_rationale, proposed_edit, proposed_estimate_usd
             FROM experiments WHERE loop_id = ANY(%s) ORDER BY loop_id, number
         """, (ids,)):
             loop_id = experiment.pop("loop_id")
@@ -649,7 +650,8 @@ class PostgresStore:
 
     def add_experiment(self, owner: str, loop_id: str, number: int, override: dict, change: str,
                        first_run: RunPlan, *, control_model: str | None = None,
-                       base_experiment: int | None = None, proposed_edit: dict | None = None,
+                       base_experiment: int | None = None, base_rationale: str | None = None,
+                       proposed_edit: dict | None = None,
                        proposed_estimate_usd: Decimal | None = None) -> bool:
         with self._connect() as connection:
             loop = _lock_running_loop(connection, owner, loop_id)
@@ -661,7 +663,8 @@ class PostgresStore:
             if number != latest["number"] + 1:
                 return False
             _insert_experiment(connection, loop_id, number, override, change, base_experiment=base_experiment,
-                               proposed_edit=proposed_edit, proposed_estimate_usd=proposed_estimate_usd)
+                               base_rationale=base_rationale, proposed_edit=proposed_edit,
+                               proposed_estimate_usd=proposed_estimate_usd)
             _insert_run(connection, loop_id, number, 1, first_run)
             connection.execute("""
                 UPDATE loops SET waiting_since = NULL, pending_change = NULL, updated_at = now(),

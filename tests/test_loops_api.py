@@ -263,7 +263,7 @@ class LoopApiTest(LoopApiCase):
         self.assertEqual((first["hypothesis"], first["experiments"], first["next_action"]), ("Clarify escalation.", 1, "collect"))
         self.assertEqual(first["spend"], {
             "recorded_usd": "0", "accounted_usd": "0", "repriced_usd": "0", "budget_usd": "4",
-            "judge_estimate_usd": "0", "judge_cost_unknown": [],
+            "judge_estimate_usd": "0", "judge_recorded_usd": "0", "judge_cost_unknown": [],
         })
         agrees_with_status(first)
 

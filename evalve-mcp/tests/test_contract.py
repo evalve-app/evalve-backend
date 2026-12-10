@@ -73,7 +73,8 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
             await client.call_tool("evalve_loop_status", {"loop_id": "loop-1"})
             await client.call_tool("evalve_loop_list", {"status": "running", "cursor": "abc"})
             await client.call_tool(
-                "evalve_loop_propose_experiment", {"loop_id": "loop-1", "experiment": 1, "change": "x", "model": "m"},
+                "evalve_loop_propose_experiment", {"loop_id": "loop-1", "experiment": 1, "change": "x", "model": "m",
+                                                   "base_experiment": 0, "base_rationale": "Compare against Control."},
             )
             await client.call_tool("evalve_loop_cancel", {"loop_id": "loop-1"})
             await client.call_tool("evalve_loop_run_evidence", {"loop_id": "loop-1", "experiment": 0, "run": 1})

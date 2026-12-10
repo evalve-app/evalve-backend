@@ -443,13 +443,20 @@ def validate_candidate(cfg: dict, state: dict, override: dict, change: str, cont
     return {"override": override, "change": change.strip(), "control_model": pinned}
 
 
-def resolve_candidate(cfg: dict, state: dict, edit: dict, change: str, control_model: str | None) -> dict:
-    """Resolve one edit against the best completed Experiment and reject previously tried pairs."""
+def resolve_candidate(
+    cfg: dict, state: dict, edit: dict, change: str, control_model: str | None, *, base_experiment: int | None = None,
+) -> dict:
+    """Resolve one edit against the chosen base and reject previously tried pairs."""
     pinned = _validate_edit(cfg, state, edit, change, control_model)
     if state["control_prompt"] is None or pinned is None:
         raise CandidateError("Resolve the Control prompt and model before proposing an Experiment.")
     control = {"system_prompt": state["control_prompt"], "model": pinned}
-    base_number = experiment_base(cfg, state)
+    if base_experiment is None:
+        base_number = experiment_base(cfg, state)
+    elif base_experiment in eligible_bases(cfg, state):
+        base_number = base_experiment
+    else:
+        raise CandidateError("Choose an earlier Experiment with all of its qualification Runs scored.")
     base = experiment_prompt_model(state, base_number, pinned)
     override = base | edit
     pair = _prompt_model_pair(override)
@@ -482,6 +489,12 @@ def complete_runs(state: dict, number: int) -> list[dict]:
         return []
     return [run for run in state["experiments"][number]["runs"]
             if run["result"] is not None and run["result"]["outcome"] != "incomplete"]
+
+
+def eligible_bases(cfg: dict, state: dict) -> list[int]:
+    """An Experiment can be a base once it has completed qualification."""
+    numbers = [experiment["number"] for experiment in state["experiments"]]
+    return [number for number in numbers if len(complete_runs(state, number)) >= cfg["n"]]
 
 
 def proposal_evidence_run(state: dict) -> tuple[int, int] | None:
