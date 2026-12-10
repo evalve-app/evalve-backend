@@ -178,8 +178,12 @@ class KitaruApi:
             if cursor:
                 params["cursor"] = cursor
             page = await self._get(path, params)
-            items.extend(page["items"])
+            if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+                raise KitaruTransient
             cursor = page.get("next_cursor")
+            if cursor is not None and not isinstance(cursor, str):
+                raise KitaruTransient
+            items.extend(page["items"])
             if not cursor:
                 return items
 

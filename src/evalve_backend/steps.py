@@ -574,13 +574,14 @@ class _Step:
                 filled_costs[session_id] = fill_session_cost(session, nodes)
             task_ids = {task_id for row in evidence.evaluations if (task_id := _task_uuid(row.get("task_id"))) is not None}
             reports = await to_thread(self.store.judge_usage_for_tasks, task_ids)
-            attempts = {}
-            judge_history_unavailable = False
+            reported_task_ids = {task_id for task_id, _ in reports}
             try:
-                attempts = dict(await self.api.evaluator_attempts({task_id for task_id, _ in reports}))
+                attempts = dict(await self.api.evaluator_attempts(reported_task_ids))
             except (KitaruTransient, KitaruRejected):
-                logger.warning("Kitaru could not confirm Judge task attempts. Falling back to Judge estimates.")
-                judge_history_unavailable = True
+                attempts = {}
+            judge_history_unavailable = not reported_task_ids.issubset(attempts)
+            if judge_history_unavailable:
+                logger.warning("Kitaru could not confirm all Judge task attempts. Using estimates for unconfirmed tasks.")
             judge_recorded, judge_estimate, unknown_judges, judge_evaluated = _run_judge_cost(
                 evidence, state, reports, attempts,
             )

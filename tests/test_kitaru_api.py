@@ -65,6 +65,13 @@ class KitaruApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([job["id"] for job in await api.list_run_jobs("run-1")], ["job-1", "job-2"])
         self.assertEqual({r.url.path for r in self.requests}, {"/api/v1/experiment-runs/run-1/jobs"})
 
+    async def test_evaluator_attempts_reject_malformed_list_pages(self):
+        for page in ([], {}, {"items": {}}, {"items": [], "next_cursor": 1}):
+            with self.subTest(page=page):
+                api = self.use(lambda request: httpx.Response(200, json=page))
+                with self.assertRaises(KitaruTransient):
+                    await api.evaluator_attempts({"task-1"})
+
     async def test_evaluator_attempts_reject_malformed_task_rows(self):
         row = {"id": "task-1", "kind": "evaluator", "attempt": 2}
         cases = [

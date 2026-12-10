@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import boto3
+import httpx
 from botocore.exceptions import ReadTimeoutError
 from botocore.stub import ANY, Stubber
 
@@ -2031,18 +2032,22 @@ class ModelSpendTest(StepsTest):
                 self.assertEqual(detail["spend"]["judge_cost_unknown"], unknown)
 
     def test_unavailable_metering_attempts_still_collect_the_verdict_with_an_estimate(self):
-        for fault in ("refused", "malformed"):
+        for fault in ("refused", "malformed_row", "malformed_page"):
             with self.subTest(fault=fault):
-                loop_id = self.started(key=fault, n=1, k=1, target="1", judge_estimate_usd="0.03")
+                loop_id = self.started(key=fault, n=1, k=1, target="1", judge_estimate_usd="0.03",
+                                       control_estimate_usd="0.20")
                 run_id = self.latest_run()
                 self.kitaru.finish(run_id, cost="0.04")
                 row = next(row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id)
                 task_id = uuid4()
                 row["task_id"] = str(task_id)
                 task = {"id": str(task_id), "kind": "evaluator"}
-                if fault == "refused":
+                if fault != "malformed_row":
                     task["attempt"] = 1
+                if fault == "refused":
                     self.kitaru.fail("GET", "/api/v1/tasks", 422)
+                elif fault == "malformed_page":
+                    self.kitaru.answer_once("GET", "/api/v1/tasks", httpx.Response(200, json={}))
                 self.kitaru.tasks[str(task_id)] = task
                 usage = {"call_id": "paid-call", "provider": "openai", "model": "gpt-4.1",
                          "input_tokens": 25000, "output_tokens": 10000}
@@ -2054,6 +2059,28 @@ class ModelSpendTest(StepsTest):
                 self.assertEqual(Decimal(result["judge_estimate_usd"]), Decimal("0.03"))
                 self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal(0))
                 self.assertTrue(result["cost_incomplete"])
+                self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.20"))
+
+    def test_missing_judge_task_keeps_confirmed_spend_and_uses_the_conservative_run_charge(self):
+        loop_id = self.started(n=1, k=1, target="1", judge_estimate_usd="0.03", control_estimate_usd="0.25")
+        self.finish("pass", cost="0.04")
+        confirmed, missing = self.kitaru.evaluations.values()
+        usage = {"call_id": "paid-call", "provider": "openai", "model": "gpt-4.1",
+                 "input_tokens": 25000, "output_tokens": 10000}
+        for row in (confirmed, missing):
+            task_id = uuid4()
+            row["task_id"] = str(task_id)
+            self.store.record_judge_usage(task_id, 1, [usage])
+        self.kitaru.tasks[confirmed["task_id"]] = {"id": confirmed["task_id"], "kind": "evaluator", "attempt": 1}
+
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(detail["outcome"], "already_passing")
+        self.assertEqual(result["outcome"], "complete")
+        self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("0.13"))
+        self.assertEqual(Decimal(result["judge_estimate_usd"]), Decimal("0.03"))
+        self.assertTrue(result["cost_incomplete"])
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.25"))
 
     def test_unavailable_evaluator_task_history_keeps_the_conservative_run_charge(self):
         loop_id = self.started(n=1, k=1)
