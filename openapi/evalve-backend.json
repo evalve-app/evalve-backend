@@ -2868,18 +2868,9 @@
             "title": "Model"
           },
           "overrides_tried": {
-            "description": "Previously tried edits. System prompts are capped at 1,200 characters.",
+            "description": "Previously tried edits in Experiment order, starting at Experiment 1. Full status caps prompt previews at 1,200 characters. Compact status marks an omitted prompt with system_prompt_omitted.",
             "items": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "propertyNames": {
-                "enum": [
-                  "system_prompt",
-                  "model"
-                ]
-              },
-              "type": "object"
+              "$ref": "#/components/schemas/TriedOverride"
             },
             "title": "Overrides Tried",
             "type": "array"
@@ -4194,6 +4185,24 @@
           "default"
         ],
         "title": "ToolPolicy",
+        "type": "object"
+      },
+      "TriedOverride": {
+        "properties": {
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "system_prompt": {
+            "title": "System Prompt",
+            "type": "string"
+          },
+          "system_prompt_omitted": {
+            "title": "System Prompt Omitted",
+            "type": "boolean"
+          }
+        },
+        "title": "TriedOverride",
         "type": "object"
       },
       "WinningChange": {

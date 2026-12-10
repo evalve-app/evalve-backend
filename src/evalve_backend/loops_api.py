@@ -418,7 +418,10 @@ def _compact_prompts(needs: dict) -> None:
         else:
             seen.add(prompt)
             remaining -= size
-    needs["overrides_tried"] = [_model_only(edit) for edit in needs["overrides_tried"]]
+    needs["overrides_tried"] = [
+        _model_only(edit) | {"system_prompt_omitted": True} if "system_prompt" in edit else edit
+        for edit in needs["overrides_tried"]
+    ]
 
 
 def _model_only(override: dict) -> dict:

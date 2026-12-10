@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, StringConstraints, field_validator
 
+from typing_extensions import TypedDict
+
 from evalve_backend.task_sizing import TaskSizeReason
 
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
@@ -478,6 +480,12 @@ class ProposalBase(BaseModel):
     system_prompt_omitted: bool = False
 
 
+class TriedOverride(TypedDict, total=False):
+    model: str
+    system_prompt: str
+    system_prompt_omitted: bool
+
+
 class NeedsChange(BaseModel):
     experiment: int
     base_experiment: int
@@ -488,7 +496,10 @@ class NeedsChange(BaseModel):
     sessions: list[SessionScore]
     allowed_changes: list[ChangeType]
     allowed_models: list[str]
-    overrides_tried: list[dict[ChangeType, str]] = Field(description="Previously tried edits. System prompts are capped at 1,200 characters.")
+    overrides_tried: list[TriedOverride] = Field(description=(
+        "Previously tried edits in Experiment order, starting at Experiment 1. Full status caps prompt previews "
+        "at 1,200 characters. Compact status marks an omitted prompt with system_prompt_omitted."
+    ))
     failed_cases: list[FailedChangeSample]
     passing_cases: list[ChangeSample]
     idle_deadline: datetime | None

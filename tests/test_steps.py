@@ -602,6 +602,8 @@ class PassingTest(StepsTest):
         self.assertEqual((needs["experiment"], needs["base_experiment"], needs["mean"]), (2, 1, "1.0000"))
         self.assertEqual((needs["system_prompt"], needs["model"]), (prompt, CONTROL_MODEL))
         self.assertEqual(needs["overrides_tried"], [{"system_prompt": prompt[:1200]}])
+        compact = self.api.get(f"{LOOPS}/{loop_id}", headers=OWNER, params={"compact": True}).json()
+        self.assertEqual(compact["needs"]["overrides_tried"], [{"system_prompt_omitted": True}])
         self.assertEqual(self.stored(loop_id)["experiments"][1]["proposed_edit"], {"system_prompt": prompt})
         self.assertEqual([session["group"] for session in needs["sessions"]], ["consistent_pass", "consistent_pass"])
         self.assertEqual(needs["failed_cases"], [])
