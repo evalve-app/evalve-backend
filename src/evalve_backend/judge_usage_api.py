@@ -19,7 +19,7 @@ Identifier = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\s\
 Tokens = Annotated[StrictInt, Field(ge=0, le=2**63 - 1)]
 
 
-class JudgeUsage(Input):
+class JudgeCallUsage(Input):
     call_id: Identifier = Field(description="A stable provider response ID or another ID unique to this call.")
     provider: Identifier
     model: Identifier
@@ -31,6 +31,16 @@ class JudgeUsage(Input):
     def cached_tokens_are_part_of_input(self):
         if self.cached_input_tokens > self.input_tokens:
             raise ValueError("Cached input tokens cannot exceed total input tokens.")
+        return self
+
+
+class JudgeUsageReport(Input):
+    calls: Annotated[list[JudgeCallUsage], Field(min_length=1, description="Usage for every call made by the evaluator task.")]
+
+    @model_validator(mode="after")
+    def call_ids_are_unique(self):
+        if len({call.call_id for call in self.calls}) != len(self.calls):
+            raise ValueError("Each call must have a unique ID.")
         return self
 
 
@@ -57,13 +67,13 @@ router = APIRouter(
     "/{task_id}/usage", status_code=204,
 )
 async def report_judge_usage(
-    task_id: UUID, body: JudgeUsage, request: Request, store: LoopStore,
+    task_id: UUID, body: JudgeUsageReport, request: Request, store: LoopStore,
     bearer: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(
         auto_error=False, scheme_name="KitaruTaskBearer",
         description="The Kitaru task credential provided to the evaluator process.",
     ))],
 ) -> Response:
-    """Record one provider call. Repeating an identical report returns the same result."""
+    """Record all calls of one evaluator task. Repeating the same report returns the same result."""
     unauthorized = HTTPException(
         401, "A Kitaru credential for this evaluator task is required.", headers={"WWW-Authenticate": "Bearer"},
     )
@@ -71,14 +81,13 @@ async def report_judge_usage(
     if bearer is None or credential is None:
         raise unauthorized
     try:
-        await KitaruApi(request.app.state.kitaru, credential).verify_evaluator_task(task_id)
+        attempt = await KitaruApi(request.app.state.kitaru, credential).verify_evaluator_task(task_id)
     except KitaruForbidden:
         raise unauthorized from None
     except KitaruTransient:
         raise HTTPException(503, "Kitaru could not verify the evaluator task.") from None
-    result = await to_thread(
-        store.record_judge_usage, task_id, body.call_id, body.model_dump(exclude={"call_id"}),
-    )
+    calls = [call.model_dump() for call in sorted(body.calls, key=lambda call: call.call_id)]
+    result = await to_thread(store.record_judge_usage, task_id, attempt, calls)
     if result == "conflict":
-        raise HTTPException(409, "This evaluator task already reported different usage for this call.")
+        raise HTTPException(409, "This evaluator task attempt already reported different usage.")
     return Response(status_code=204)

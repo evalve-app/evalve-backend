@@ -557,7 +557,12 @@ class _Step:
                 filled_costs[session_id] = fill_session_cost(session, nodes)
             task_ids = {task_id for row in evidence.evaluations if (task_id := _judge_task_id(row)) is not None}
             reports = await to_thread(self.store.judge_usage_for_tasks, task_ids)
-            judge_recorded, judge_estimate, unknown_judges, judge_evaluated = _run_judge_cost(evidence, state, reports)
+            attempts = await self.api.evaluator_attempts({task_id for task_id, _ in reports})
+            current_reports = {task_id: reports[task_id, attempt] for task_id, attempt in attempts
+                               if (task_id, attempt) in reports}
+            judge_recorded, judge_estimate, unknown_judges, judge_evaluated = _run_judge_cost(
+                evidence, state, current_reports,
+            )
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
                                           filled_costs, judge_recorded=judge_recorded, judge_estimate=judge_estimate,
                                           unknown_judges=unknown_judges, judge_evaluated=judge_evaluated)

@@ -204,9 +204,9 @@ MIGRATIONS = (
     (10, """
         CREATE TABLE judge_usage (
             task_id uuid NOT NULL,
-            call_id text NOT NULL,
-            usage jsonb NOT NULL,
-            PRIMARY KEY (task_id, call_id)
+            attempt integer NOT NULL CHECK (attempt > 0),
+            calls jsonb NOT NULL,
+            PRIMARY KEY (task_id, attempt)
         );
     """),
     (11, """

@@ -113,9 +113,9 @@ JudgeUsageWrite = Literal["saved", "replayed", "conflict"]
 
 
 class Store(Protocol):
-    def record_judge_usage(self, task_id: UUID, call_id: str, usage: dict) -> JudgeUsageWrite: ...
+    def record_judge_usage(self, task_id: UUID, attempt: int, calls: list[dict]) -> JudgeUsageWrite: ...
 
-    def judge_usage_for_tasks(self, task_ids: set[UUID]) -> dict[str, list[dict]]: ...
+    def judge_usage_for_tasks(self, task_ids: set[UUID]) -> dict[tuple[str, int], list[dict]]: ...
 
     def begin_model_catalog_attempt(
         self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,
@@ -397,32 +397,28 @@ class PostgresStore:
     def _connect(self):
         return psycopg.connect(**self._options, row_factory=dict_row)
 
-    def record_judge_usage(self, task_id: UUID, call_id: str, usage: dict) -> JudgeUsageWrite:
+    def record_judge_usage(self, task_id: UUID, attempt: int, calls: list[dict]) -> JudgeUsageWrite:
         with self._connect() as connection:
             inserted = connection.execute("""
-                INSERT INTO judge_usage (task_id, call_id, usage) VALUES (%s, %s, %s)
-                ON CONFLICT (task_id, call_id) DO NOTHING
+                INSERT INTO judge_usage (task_id, attempt, calls) VALUES (%s, %s, %s)
+                ON CONFLICT (task_id, attempt) DO NOTHING
                 RETURNING 1
-            """, (task_id, call_id, Jsonb(usage))).fetchone()
+            """, (task_id, attempt, Jsonb(calls))).fetchone()
             if inserted:
                 return "saved"
             existing = connection.execute("""
-                SELECT usage FROM judge_usage WHERE task_id = %s AND call_id = %s
-            """, (task_id, call_id)).fetchone()
-            return "replayed" if existing["usage"] == usage else "conflict"
+                SELECT calls FROM judge_usage WHERE task_id = %s AND attempt = %s
+            """, (task_id, attempt)).fetchone()
+            return "replayed" if existing["calls"] == calls else "conflict"
 
-    def judge_usage_for_tasks(self, task_ids: set[UUID]) -> dict[str, list[dict]]:
+    def judge_usage_for_tasks(self, task_ids: set[UUID]) -> dict[tuple[str, int], list[dict]]:
         if not task_ids:
             return {}
         with self._connect() as connection:
             rows = connection.execute("""
-                SELECT task_id, usage FROM judge_usage WHERE task_id = ANY(%s)
-                ORDER BY task_id, call_id
+                SELECT task_id, attempt, calls FROM judge_usage WHERE task_id = ANY(%s)
             """, (list(task_ids),)).fetchall()
-        usage = {}
-        for row in rows:
-            usage.setdefault(str(row["task_id"]), []).append(row["usage"])
-        return usage
+        return {(str(row["task_id"]), row["attempt"]): row["calls"] for row in rows}
 
     def begin_model_catalog_attempt(
         self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,

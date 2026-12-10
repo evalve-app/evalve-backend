@@ -1,17 +1,16 @@
 """Judge usage reports require a credential for the named evaluator task."""
 
 import unittest
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
-from fake_kitaru import FakeKitaru
+from fake_kitaru import FakeKitaru, fake_task_credential
 from helpers import TOKEN, FakeKitaru as MockKitaru, client
 from memory_store import MemoryStore
 
 
 ACCOUNT_CREDENTIAL = f"Bearer {TOKEN}"
-TASK_CREDENTIAL = "Bearer evaluator-task-test-credential"
 USAGE = {
     "call_id": "response-1", "provider": "openai", "model": "gpt-4.1",
     "input_tokens": 10, "cached_input_tokens": 2, "output_tokens": 3,
@@ -23,19 +22,43 @@ class JudgeUsageTest(unittest.TestCase):
         self.kitaru = FakeKitaru(ACCOUNT_CREDENTIAL)
         self.store = MemoryStore()
         self.task = str(uuid4())
-        self.kitaru.tasks[self.task] = {"id": self.task, "kind": "evaluator"}
-        self.kitaru.task_credentials[TASK_CREDENTIAL] = self.task
+        self.kitaru.tasks[self.task] = {"id": self.task, "kind": "evaluator", "attempt": 1}
+        self.credential = fake_task_credential(self.task, 1)
+        self.kitaru.task_credentials[self.credential] = self.task
 
-    def report(self, usage=USAGE, credential=TASK_CREDENTIAL, task_id=None):
+    def report(self, usage=USAGE, credential="task", task_id=None):
+        if credential == "task":
+            credential = self.credential
         headers = {"Authorization": credential} if credential else {}
         with client(self.kitaru, store=self.store) as api:
-            return api.post(f"/evalve/v1/evaluator-tasks/{task_id or self.task}/usage", json=usage, headers=headers)
+            calls = usage if isinstance(usage, list) else [usage]
+            return api.post(f"/evalve/v1/evaluator-tasks/{task_id or self.task}/usage",
+                            json={"calls": calls}, headers=headers)
 
-    def test_evaluator_can_report_and_repeat_a_call_without_overwriting_it(self):
-        self.assertEqual(self.report().status_code, 204)
-        self.assertEqual(self.report().status_code, 204)
+    def test_evaluator_can_repeat_a_complete_report_without_overwriting_it(self):
+        calls = [USAGE, USAGE | {"call_id": "response-2"}]
+        self.assertEqual(self.report(calls).status_code, 204)
+        self.assertEqual(self.report(calls[::-1]).status_code, 204)
+        self.assertEqual(self.report().status_code, 409)
         self.assertEqual(self.report(USAGE | {"input_tokens": 12}).status_code, 409)
-        self.assertEqual(self.report(USAGE | {"call_id": "response-2", "input_tokens": 12}).status_code, 204)
+
+    def test_a_requeued_task_can_report_usage_only_for_its_current_attempt(self):
+        self.assertEqual(self.report().status_code, 204)
+        self.kitaru.tasks[self.task]["attempt"] = 2
+        self.assertEqual(self.report().status_code, 401)
+        new_credential = fake_task_credential(self.task, 2)
+        self.kitaru.task_credentials[new_credential] = self.task
+        self.assertEqual(self.report(USAGE | {"input_tokens": 12}, credential=new_credential).status_code, 204)
+        self.assertEqual(len(self.store.judge_usage_for_tasks({UUID(self.task)})), 2)
+
+    def test_a_report_with_one_invalid_call_persists_neither_call(self):
+        calls = [USAGE, USAGE | {"call_id": "response-2", "cached_input_tokens": 11}]
+        self.assertEqual(self.report(calls).status_code, 422)
+        self.assertEqual(self.store.judge_usage_for_tasks({UUID(self.task)}), {})
+
+    def test_each_call_in_a_report_has_a_distinct_id(self):
+        self.assertEqual(self.report([USAGE, USAGE]).status_code, 422)
+        self.assertEqual(self.report().status_code, 204)
 
     def test_account_credentials_and_missing_or_invalid_credentials_cannot_report(self):
         for credential in (ACCOUNT_CREDENTIAL, None, "Bearer invalid"):

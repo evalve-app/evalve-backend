@@ -71,19 +71,21 @@ def race(*actions):
 class StoreContract:
     def test_concurrent_usage_retries_preserve_the_first_report(self):
         task_id = uuid4()
-        usage = {"provider": "openai", "model": "gpt-4.1", "input_tokens": 20,
+        first = {"call_id": "call-1", "provider": "openai", "model": "gpt-4.1", "input_tokens": 20,
                  "cached_input_tokens": 2, "output_tokens": 5}
+        calls = [first, first | {"call_id": "call-2"}]
 
         def report():
-            return self.store.record_judge_usage(task_id, "call-1", usage)
+            return self.store.record_judge_usage(task_id, 1, calls)
 
         self.assertCountEqual(race(report, report), ["saved", "replayed"])
-        changed = usage | {"output_tokens": 6}
-        self.assertEqual(self.store.record_judge_usage(task_id, "call-1", changed), "conflict")
+        self.assertEqual(self.store.record_judge_usage(task_id, 1, [first]), "conflict")
+        self.assertEqual(self.store.record_judge_usage(task_id, 1, [first | {"output_tokens": 6}]), "conflict")
         self.assertEqual(report(), "replayed")
-        self.assertEqual(self.store.record_judge_usage(task_id, "call-2", changed), "saved")
-        self.assertEqual(self.store.record_judge_usage(uuid4(), "call-1", changed), "saved")
-        self.assertEqual(self.store.judge_usage_for_tasks({task_id, uuid4()}), {str(task_id): [usage, changed]})
+        self.assertEqual(self.store.record_judge_usage(task_id, 2, [first]), "saved")
+        self.assertEqual(self.store.record_judge_usage(uuid4(), 1, [first]), "saved")
+        self.assertEqual(self.store.judge_usage_for_tasks({task_id, uuid4()}),
+                         {(str(task_id), 1): calls, (str(task_id), 2): [first]})
 
     def test_a_catalog_attempt_preserves_the_original_order_and_receipt_on_retry(self):
         version, older, newer, other = (uuid4() for _ in range(4))

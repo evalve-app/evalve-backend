@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from base64 import urlsafe_b64encode
 from datetime import datetime, timedelta, timezone
 from itertools import count
 
@@ -40,6 +41,12 @@ TONE_EVALUATOR_VERSION_ID = "evaluator-version-2"
 CONTROL_MODEL = "gpt-small"
 MEMBERS = ("recorded-1", "recorded-2")
 WORKER_TOKEN_LIFETIME = timedelta(seconds=3600)
+
+
+def fake_task_credential(task_id: str, attempt: int) -> str:
+    """Build the shape of the claim that stock Kitaru authenticates."""
+    payload = urlsafe_b64encode(json.dumps({"sub": f"task:{task_id}", "attempt": attempt}).encode()).decode().rstrip("=")
+    return f"Bearer fake.{payload}.signature"
 
 
 class FakeKitaru:
@@ -455,8 +462,10 @@ class FakeKitaru:
 def _matches(condition: dict, item: dict, field) -> bool:
     if "and" in condition:
         return all(_matches(part, item, field) for part in condition["and"])
-    assert condition["op"] == "eq", condition
     value = field(item, condition["field"])
+    if condition["op"] == "in":
+        return value in condition["value"]
+    assert condition["op"] == "eq", condition
     return condition["value"] in value if isinstance(value, list) else value == condition["value"]
 
 

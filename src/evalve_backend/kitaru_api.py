@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from base64 import urlsafe_b64decode
 from uuid import UUID
 
 import httpx
@@ -270,8 +271,8 @@ class KitaruApi:
         of_job = condition("job_id", job_id)
         return await self._list("/api/v1/tasks", of_job if kind is None else {"and": [of_job, condition("kind", kind)]})
 
-    async def verify_evaluator_task(self, task_id: UUID) -> None:
-        """Verify both the credential's principal and its access to this evaluator task."""
+    async def verify_evaluator_task(self, task_id: UUID) -> int:
+        """Return the verified evaluator task attempt for this credential."""
         headers = dict(self._credential.headers)
         try:
             # The task GET also accepts accounts, including the anonymous account of auth=none.
@@ -298,6 +299,30 @@ class KitaruApi:
             raise KitaruTransient
         if data.get("kind") != "evaluator":
             raise KitaruForbidden
+        attempt = data.get("attempt")
+        if type(attempt) is not int or attempt < 1:
+            raise KitaruTransient
+
+        # Kitaru has authenticated this exact token and authorized it for the requested ID.
+        # Its task GET allows a superseded attempt, so compare the verified token's claim.
+        try:
+            _, payload, _ = headers["Authorization"].split()[1].split(".")
+            claims = json.loads(urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        except (ValueError, IndexError):
+            raise KitaruForbidden from None
+        if not isinstance(claims, dict) or claims.get("attempt") != attempt:
+            raise KitaruForbidden
+        return attempt
+
+    async def evaluator_attempts(self, task_ids: set[str]) -> set[tuple[str, int]]:
+        """Read attempts in batches so collection can match reports to the attempt that ran."""
+        ordered = sorted(task_ids)
+        attempts = set()
+        for index in range(0, len(ordered), 100):
+            batch = ordered[index:index + 100]
+            rows = await self._list("/api/v1/tasks", {"field": "id", "op": "in", "value": batch})
+            attempts.update((row["id"], row["attempt"]) for row in rows if row["kind"] == "evaluator")
+        return attempts
 
     # The evidence of one run.
 

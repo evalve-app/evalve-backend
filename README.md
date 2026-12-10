@@ -644,14 +644,18 @@ behavioral goal and preserve unrelated instructions.
 
 ## Judge usage reporting
 
-An evaluator can send one provider call to `POST /evalve/v1/evaluator-tasks/{task_id}/usage`
-using its Kitaru task bearer token. Send a stable `call_id`, the provider and exact model ID,
-and the input, cached input and output token counts from the provider. Cached input is a subset
-of total input. Evalve verifies the evaluator task through Kitaru and stores the report in its
-own database. An identical retry returns 204. Reusing the same call ID for different usage
-returns 409. Send the report before returning the verdict. When collecting the Run, Evalve
-matches reports to Kitaru evaluation task IDs and prices each call once. It still estimates
-completed Judge tasks without usable usage, and the next-Run forecast uses the same rule.
+Send one complete usage report to `POST /evalve/v1/evaluator-tasks/{task_id}/usage` before
+returning the verdict. Use the Kitaru task bearer token and send a `calls` array covering
+all of the task's provider calls. Each entry includes a stable `call_id`, provider, exact
+model ID, input tokens, cached input tokens and output tokens. Cached input is part of
+total input. When the provider supplies no usable count for a call, omit the report so
+collection can use the fallback estimate.
+
+Evalve verifies the task through Kitaru and stores the report atomically in its own
+database. An identical retry returns 204. A report with different usage for the same
+task attempt returns 409. Collection uses the complete report for the current Kitaru
+attempt that produced the verdict and prices its calls once. It estimates completed Judge tasks without usable usage. The
+next-Run forecast still uses the largest applicable estimate or collected cost.
 An unexpected Kitaru account denial during verification is logged as a warning.
 
 ## Tests

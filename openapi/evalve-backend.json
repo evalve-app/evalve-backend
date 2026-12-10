@@ -1375,7 +1375,7 @@
         "type": "object"
       },
       "JsonValue": {},
-      "JudgeUsage": {
+      "JudgeCallUsage": {
         "additionalProperties": false,
         "properties": {
           "cached_input_tokens": {
@@ -1427,7 +1427,26 @@
           "input_tokens",
           "output_tokens"
         ],
-        "title": "JudgeUsage",
+        "title": "JudgeCallUsage",
+        "type": "object"
+      },
+      "JudgeUsageReport": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "description": "Usage for every call made by the evaluator task.",
+            "items": {
+              "$ref": "#/components/schemas/JudgeCallUsage"
+            },
+            "minItems": 1,
+            "title": "Calls",
+            "type": "array"
+          }
+        },
+        "required": [
+          "calls"
+        ],
+        "title": "JudgeUsageReport",
         "type": "object"
       },
       "LoopDetail": {
@@ -4712,7 +4731,7 @@
     },
     "/evalve/v1/evaluator-tasks/{task_id}/usage": {
       "post": {
-        "description": "Record one provider call. Repeating an identical report returns the same result.",
+        "description": "Record all calls of one evaluator task. Repeating the same report returns the same result.",
         "operationId": "report_judge_usage_evalve_v1_evaluator_tasks__task_id__usage_post",
         "parameters": [
           {
@@ -4730,7 +4749,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/JudgeUsage"
+                "$ref": "#/components/schemas/JudgeUsageReport"
               }
             }
           },

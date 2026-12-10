@@ -14,7 +14,7 @@ from decimal import Decimal
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import boto3
 from botocore.exceptions import ReadTimeoutError
@@ -27,7 +27,7 @@ from evalve_backend.loop_tasks import hash_secret
 from evalve_backend.pricing import judge_cost
 from evalve_backend.settings import FargateSettings
 from evalve_backend.steps import _run_judge_cost
-from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, EVALUATOR_ID, FakeKitaru
+from fake_kitaru import AGENT_VERSION_ID, COHORT_VERSION_ID, CONTROL_MODEL, EVALUATOR_ID, FakeKitaru, fake_task_credential
 from helpers import REFRESHED_JUDGE, TOKEN, client, refreshed_catalog
 from memory_store import MemoryStore
 
@@ -1783,19 +1783,29 @@ class ModelSpendTest(StepsTest):
         task_id, other_task_id = str(uuid4()), str(uuid4())
         first["task_id"] = second["task_id"] = task_id
         third["task_id"] = other_task_id
-        self.kitaru.tasks[task_id] = {"id": task_id, "kind": "evaluator"}
-        self.kitaru.task_credentials["Bearer task-credential"] = task_id
+        self.kitaru.tasks[task_id] = {"id": task_id, "kind": "evaluator", "attempt": 1}
+        credential = fake_task_credential(task_id, 1)
+        self.kitaru.task_credentials[credential] = task_id
         usage = {"call_id": "call-1", "provider": "openai", "model": "gpt-4.1",
                  "input_tokens": 10, "cached_input_tokens": 2, "output_tokens": 3}
+        calls = [usage, usage | {"call_id": "call-2"}]
         for _ in range(2):
-            reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json=usage,
-                                  headers={"Authorization": "Bearer task-credential"})
+            reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": calls},
+                                  headers={"Authorization": credential})
             self.assertEqual(reply.status_code, 204)
-        self.store.record_judge_usage(uuid4(), "unrelated", {key: val for key, val in usage.items() if key != "call_id"})
+        self.kitaru.tasks[other_task_id] = {"id": other_task_id, "kind": "evaluator", "attempt": 2}
+        other_credential = fake_task_credential(other_task_id, 2)
+        self.kitaru.task_credentials[other_credential] = other_task_id
+        self.store.record_judge_usage(UUID(other_task_id), 1, calls)
+        incomplete = [usage, {"call_id": "call-2", "provider": "openai"}]
+        reply = self.api.post(f"/evalve/v1/evaluator-tasks/{other_task_id}/usage", json={"calls": incomplete},
+                              headers={"Authorization": other_credential})
+        self.assertEqual(reply.status_code, 422)
+        self.store.record_judge_usage(uuid4(), 1, [usage])
         detail = self.status(loop_id)
         run = detail["experiments"][0]["runs"][0]["result"]
         self.assertEqual(run["passed"], 2)
-        metered = Decimal("0.000041")
+        metered = Decimal("0.000082")
         estimated = judge_cost({}, {"ref": "policy@1", "provider": None}, None,
                                {"judge_models": {"policy@1": "gpt-4.1"}})
         self.assertEqual(Decimal(run["judge_recorded_usd"]), metered)
