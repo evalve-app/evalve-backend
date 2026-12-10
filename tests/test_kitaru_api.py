@@ -65,6 +65,27 @@ class KitaruApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([job["id"] for job in await api.list_run_jobs("run-1")], ["job-1", "job-2"])
         self.assertEqual({r.url.path for r in self.requests}, {"/api/v1/experiment-runs/run-1/jobs"})
 
+    async def test_evaluator_attempts_reject_malformed_task_rows(self):
+        row = {"id": "task-1", "kind": "evaluator", "attempt": 2}
+        cases = [
+            None, {"id": "task-1", "attempt": 2}, {"kind": "evaluator", "attempt": 2},
+            {"id": "task-1", "kind": "evaluator"}, row | {"attempt": True}, row | {"attempt": -1},
+            row | {"id": "another-task"},
+        ]
+        for task in cases:
+            with self.subTest(task=task):
+                api = self.use(lambda request: httpx.Response(200, json={"items": [task], "next_cursor": None}))
+                with self.assertRaises(KitaruTransient):
+                    await api.evaluator_attempts({"task-1"})
+
+    async def test_run_evaluator_tasks_reject_a_task_from_another_job(self):
+        task = {"id": "task-1", "kind": "evaluator", "job_id": "other-job", "attempt": 1}
+        api = self.use(lambda request: httpx.Response(200, json={
+            "items": [{"id": "job-1"}] if request.url.path.endswith("/jobs") else [task], "next_cursor": None,
+        }))
+        with self.assertRaises(KitaruTransient):
+            await api.list_run_evaluator_tasks("run-1")
+
     async def test_the_live_workers_are_listed_page_by_page_with_no_filter(self):
         pages = {None: {"items": [{"id": "w1"}], "next_cursor": "next"}, "next": {"items": [{"id": "w2"}], "next_cursor": None}}
         api = self.use(lambda request: httpx.Response(200, json=pages[request.url.params.get("cursor")]))

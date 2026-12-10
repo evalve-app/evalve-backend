@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from base64 import urlsafe_b64decode
+from collections.abc import Iterator
 from uuid import UUID
 
 import httpx
@@ -100,6 +101,19 @@ def _route(method: str, path: str) -> str:
     """The method and the route template of a call. Each path segment with a digit is an ID."""
     segments = path.removeprefix("/api/v1").split("/")
     return f"{method} " + "/".join("{id}" if any(ch.isdigit() for ch in s) else s for s in segments)
+
+
+def _evaluator_task_rows(rows: list[dict]) -> Iterator[dict]:
+    """Yield evaluator rows whose IDs and attempt numbers can be used for accounting."""
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or not row["kind"]:
+            raise KitaruTransient
+        if row["kind"] != "evaluator":
+            continue
+        task_id, attempt = row.get("id"), row.get("attempt")
+        if not isinstance(task_id, str) or not task_id or type(attempt) is not int or attempt < 0:
+            raise KitaruTransient
+        yield row
 
 
 class KitaruApi:
@@ -273,13 +287,21 @@ class KitaruApi:
 
     async def list_run_evaluator_tasks(self, run_id: str) -> list[dict]:
         """Read the evaluator tasks assigned to this Run, including tasks without verdicts."""
-        job_ids = [job["id"] for job in await self.list_run_jobs(run_id)]
+        jobs = await self.list_run_jobs(run_id)
+        job_ids = [job.get("id") if isinstance(job, dict) else None for job in jobs]
+        if any(not isinstance(job_id, str) or not job_id for job_id in job_ids):
+            raise KitaruTransient
         tasks = []
         for index in range(0, len(job_ids), 100):
-            tasks.extend(await self._list("/api/v1/tasks", {"and": [
-                {"field": "job_id", "op": "in", "value": job_ids[index:index + 100]},
+            batch = job_ids[index:index + 100]
+            rows = await self._list("/api/v1/tasks", {"and": [
+                {"field": "job_id", "op": "in", "value": batch},
                 condition("kind", "evaluator"),
-            ]}))
+            ]})
+            for row in _evaluator_task_rows(rows):
+                if row.get("job_id") not in batch:
+                    raise KitaruTransient
+                tasks.append(row)
         return tasks
 
     async def verify_evaluator_task(self, task_id: UUID) -> int:
@@ -332,7 +354,10 @@ class KitaruApi:
         for index in range(0, len(ordered), 100):
             batch = ordered[index:index + 100]
             rows = await self._list("/api/v1/tasks", {"field": "id", "op": "in", "value": batch})
-            attempts.update((row["id"], row["attempt"]) for row in rows if row["kind"] == "evaluator")
+            for row in _evaluator_task_rows(rows):
+                if row["id"] not in batch:
+                    raise KitaruTransient
+                attempts.add((row["id"], row["attempt"]))
         return attempts
 
     # The evidence of one run.
