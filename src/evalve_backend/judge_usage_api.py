@@ -9,11 +9,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, StrictInt, model_validator
+from starlette.types import Message
 
 from evalve_backend.auth import read_credential
 from evalve_backend.kitaru_api import KitaruApi, KitaruForbidden, KitaruTransient
 from evalve_backend.loop_models import Input
 from evalve_backend.loops_api import LoopStore, errors
+
+MAX_REPORT_CALLS = 100
+MAX_REPORT_BYTES = 256 * 1024
 
 Identifier = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^[^\s\x00-\x1f\x7f-\x9f]+$")]
 Tokens = Annotated[StrictInt, Field(ge=0, le=2**63 - 1)]
@@ -35,7 +39,9 @@ class JudgeCallUsage(Input):
 
 
 class JudgeUsageReport(Input):
-    calls: Annotated[list[JudgeCallUsage], Field(min_length=1, description="Usage for every call made by the evaluator task.")]
+    calls: Annotated[list[JudgeCallUsage], Field(
+        min_length=1, max_length=MAX_REPORT_CALLS, description="Usage for every call made by the evaluator task.",
+    )]
 
     @model_validator(mode="after")
     def call_ids_are_unique(self):
@@ -49,8 +55,18 @@ class JudgeUsageRoute(APIRoute):
         handle = super().get_route_handler()
 
         async def route(request: Request) -> Response:
+            received_bytes = 0
+
+            async def receive() -> Message:
+                nonlocal received_bytes
+                message = await request.receive()
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > MAX_REPORT_BYTES:
+                    raise HTTPException(413, "Judge usage report exceeds the 256 KiB limit.")
+                return message
+
             try:
-                return await handle(request)
+                return await handle(Request(request.scope, receive=receive))
             except RequestValidationError:
                 raise HTTPException(422, "Invalid judge usage report.") from None
 
@@ -59,7 +75,7 @@ class JudgeUsageRoute(APIRoute):
 
 router = APIRouter(
     prefix="/v1/evaluator-tasks", tags=["Judge usage"], route_class=JudgeUsageRoute,
-    responses=errors(401, 409, 422, 503),
+    responses=errors(401, 409, 413, 422, 503),
 )
 
 
@@ -73,7 +89,7 @@ async def report_judge_usage(
         description="The Kitaru task credential provided to the evaluator process.",
     ))],
 ) -> Response:
-    """Record all calls of one evaluator task. Repeating the same report returns the same result."""
+    """Record all calls of one evaluator task, with a 256 KiB request limit. An identical retry returns 204."""
     unauthorized = HTTPException(
         401, "A Kitaru credential for this evaluator task is required.", headers={"WWW-Authenticate": "Bearer"},
     )

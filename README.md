@@ -650,7 +650,7 @@ Send one complete usage report to `POST /evalve/v1/evaluator-tasks/{task_id}/usa
 returning the verdict. Use the Kitaru task bearer token and send a `calls` array covering
 all of the task's provider calls. Each entry includes a stable `call_id`, provider, exact
 model ID, input tokens, cached input tokens and output tokens. Cached input is part of
-total input. When the provider supplies no usable count for a call, omit the report so
+total input. The endpoint accepts at most 100 calls and 256 KiB per report. When the provider supplies no usable count for a call, omit the report so
 collection can use the fallback estimate.
 
 Evalve verifies the task through Kitaru and stores the report atomically in its own

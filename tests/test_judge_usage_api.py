@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import httpx
 
+from evalve_backend.judge_usage_api import MAX_REPORT_BYTES, MAX_REPORT_CALLS
 from fake_kitaru import FakeKitaru, fake_task_credential
 from helpers import TOKEN, FakeKitaru as MockKitaru, client
 from memory_store import MemoryStore
@@ -55,6 +56,22 @@ class JudgeUsageTest(unittest.TestCase):
         calls = [USAGE, USAGE | {"call_id": "response-2", "cached_input_tokens": 11}]
         self.assertEqual(self.report(calls).status_code, 422)
         self.assertEqual(self.store.judge_usage_for_tasks({UUID(self.task)}), {})
+
+    def test_call_limit_rejects_the_complete_report(self):
+        calls = [USAGE | {"call_id": f"response-{index}"} for index in range(MAX_REPORT_CALLS + 1)]
+        self.assertEqual(self.report(calls).status_code, 422)
+        self.assertEqual(self.store.judge_usage_for_tasks({UUID(self.task)}), {})
+        self.assertEqual(self.report(calls[:-1]).status_code, 204)
+
+    def test_body_limit_applies_without_content_length_before_json_validation(self):
+        with client(self.kitaru, store=self.store) as api:
+            response = api.post(f"/evalve/v1/evaluator-tasks/{self.task}/usage",
+                                content=iter((b" " * MAX_REPORT_BYTES, b"!")),
+                                headers={"Authorization": self.credential, "Content-Type": "application/json"})
+        self.assertNotIn("content-length", response.request.headers)
+        self.assertEqual(response.status_code, 413, response.text)
+        self.assertEqual(self.store.judge_usage_for_tasks({UUID(self.task)}), {})
+        self.assertEqual(self.report().status_code, 204)
 
     def test_each_call_in_a_report_has_a_distinct_id(self):
         self.assertEqual(self.report([USAGE, USAGE]).status_code, 422)

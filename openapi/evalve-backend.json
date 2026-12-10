@@ -1439,6 +1439,7 @@
             "items": {
               "$ref": "#/components/schemas/JudgeCallUsage"
             },
+            "maxItems": 100,
             "minItems": 1,
             "title": "Calls",
             "type": "array"
@@ -4741,7 +4742,7 @@
     },
     "/evalve/v1/evaluator-tasks/{task_id}/usage": {
       "post": {
-        "description": "Record all calls of one evaluator task. Repeating the same report returns the same result.",
+        "description": "Record all calls of one evaluator task, with a 256 KiB request limit. An identical retry returns 204.",
         "operationId": "report_judge_usage_evalve_v1_evaluator_tasks__task_id__usage_post",
         "parameters": [
           {
@@ -4788,6 +4789,16 @@
               }
             },
             "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
           },
           "422": {
             "content": {
