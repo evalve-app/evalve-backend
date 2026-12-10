@@ -82,6 +82,16 @@ def _task_uuid(task_id: str | None) -> UUID | None:
     return None
 
 
+def _estimate_judge(session: dict, state: dict, spec: dict, *, usage_reported: bool) -> Decimal | None:
+    ref = loop_rules.evaluator_ref(spec)
+    preflight = state["preflight"]
+    evaluator = {
+        "ref": ref, "provider": preflight.get("evaluator_providers", {}).get(ref),
+        "default_model": preflight.get("judge_default_models", {}).get(ref), "usage_reported": usage_reported,
+    }
+    return judge_cost(session, evaluator, spec.get("params", {}), state["config"])
+
+
 def _run_judge_cost(
     evidence: RunEvidence, state: dict, reports: dict[tuple[str, int], list[dict]], attempts: dict[str, int],
 ) -> tuple[Decimal, Decimal, list[str], list[str]]:
@@ -89,9 +99,6 @@ def _run_judge_cost(
     reports_by_task = defaultdict(dict)
     for (task_id, attempt), calls in reports.items():
         reports_by_task[task_id][attempt] = calls
-    providers = state["preflight"].get("evaluator_providers", {})
-    # A Loop stored before Judge models were kept has none: it prices with the newest jev model.
-    default_models = state["preflight"].get("judge_default_models", {})
     specs = {spec["version_id"]: spec for spec in state["evaluators"]}
     result_ids = {replay.get("result_session_id") for replay in evidence.replays if replay.get("result_session_id")}
     recorded = estimated = Decimal(0)
@@ -124,9 +131,7 @@ def _run_judge_cost(
                 attempts_to_estimate.discard(attempt)
         if not attempts_to_estimate:
             continue
-        evaluator = {"ref": ref, "provider": providers.get(ref), "default_model": default_models.get(ref),
-                     "usage_reported": bool(task_reports)}
-        cost = judge_cost(evidence.sessions.get(session_id, {}), evaluator, params, state["config"])
+        cost = _estimate_judge(evidence.sessions.get(session_id, {}), state, spec, usage_reported=bool(task_reports))
         if cost is None:
             unknown.add(ref)
         else:
@@ -590,13 +595,19 @@ class _Step:
                 for row in result["rows"]
             ):
                 try:
-                    extra_cost = await self.unmatched_judge_cost(run["run_id"], task_ids)
+                    extra_recorded, extra_estimated, extra_unknown = await self.unmatched_judge_cost(
+                        run["run_id"], task_ids, state, evidence,
+                    )
                 except (KitaruTransient, KitaruRejected):
                     # Preserve the conservative Run charge if Kitaru cannot supply the task list.
                     result["cost_incomplete"] = True
                 else:
-                    for field in ("judge_recorded_usd", "recorded_cost_usd", "cost_usd"):
-                        result[field] = str(loop_rules.dollars(result[field]) + extra_cost)
+                    for field, extra in (
+                        ("judge_recorded_usd", extra_recorded), ("recorded_cost_usd", extra_recorded),
+                        ("judge_estimate_usd", extra_estimated), ("cost_usd", extra_recorded + extra_estimated),
+                    ):
+                        result[field] = str(loop_rules.dollars(result[field]) + extra)
+                    result["judge_cost_unknown"] = sorted(set(result["judge_cost_unknown"]) | extra_unknown)
             if stopped_at_deadline:
                 # The run is not completed, so the score is already `incomplete`.
                 result["run_error"] = interruption or self.deadline_reason(run)
@@ -689,7 +700,9 @@ class _Step:
         await self.load()
         return True
 
-    async def unmatched_judge_cost(self, run_id: str, verdict_tasks: set[UUID]) -> Decimal:
+    async def unmatched_judge_cost(
+        self, run_id: str, verdict_tasks: set[UUID], state: dict, evidence: RunEvidence,
+    ) -> tuple[Decimal, Decimal, set[str]]:
         """Count reported spend for Run tasks that finished without a verdict."""
         tasks = await self.api.list_run_evaluator_tasks(run_id)
         unmatched = {
@@ -697,14 +710,31 @@ class _Step:
             if (task_id := _task_uuid(task.get("id"))) is not None and task_id not in verdict_tasks
         }
         reports = await to_thread(self.store.judge_usage_for_tasks, set(unmatched))
-        total = Decimal(0)
+        recorded = estimated = Decimal(0)
+        unknown = set()
+        specs = {spec["version_id"]: spec for spec in state["evaluators"]}
+        result_ids = {replay.get("result_session_id") for replay in evidence.replays}
         for (task_id, attempt), calls in reports.items():
             task = unmatched[UUID(task_id)]
-            if attempt <= task["attempt"]:
-                cost = recorded_judge_cost(calls, task.get("updated"))
-                if cost is not None:
-                    total += cost
-        return total
+            if attempt > task["attempt"]:
+                continue
+            cost = recorded_judge_cost(calls, task.get("updated"))
+            if cost is not None:
+                recorded += cost
+                continue
+            version, session = task.get("plugin_version_id"), task.get("input_session_id")
+            # Apply an evaluator's estimate only when Kitaru identifies its version and Replay.
+            if not isinstance(version, str) or version not in specs:
+                continue
+            if not isinstance(session, str) or session not in result_ids:
+                continue
+            spec = specs[version]
+            cost = _estimate_judge(evidence.sessions.get(session, {}), state, spec, usage_reported=True)
+            if cost is None:
+                unknown.add(loop_rules.evaluator_ref(spec))
+            else:
+                estimated += cost
+        return recorded, estimated, unknown
 
     async def claimed_agent_tasks(self, run: dict) -> int | None:
         """Count tasks ever claimed, not current worker IDs, which a requeue can erase."""

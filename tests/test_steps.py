@@ -1982,6 +1982,38 @@ class ModelSpendTest(StepsTest):
         self.assertEqual(Decimal(result["recorded_cost_usd"]), Decimal("0.34"))
         self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.34"))
 
+    def test_unpriced_report_without_a_verdict_gets_an_estimate_or_warning(self):
+        for config, estimate, unknown in (({}, Decimal(0), ["policy@1"]),
+                                          ({"judge_estimate_usd": "0.03"}, Decimal("0.03"), [])):
+            with self.subTest(config=config):
+                loop_id = self.started(key=f"unpriced-{estimate}", name=f"Unpriced {estimate}", n=1, k=1, **config)
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, results={(0, "policy"): []})
+                jobs = {key for key, job in self.kitaru.jobs.items() if job["experiment_run_id"] == run_id}
+                failed_id, task = next(
+                    (key, task) for key, task in self.kitaru.tasks.items()
+                    if task["job_id"] in jobs and task["kind"] == "evaluator" and task["status"] == "failed"
+                )
+                replay = next(row for row in self.kitaru.replays.values()
+                              if row["experiment_run_id"] == run_id and row["status"] == "failed")
+                verdict = next(row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id)
+                task_id = uuid4()
+                del self.kitaru.tasks[failed_id]
+                self.kitaru.tasks[str(task_id)] = task | {
+                    "id": str(task_id), "plugin_version_id": verdict["evaluator_version_id"],
+                    "input_session_id": replay["result_session_id"],
+                }
+                self.store.record_judge_usage(task_id, 1, [{
+                    "call_id": "unpriced-call", "provider": "openai", "model": "unknown-model",
+                    "input_tokens": 10, "output_tokens": 1,
+                }])
+                detail = self.status(loop_id)
+                result = detail["experiments"][0]["runs"][0]["result"]
+                self.assertEqual(result["outcome"], "incomplete")
+                self.assertEqual(Decimal(result["judge_estimate_usd"]), estimate)
+                self.assertEqual(result["judge_cost_unknown"], unknown)
+                self.assertEqual(detail["spend"]["judge_cost_unknown"], unknown)
+
     def test_unavailable_metering_attempts_still_collect_the_verdict_with_an_estimate(self):
         for fault in ("refused", "malformed"):
             with self.subTest(fault=fault):
