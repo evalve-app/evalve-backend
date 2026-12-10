@@ -908,7 +908,7 @@
                 "type": "null"
               }
             ],
-            "description": "Present when a repeated proposal supplies a different summary or estimate."
+            "description": "Present when a repeated proposal supplies a different summary, estimate, or base rationale."
           },
           "warnings": {
             "description": "Warnings to show the person: each names a live worker outside this Loop that can take its tasks (sc-578). The Loop continues. Empty when there is none, when the Loop has ended, when the executor is not `fargate`, or when the worker list could not be read.",
@@ -932,7 +932,8 @@
             "items": {
               "enum": [
                 "change",
-                "estimate_usd"
+                "estimate_usd",
+                "base_rationale"
               ],
               "type": "string"
             },

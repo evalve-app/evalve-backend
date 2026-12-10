@@ -751,12 +751,8 @@ def _existing_experiment(loop: dict, body: models.ProposeExperiment, override: d
     existing = next((item for item in loop["experiments"] if item["number"] == body.experiment), None)
     if existing and (existing.get("proposed_edit") or existing["override"]) != override:
         raise HTTPException(409, "This Experiment number already has a different change.")
-    if existing and body.base_experiment is not None:
-        stored_rationale = existing.get("base_rationale")
-        if body.base_experiment != existing.get("base_experiment") or (
-            stored_rationale is not None and body.base_rationale != stored_rationale
-        ):
-            raise HTTPException(409, "This Experiment number already has a different base selection.")
+    if existing and body.base_experiment is not None and body.base_experiment != existing.get("base_experiment"):
+        raise HTTPException(409, "This Experiment number already has a different base selection.")
     return existing
 
 
@@ -826,12 +822,14 @@ async def propose_experiment(
         differing_fields.append("change")
     if body.estimate_usd != accepted.get("proposed_estimate_usd"):
         differing_fields.append("estimate_usd")
+    if body.base_rationale is not None and body.base_rationale != accepted.get("base_rationale"):
+        differing_fields.append("base_rationale")
     notice = None
     if differing_fields:
         notice = {
             "differing_fields": differing_fields,
             "message": (
-                f"Experiment {body.experiment} was already accepted. The original summary and estimate still apply. "
+                f"Experiment {body.experiment} was already accepted. The original proposal details still apply. "
                 "To try a different prompt/model pair, propose a new Experiment."
             ),
         }

@@ -347,7 +347,7 @@ class ExperimentSummary(BaseModel):
 
 
 class ExperimentRetryNotice(BaseModel):
-    differing_fields: list[Literal["change", "estimate_usd"]]
+    differing_fields: list[Literal["change", "estimate_usd", "base_rationale"]]
     message: str
 
 
@@ -363,7 +363,7 @@ class ExperimentAccepted(BaseModel):
     base_experiment: int | None = Field(description="The base's Loop-local Experiment number. Zero refers to Control.")
     base_rationale: str | None = None
     notice: ExperimentRetryNotice | None = Field(
-        default=None, description="Present when a repeated proposal supplies a different summary or estimate.",
+        default=None, description="Present when a repeated proposal supplies a different summary, estimate, or base rationale.",
     )
     warnings: list[str] = Field(default_factory=list, description=WORKER_WARNINGS)
 

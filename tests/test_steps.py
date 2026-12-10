@@ -626,7 +626,12 @@ class PassingTest(StepsTest):
         self.assertEqual(stored["base_experiment"], 0)
         self.assertEqual(stored["base_rationale"], body["base_rationale"])
         self.assertEqual(stored["override"]["system_prompt"], needs["eligible_bases"][0]["system_prompt"])
-        self.assertEqual(self.propose(loop_id, body).json()["experiment_id"], reply.json()["experiment_id"])
+        self.assertEqual(self.propose(loop_id, body).json(), reply.json())
+        retried = self.propose(loop_id, body | {"base_rationale": "Use the Control prompt for comparison."})
+        self.assertEqual(retried.status_code, 201, retried.text)
+        self.assertEqual(retried.json()["experiment_id"], reply.json()["experiment_id"])
+        self.assertEqual(retried.json()["base_rationale"], body["base_rationale"])
+        self.assertEqual(retried.json()["notice"]["differing_fields"], ["base_rationale"])
         self.assertEqual(self.propose(loop_id, body | {"base_experiment": 1}).status_code, 409)
 
     def test_retry_can_name_the_original_default_base_without_rewriting_its_rationale(self):
@@ -636,7 +641,9 @@ class PassingTest(StepsTest):
         request = CHANGE | {"base_experiment": 0, "base_rationale": "It is the recorded Control prompt."}
         retried = self.propose(loop_id, request)
         self.assertEqual(retried.status_code, 201, retried.text)
-        self.assertEqual(retried.json(), original.json())
+        self.assertEqual(retried.json()["experiment_id"], original.json()["experiment_id"])
+        self.assertIsNone(retried.json()["base_rationale"])
+        self.assertEqual(retried.json()["notice"]["differing_fields"], ["base_rationale"])
         self.assertIsNone(self.status(loop_id)["experiments"][1]["base_rationale"])
         self.assertEqual(self.propose(loop_id, request | {"base_experiment": 1}).status_code, 409)
 
