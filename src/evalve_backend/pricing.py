@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from genai_prices import Usage, calc_price
 from genai_prices.data_snapshot import find_provider_by_id, get_snapshot
+from genai_prices.types import ModelPrice
 
 from evalve_backend.loop_rules import SessionCost, dollars
 
@@ -31,8 +32,15 @@ PROVIDER_IDS = {
 
 def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
                started_at: str | None = None, require_provider: bool = False) -> Decimal | None:
+    cost, complete = _call_charge(model, provider, tokens, started_at=started_at, require_provider=require_provider)
+    return cost if complete else None
+
+
+def _call_charge(model: str | None, provider: str | None, tokens: dict | None, *,
+                 started_at: str | None, require_provider: bool) -> tuple[Decimal, bool]:
+    """Return the known charge and whether it covers the whole call."""
     if not model or not tokens:
-        return None
+        return Decimal(0), False
     input_tokens = tokens.get("input_tokens")
     output_tokens = tokens.get("output_tokens")
     cache_read_tokens = tokens.get("cached_input_tokens")
@@ -42,9 +50,9 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
     cache_write_1h_tokens = tokens.get("cache_write_1h_input_tokens", 0)
     counts = (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens)
     if any(type(count) is not int or count < 0 for count in counts):
-        return None
+        return Decimal(0), False
     if cache_read_tokens + cache_write_tokens > input_tokens or cache_write_1h_tokens > cache_write_tokens:
-        return None
+        return Decimal(0), False
 
     provider_key = (provider or "").strip().casefold()
     provider_id = PROVIDER_IDS.get(provider_key)
@@ -52,14 +60,16 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
         # A usage report identifies the vendor that billed the call, even for a model offered by several.
         billed_provider = find_provider_by_id(get_snapshot().providers, provider_id or provider_key)
         if billed_provider is None:
-            return None
+            return Decimal(0), False
         provider_id = billed_provider.id
 
     # The three-rate overrides have no write price. The catalog can price the whole call when it includes writes.
+    missing_judge_tokens = require_provider and input_tokens == output_tokens == 0
     if model in MODEL_PRICES and not cache_write_tokens:
         input_rate, output_rate, cache_read_rate = MODEL_PRICES[model]
-        return ((input_tokens - cache_read_tokens) * input_rate + output_tokens * output_rate
+        cost = ((input_tokens - cache_read_tokens) * input_rate + output_tokens * output_rate
                 + cache_read_tokens * cache_read_rate) / 1_000_000
+        return cost, not missing_judge_tokens
 
     usage = Usage(input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read_tokens,
                   cache_write_tokens=cache_write_tokens, cache_write_1h_tokens=cache_write_1h_tokens)
@@ -71,9 +81,14 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
     if timestamp is not None and timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=UTC)
     try:
-        return calc_price(usage, model, genai_request_timestamp=timestamp, **options).total_price
+        quote = calc_price(usage, model, genai_request_timestamp=timestamp, **options)
     except LookupError:
-        return None
+        return Decimal(0), False
+    if missing_judge_tokens:
+        # A request fee is known even when the Judge supplies no usable token counts.
+        fee = quote.model_price.requests_kcount
+        return quote.total_price, fee is not None and quote.model_price == ModelPrice(requests_kcount=fee)
+    return quote.total_price, True
 
 
 def recorded_judge_cost(usage: list[dict], timestamp: str | None) -> tuple[Decimal, int]:
@@ -81,12 +96,11 @@ def recorded_judge_cost(usage: list[dict], timestamp: str | None) -> tuple[Decim
     total = Decimal(0)
     unpriced = 0
     for call in usage:
-        cost = price_call(call["model"], call["provider"], call,
-                          started_at=call.get("started_at") or timestamp, require_provider=True)
-        if cost is None:
+        cost, complete = _call_charge(call["model"], call["provider"], call,
+                                      started_at=call.get("started_at") or timestamp, require_provider=True)
+        total += cost
+        if not complete:
             unpriced += 1
-        else:
-            total += cost
     return total, unpriced
 
 

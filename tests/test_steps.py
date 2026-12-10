@@ -1963,6 +1963,29 @@ class RunJudgeCostTest(unittest.TestCase):
 
 
 class ModelSpendTest(StepsTest):
+    def test_zero_token_judge_reports_keep_the_estimate_and_stop_the_next_run(self):
+        loop_id = self.started(n=2, k=1, budget_usd="0.65", control_estimate_usd="0.10",
+                               judge_estimate_usd="0.15", judge_models={"policy@1": "unknown-model"})
+        self.finish("fail", cost="0.005")
+        call = {"call_id": "empty-usage", "provider": "openai", "model": "gpt-4.1",
+                "input_tokens": 0, "output_tokens": 0}
+        for verdict in self.kitaru.evaluations.values():
+            task_id = str(uuid4())
+            verdict["task_id"] = task_id
+            self.kitaru.tasks[task_id] = {"id": task_id, "kind": "evaluator", "attempt": 1}
+            credential = fake_task_credential(task_id, 1)
+            self.kitaru.task_credentials[credential] = task_id
+            reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": [call]},
+                                  headers={"Authorization": credential})
+            self.assertEqual(reply.status_code, 204, reply.text)
+
+        detail = self.status(loop_id)
+        self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), Decimal(0))
+        self.assertEqual(Decimal(detail["spend"]["judge_estimate_usd"]), Decimal("0.30"))
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.31"))
+        self.assertEqual(detail["outcome"], "budget_reached")
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
     def test_cache_write_lifetime_changes_whether_the_next_run_fits_the_budget(self):
         for hourly, expected_cost, expected_runs in ((0, "0.390", 2), (100000, "0.615", 1)):
             with self.subTest(hourly=hourly):

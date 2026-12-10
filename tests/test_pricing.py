@@ -136,6 +136,18 @@ class JudgePricingTest(unittest.TestCase):
 
 
 class PricingTest(unittest.TestCase):
+    def test_zero_token_judge_calls_keep_known_request_fees_and_flag_missing_token_usage(self):
+        empty = {"input_tokens": 0, "output_tokens": 0}
+        token_call = empty | {"provider": "openai", "model": "gpt-4.1"}
+        request_only = empty | {"provider": "openrouter", "model": "parallel/decisions-fast"}
+        mixed_rates = empty | {"provider": "perplexity", "model": "sonar"}
+        for call, expected in ((token_call, (0, 1)), (request_only, (Decimal("0.001"), 0)),
+                               (mixed_rates, (Decimal("0.012"), 1))):
+            with self.subTest(model=call["model"]):
+                self.assertEqual(recorded_judge_cost([call], None), expected)
+        cheap_call = token_call | {"input_tokens": 1}
+        self.assertEqual(recorded_judge_cost([token_call, cheap_call], None), (Decimal("0.000002"), 1))
+
     def test_reported_cache_writes_use_the_provider_write_price(self):
         call = {"provider": "anthropic", "model": "claude-sonnet-4-5", "input_tokens": 100000,
                 "cache_write_input_tokens": 100000, "output_tokens": 1000}

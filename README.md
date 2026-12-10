@@ -673,7 +673,9 @@ Send each call's `started_at` as a timestamp with a UTC offset to select the rat
 when it ran. If a call omits it, Evalve uses the time it first received that attempt's report.
 Reports stored before receipt times were recorded use the Kitaru verdict or task timestamp.
 The endpoint accepts at most 100 calls and 256 KiB per report. When the provider supplies no usable count for a call, omit the report so
-collection can use the fallback estimate.
+collection can use the fallback estimate. If a reported call has zero input and output tokens,
+Evalve keeps any known request fee and applies the attempt estimate to the missing usage.
+A model billed solely per request has a complete price even with zero tokens.
 
 Evalve verifies the task through Kitaru and stores the report atomically in its own
 database. An identical retry returns 204. A report with different usage for the same
