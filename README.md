@@ -761,4 +761,4 @@ Publish from the `evalve-app/evalve-backend` repository. The Evalve server pulls
 1. Push a version tag, for example `v0.1.0`. The **Publish image** workflow builds the image and pushes it to `ghcr.io/evalve-app/evalve-backend`.
 2. Open the workflow run. Its summary shows the pinned reference, in the form `ghcr.io/evalve-app/evalve-backend@sha256:...`.
 3. The first time only: in the package's settings on GitHub, change its visibility to public. The server pulls without signing in.
-4. Put the pinned reference in `evalve-deploy`, in both `infra/variables.tf` and `src/evalve/lifecycle.py`, then run `evalve up`.
+4. Open a PR in `evalve-deploy` to update `DEFAULT_BACKEND_IMAGE` in `src/evalve/cli.py`. After the pin merges, follow the upgrade steps in the deployment README.
