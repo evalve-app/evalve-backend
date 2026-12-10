@@ -101,7 +101,7 @@ def _run_judge_cost(
     reports_by_task = defaultdict(dict)
     for (task_id, attempt), calls in reports.items():
         reports_by_task[task_id][attempt] = calls
-    specs = {spec["version_id"]: spec for spec in state["evaluators"]}
+    specs = loop_rules.evaluators_by_version(state["evaluators"])
     result_ids = {replay.get("result_session_id") for replay in evidence.replays if replay.get("result_session_id")}
     recorded = estimated = Decimal(0)
     unknown, charged, evaluated = set(), set(), set()
@@ -110,7 +110,7 @@ def _run_judge_cost(
         version_id, session_id = row.get("evaluator_version_id"), row["session_id"]
         spec = specs.get(version_id)
         params = row.get("evaluator_params") or {}
-        if spec is None or session_id not in result_ids or params != spec.get("params", {}):
+        if spec is None or session_id not in result_ids or params != spec["params"]:
             continue
         ref = loop_rules.evaluator_ref(spec)
         # Older evaluation rows may omit task IDs. Their estimates use the session and evaluator.

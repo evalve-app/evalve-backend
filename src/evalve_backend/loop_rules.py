@@ -478,6 +478,20 @@ def _prompt_model_pair(override: dict) -> tuple[str | None, str | None]:
     return (prompt.strip() if prompt is not None else None, override["model"])
 
 
+def without_nulls(value):
+    """Kitaru submission omits null object fields. Array elements keep their positions."""
+    if isinstance(value, dict):
+        return {key: without_nulls(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [without_nulls(item) for item in value]
+    return value
+
+
+def evaluators_by_version(specs: list[dict]) -> dict[str, dict]:
+    """Match verdicts against the params sent to Kitaru, including for previously stored Loop specs."""
+    return {spec["version_id"]: spec | {"params": without_nulls(spec.get("params", {}))} for spec in specs}
+
+
 def evaluator_ref(spec: dict) -> str:
     """The `name@version` of an evaluator spec of the preflight. The evidence of a Run uses it as the key."""
     return f"{spec['evaluator']}@{spec['version']}"
@@ -948,7 +962,7 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
     pass^k needs the verdicts again once the Control Experiment has decided where each evaluator applies.
     """
     result_ids = {r["result_session_id"] for r in replays if r.get("result_session_id")}
-    expected = {e["version_id"]: e for e in state["evaluators"]}
+    expected = evaluators_by_version(state["evaluators"])
     refs = {evaluator_id: evaluator_ref(e) for evaluator_id, e in expected.items()}
     results_by_session = {}
     for row in evaluations:

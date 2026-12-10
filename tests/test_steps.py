@@ -1963,6 +1963,27 @@ class RunJudgeCostTest(unittest.TestCase):
 
 
 class ModelSpendTest(StepsTest):
+    def test_submitted_evaluator_params_match_verdicts_and_keep_unreported_judge_cost_in_the_budget(self):
+        params = {"optional": None, "rules": [None, {"strict": False, "threshold": None}]}
+        loop_id = self.started(n=2, k=1, budget_usd="0.65", control_estimate_usd="0.10",
+                               judge_estimate_usd="0.15", judge_models={"policy@1": "unknown-model"},
+                               evaluators=[{"ref": "policy@1", "params": params}])
+        self.finish("fail", cost="0.005")
+        passed = next(row for row in self.kitaru.evaluations.values() if row["passed"])
+        self.assertEqual(passed["evaluator_params"], {"rules": [None, {"strict": False}]})
+        self.kitaru.evaluations["other-settings"] = passed | {
+            "id": "other-settings", "task_id": str(uuid4()), "passed": False,
+            "evaluator_params": {"rules": [None, {"strict": True}]},
+        }
+
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual((result["outcome"], result["passed"], result["failed"]), ("complete", 1, 1))
+        self.assertEqual(Decimal(result["judge_estimate_usd"]), Decimal("0.30"))
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.31"))
+        self.assertEqual(detail["outcome"], "budget_reached")
+        self.assertEqual(len(self.kitaru.requests_to("POST", RUNS)), 1)
+
     def test_zero_token_judge_reports_keep_the_estimate_and_stop_the_next_run(self):
         loop_id = self.started(n=2, k=1, budget_usd="0.65", control_estimate_usd="0.10",
                                judge_estimate_usd="0.15", judge_models={"policy@1": "unknown-model"})
