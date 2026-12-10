@@ -1963,6 +1963,28 @@ class RunJudgeCostTest(unittest.TestCase):
 
 
 class ModelSpendTest(StepsTest):
+    def test_boolean_and_numeric_settings_keep_separate_verdicts_and_judge_estimates(self):
+        for flag, number in ((False, 0), (True, 1)):
+            with self.subTest(flag=flag):
+                params = {"rules": [{"strict": flag}], "limit": 3}
+                loop_id = self.started(key=str(flag), name=f"Typed params {flag}", n=1, k=1,
+                                       judge_estimate_usd="0.15", judge_models={"policy@1": "unknown-model"},
+                                       evaluators=[{"ref": "policy@1", "params": params}])
+                run_id = self.latest_run()
+                self.finish("fail")
+                passed = next(row for row in self.kitaru.evaluations.values()
+                              if row["experiment_run_id"] == run_id and row["passed"])
+                passed["evaluator_params"] = {"limit": 3, "rules": [{"strict": flag}]}
+                other_id = str(uuid4())
+                self.kitaru.evaluations[other_id] = passed | {
+                    "id": other_id, "task_id": str(uuid4()), "passed": False,
+                    "evaluator_params": {"limit": 3, "rules": [{"strict": number}]},
+                }
+
+                result = self.status(loop_id)["experiments"][0]["runs"][0]["result"]
+                self.assertEqual((result["passed"], result["failed"], Decimal(result["judge_estimate_usd"])),
+                                 (1, 1, Decimal("0.30")))
+
     def test_submitted_evaluator_params_match_verdicts_and_keep_unreported_judge_cost_in_the_budget(self):
         params = {"optional": None, "rules": [None, {"strict": False, "threshold": None}]}
         loop_id = self.started(n=2, k=1, budget_usd="0.65", control_estimate_usd="0.10",

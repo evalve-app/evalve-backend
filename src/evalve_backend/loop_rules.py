@@ -487,9 +487,18 @@ def without_nulls(value):
     return value
 
 
-def evaluators_by_version(specs: list[dict]) -> dict[str, dict]:
-    """Match verdicts against the params sent to Kitaru, including for previously stored Loop specs."""
-    return {spec["version_id"]: spec | {"params": without_nulls(spec.get("params", {}))} for spec in specs}
+def matching_evaluations(specs: list[dict], evaluations: list[dict], result_ids: set[str]):
+    """Use Kitaru's sorted JSON representation so booleans and numbers retain distinct identities."""
+    expected = {}
+    for spec in specs:
+        params = without_nulls(spec.get("params", {}))
+        expected[spec["version_id"], compact(params)] = spec | {"params": params}
+    for row in evaluations:
+        if row["session_id"] in result_ids:
+            params = row.get("evaluator_params")
+            key = row.get("evaluator_version_id"), compact({} if params is None else params)
+            if (spec := expected.get(key)) is not None:
+                yield row, spec
 
 
 def evaluator_ref(spec: dict) -> str:
@@ -962,15 +971,10 @@ def score_run(state: dict, run: dict, replays: list[dict], evaluations: list[dic
     pass^k needs the verdicts again once the Control Experiment has decided where each evaluator applies.
     """
     result_ids = {r["result_session_id"] for r in replays if r.get("result_session_id")}
-    expected = evaluators_by_version(state["evaluators"])
-    refs = {evaluator_id: evaluator_ref(e) for evaluator_id, e in expected.items()}
+    refs = {spec["version_id"]: evaluator_ref(spec) for spec in state["evaluators"]}
     results_by_session = {}
-    for row in evaluations:
-        session_id = row["session_id"]
-        evaluator_id = row.get("evaluator_version_id")
-        evaluator = expected.get(evaluator_id)
-        if session_id in result_ids and evaluator and (row.get("evaluator_params") or {}) == evaluator["params"]:
-            results_by_session.setdefault(session_id, {}).setdefault(evaluator_id, []).append(row)
+    for row, spec in matching_evaluations(state["evaluators"], evaluations, result_ids):
+        results_by_session.setdefault(row["session_id"], {}).setdefault(spec["version_id"], []).append(row)
 
     in_control = state["experiments"][-1]["number"] == 0
     applies = applying(state["members"], list(refs.values()), control_results(state))

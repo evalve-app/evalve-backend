@@ -101,17 +101,12 @@ def _run_judge_cost(
     reports_by_task = defaultdict(dict)
     for (task_id, attempt), calls in reports.items():
         reports_by_task[task_id][attempt] = calls
-    specs = loop_rules.evaluators_by_version(state["evaluators"])
     result_ids = {replay.get("result_session_id") for replay in evidence.replays if replay.get("result_session_id")}
     recorded = estimated = Decimal(0)
     unknown, charged, evaluated = set(), set(), set()
     incomplete = False
-    for row in evidence.evaluations:
-        version_id, session_id = row.get("evaluator_version_id"), row["session_id"]
-        spec = specs.get(version_id)
-        params = row.get("evaluator_params") or {}
-        if spec is None or session_id not in result_ids or params != spec["params"]:
-            continue
+    for row, spec in loop_rules.matching_evaluations(state["evaluators"], evidence.evaluations, result_ids):
+        version_id, session_id = spec["version_id"], row["session_id"]
         ref = loop_rules.evaluator_ref(spec)
         # Older evaluation rows may omit task IDs. Their estimates use the session and evaluator.
         task_id = _task_uuid(row.get("task_id"))

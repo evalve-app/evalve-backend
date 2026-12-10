@@ -683,6 +683,8 @@ task attempt returns 409. Collection uses the reported provider's catalog price,
 aliases first. A provider absent from the catalog makes that call unpriced.
 Scoring and Judge accounting match verdict parameters against the parameters sent to Kitaru.
 Submission omits null fields in parameter objects and preserves null elements in arrays.
+Matching uses Kitaru's sorted JSON representation, so object key order is irrelevant and
+a verdict for `{"strict": 0}` stays separate from one for `{"strict": false}`.
 Collection prices each reported attempt once, including
 attempts from before a requeue. It also prices reports from Run-owned tasks with a verdict
 that was skipped during scoring, or with no verdict on an incomplete Run. A priced report that
