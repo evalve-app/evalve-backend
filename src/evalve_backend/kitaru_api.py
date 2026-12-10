@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from base64 import urlsafe_b64decode
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from uuid import UUID
 
 import httpx
@@ -107,19 +107,6 @@ def _route(method: str, path: str) -> str:
     return f"{method} " + "/".join("{id}" if any(ch.isdigit() for ch in s) else s for s in segments)
 
 
-def _evaluator_task_rows(rows: list[dict]) -> Iterator[dict]:
-    """Yield evaluator rows whose IDs and attempt numbers can be used for accounting."""
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or not row["kind"]:
-            raise KitaruMalformedResponse
-        if row["kind"] != "evaluator":
-            continue
-        task_id, attempt = row.get("id"), row.get("attempt")
-        if not isinstance(task_id, str) or not task_id or type(attempt) is not int or attempt < 0:
-            raise KitaruMalformedResponse
-        yield row
-
-
 class KitaruApi:
     """The Kitaru REST calls that a Loop needs, made with one caller's credential."""
 
@@ -174,7 +161,10 @@ class KitaruApi:
         return await self._send("GET", path, params=params)
 
     async def _list(self, path: str, filter: dict | None = None, **extra) -> list[dict]:
-        items, cursor = [], None
+        return [item async for page in self._list_pages(path, filter, **extra) for item in page]
+
+    async def _list_pages(self, path: str, filter: dict | None = None, **extra) -> AsyncIterator[list[dict]]:
+        cursor = None
         while True:
             params = {"size": PAGE_SIZE, **extra}
             if filter is not None:
@@ -184,12 +174,12 @@ class KitaruApi:
             page = await self._get(path, params)
             if not isinstance(page, dict) or not isinstance(page.get("items"), list):
                 raise KitaruMalformedResponse
+            yield page["items"]
             cursor = page.get("next_cursor")
             if cursor is not None and not isinstance(cursor, str):
                 raise KitaruMalformedResponse
-            items.extend(page["items"])
             if not cursor:
-                return items
+                return
 
     # Setup reads, for the preflight.
 
@@ -293,24 +283,47 @@ class KitaruApi:
         of_job = condition("job_id", job_id)
         return await self._list("/api/v1/tasks", of_job if kind is None else {"and": [of_job, condition("kind", kind)]})
 
-    async def list_run_evaluator_tasks(self, run_id: str) -> list[dict]:
-        """Read the evaluator tasks assigned to this Run, including tasks without verdicts."""
-        jobs = await self.list_run_jobs(run_id)
-        job_ids = [job.get("id") if isinstance(job, dict) else None for job in jobs]
-        if any(not isinstance(job_id, str) or not job_id for job_id in job_ids):
-            raise KitaruMalformedResponse
+    async def _metering_list(self, path: str, filter: dict | None = None) -> tuple[list[dict], bool]:
+        """Keep confirmed pages on a permanent lookup failure. Temporary failures retry collection."""
+        rows = []
+        try:
+            async for page in self._list_pages(path, filter):
+                rows.extend(page)
+        except (KitaruForbidden, KitaruMalformedResponse, KitaruRejected):
+            return rows, True
+        return rows, False
+
+    async def _evaluator_tasks(self, field: str, ids: list[str]) -> tuple[list[dict], bool]:
         tasks = []
-        for index in range(0, len(job_ids), 100):
-            batch = job_ids[index:index + 100]
-            rows = await self._list("/api/v1/tasks", {"and": [
-                {"field": "job_id", "op": "in", "value": batch},
-                condition("kind", "evaluator"),
-            ]})
-            for row in _evaluator_task_rows(rows):
-                if row.get("job_id") not in batch:
-                    raise KitaruMalformedResponse
+        incomplete = False
+        for index in range(0, len(ids), 100):
+            batch = ids[index:index + 100]
+            selector = {"field": field, "op": "in", "value": batch}
+            if field == "job_id":
+                selector = {"and": [selector, condition("kind", "evaluator")]}
+            rows, missing_page = await self._metering_list("/api/v1/tasks", selector)
+            incomplete |= missing_page
+            for row in rows:
+                kind = row.get("kind") if isinstance(row, dict) else None
+                if not isinstance(kind, str) or not kind:
+                    incomplete = True
+                    continue
+                if kind != "evaluator":
+                    continue
+                task_id, attempt = row.get("id"), row.get("attempt")
+                if (not isinstance(task_id, str) or not task_id or type(attempt) is not int
+                        or attempt < 0 or row.get(field) not in batch):
+                    incomplete = True
+                    continue
                 tasks.append(row)
-        return tasks
+        return tasks, incomplete
+
+    async def list_run_evaluator_tasks(self, run_id: str) -> tuple[list[dict], bool]:
+        """Return verified Run tasks, including tasks without verdicts, and whether the list is incomplete."""
+        jobs, missing_page = await self._metering_list(f"/api/v1/experiment-runs/{run_id}/jobs")
+        job_ids = [job["id"] for job in jobs if isinstance(job, dict) and isinstance(job.get("id"), str) and job["id"]]
+        tasks, missing_tasks = await self._evaluator_tasks("job_id", job_ids)
+        return tasks, missing_page or len(job_ids) != len(jobs) or missing_tasks
 
     async def verify_evaluator_task(self, task_id: UUID) -> int:
         """Return the verified evaluator task attempt for this credential."""
@@ -355,18 +368,10 @@ class KitaruApi:
             raise KitaruForbidden
         return attempt
 
-    async def evaluator_attempts(self, task_ids: set[str]) -> set[tuple[str, int]]:
-        """Read attempts in batches so collection can match reports to the attempt that ran."""
-        ordered = sorted(task_ids)
-        attempts = set()
-        for index in range(0, len(ordered), 100):
-            batch = ordered[index:index + 100]
-            rows = await self._list("/api/v1/tasks", {"field": "id", "op": "in", "value": batch})
-            for row in _evaluator_task_rows(rows):
-                if row["id"] not in batch:
-                    raise KitaruMalformedResponse
-                attempts.add((row["id"], row["attempt"]))
-        return attempts
+    async def evaluator_attempts(self, task_ids: set[str]) -> dict[str, int]:
+        """Return confirmed attempts. Collection estimates the requested tasks missing from this mapping."""
+        tasks, _ = await self._evaluator_tasks("id", sorted(task_ids))
+        return {task["id"]: task["attempt"] for task in tasks}
 
     # The evidence of one run.
 

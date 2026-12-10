@@ -42,7 +42,7 @@ from evalve_backend.executor import (
     START_SETTLES_WITHIN, AmbiguousRun, ExecutionFailed, ExperimentSpec, KitaruExecutor, RunEvidence, RunGone, RunSpec,
 )
 from evalve_backend.kitaru_api import (
-    KitaruApi, KitaruForbidden, KitaruMalformedResponse, KitaruNotFound, KitaruRejected, KitaruTransient,
+    KitaruApi, KitaruNotFound, KitaruRejected, KitaruTransient,
 )
 from evalve_backend.loop_steps import PreparedStart, StepUnavailable
 from evalve_backend.preflight import preflight, run_spec_hash
@@ -583,10 +583,7 @@ class _Step:
             task_ids = {task_id for row in evidence.evaluations if (task_id := _task_uuid(row.get("task_id"))) is not None}
             reports = await to_thread(self.store.judge_usage_for_tasks, task_ids)
             reported_task_ids = {task_id for task_id, _ in reports}
-            try:
-                attempts = dict(await self.api.evaluator_attempts(reported_task_ids))
-            except (KitaruForbidden, KitaruMalformedResponse, KitaruRejected):
-                attempts = {}
+            attempts = await self.api.evaluator_attempts(reported_task_ids)
             judge_recorded, judge_estimate, unknown_judges, judge_evaluated, matched_tasks, judge_cost_incomplete = _run_judge_cost(
                 evidence, state, reports, attempts,
             )
@@ -605,22 +602,17 @@ class _Step:
                 for row in result["rows"]
             )
             if skipped_report_ids or missing_verdict:
-                try:
-                    extra_recorded, extra_estimated, extra_unknown, extra_evaluated, incomplete = await self.unmatched_judge_cost(
-                        run["run_id"], matched_tasks, skipped_report_ids, state, evidence,
-                    )
-                except (KitaruForbidden, KitaruMalformedResponse, KitaruRejected):
-                    # Preserve the conservative Run charge if Kitaru cannot supply the task list.
-                    result["cost_incomplete"] = True
-                else:
-                    result["cost_incomplete"] |= incomplete
-                    for field, extra in (
-                        ("judge_recorded_usd", extra_recorded), ("recorded_cost_usd", extra_recorded),
-                        ("judge_estimate_usd", extra_estimated), ("cost_usd", extra_recorded + extra_estimated),
-                    ):
-                        result[field] = str(loop_rules.dollars(result[field]) + extra)
-                    result["judge_cost_unknown"] = sorted(set(result["judge_cost_unknown"]) | extra_unknown)
-                    result["judge_evaluated"] = sorted(set(result["judge_evaluated"]) | extra_evaluated)
+                extra_recorded, extra_estimated, extra_unknown, extra_evaluated, incomplete = await self.unmatched_judge_cost(
+                    run["run_id"], matched_tasks, skipped_report_ids, state, evidence,
+                )
+                result["cost_incomplete"] |= incomplete
+                for field, extra in (
+                    ("judge_recorded_usd", extra_recorded), ("recorded_cost_usd", extra_recorded),
+                    ("judge_estimate_usd", extra_estimated), ("cost_usd", extra_recorded + extra_estimated),
+                ):
+                    result[field] = str(loop_rules.dollars(result[field]) + extra)
+                result["judge_cost_unknown"] = sorted(set(result["judge_cost_unknown"]) | extra_unknown)
+                result["judge_evaluated"] = sorted(set(result["judge_evaluated"]) | extra_evaluated)
             if stopped_at_deadline:
                 # The run is not completed, so the score is already `incomplete`.
                 result["run_error"] = interruption or self.deadline_reason(run)
@@ -717,7 +709,7 @@ class _Step:
         self, run_id: str, matched_tasks: set[UUID], skipped_report_ids: set[str], state: dict, evidence: RunEvidence,
     ) -> tuple[Decimal, Decimal, set[str], set[str], bool]:
         """Charge reports from verified Run tasks outside the scored evaluations."""
-        tasks = await self.api.list_run_evaluator_tasks(run_id)
+        tasks, incomplete = await self.api.list_run_evaluator_tasks(run_id)
         unmatched = {
             task_id: task for task in tasks
             if (task_id := _task_uuid(task.get("id"))) is not None and task_id not in matched_tasks
@@ -725,7 +717,7 @@ class _Step:
         reports = await to_thread(self.store.judge_usage_for_tasks, set(unmatched))
         recorded = estimated = Decimal(0)
         unknown, evaluated = set(), set()
-        incomplete = bool(skipped_report_ids - {str(task_id) for task_id in unmatched})
+        incomplete |= bool(skipped_report_ids - {str(task_id) for task_id in unmatched})
         specs = {spec["version_id"]: spec for spec in state["evaluators"]}
         result_ids = {replay.get("result_session_id") for replay in evidence.replays}
         for (task_id, attempt), calls in reports.items():

@@ -65,12 +65,14 @@ class KitaruApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([job["id"] for job in await api.list_run_jobs("run-1")], ["job-1", "job-2"])
         self.assertEqual({r.url.path for r in self.requests}, {"/api/v1/experiment-runs/run-1/jobs"})
 
-    async def test_evaluator_attempts_reject_malformed_list_pages(self):
+    async def test_evaluator_attempts_keep_confirmed_pages_when_a_later_page_is_malformed(self):
+        row = {"id": "task-1", "kind": "evaluator", "attempt": 2}
         for page in ([], {}, {"items": {}}, {"items": [], "next_cursor": 1}):
             with self.subTest(page=page):
-                api = self.use(lambda request: httpx.Response(200, json=page))
-                with self.assertRaises(KitaruTransient):
-                    await api.evaluator_attempts({"task-1"})
+                api = self.use(lambda request: httpx.Response(200, json=(
+                    page if "cursor" in request.url.params else {"items": [row], "next_cursor": "next"}
+                )))
+                self.assertEqual(await api.evaluator_attempts({"task-1", "task-2"}), {"task-1": 2})
 
     async def test_evaluator_attempts_reject_malformed_task_rows(self):
         row = {"id": "task-1", "kind": "evaluator", "attempt": 2}
@@ -82,16 +84,14 @@ class KitaruApiTest(unittest.IsolatedAsyncioTestCase):
         for task in cases:
             with self.subTest(task=task):
                 api = self.use(lambda request: httpx.Response(200, json={"items": [task], "next_cursor": None}))
-                with self.assertRaises(KitaruTransient):
-                    await api.evaluator_attempts({"task-1"})
+                self.assertEqual(await api.evaluator_attempts({"task-1"}), {})
 
     async def test_run_evaluator_tasks_reject_a_task_from_another_job(self):
         task = {"id": "task-1", "kind": "evaluator", "job_id": "other-job", "attempt": 1}
         api = self.use(lambda request: httpx.Response(200, json={
             "items": [{"id": "job-1"}] if request.url.path.endswith("/jobs") else [task], "next_cursor": None,
         }))
-        with self.assertRaises(KitaruTransient):
-            await api.list_run_evaluator_tasks("run-1")
+        self.assertEqual(await api.list_run_evaluator_tasks("run-1"), ([], True))
 
     async def test_the_live_workers_are_listed_page_by_page_with_no_filter(self):
         pages = {None: {"items": [{"id": "w1"}], "next_cursor": "next"}, "next": {"items": [{"id": "w2"}], "next_cursor": None}}

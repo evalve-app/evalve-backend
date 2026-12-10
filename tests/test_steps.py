@@ -2270,6 +2270,34 @@ class ModelSpendTest(StepsTest):
         self.assertTrue(result["cost_incomplete"])
         self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.25"))
 
+    def test_a_malformed_sibling_task_preserves_confirmed_spend_and_stops_the_next_run(self):
+        for with_verdict in (True, False):
+            with self.subTest(with_verdict=with_verdict):
+                loop_id = self.started(key=str(with_verdict), name=f"Mixed tasks {with_verdict}", n=2, k=1,
+                                       budget_usd="0.30", control_estimate_usd="0.10", judge_estimate_usd="0.03")
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, cost="0.005", results={(0, "policy"): [False] if with_verdict else []})
+                job = next(job for job in self.kitaru.jobs.values() if job["experiment_run_id"] == run_id)
+                valid = {"id": str(uuid4()), "kind": "evaluator", "attempt": 1, "job_id": job["id"]}
+                malformed = valid | {"id": str(uuid4()), "attempt": None}
+                usage = {"call_id": "paid", "provider": "openai", "model": "gpt-4.1",
+                         "input_tokens": 250000, "output_tokens": 100000}
+                self.store.record_judge_usage(UUID(valid["id"]), 1, [usage])
+                if with_verdict:
+                    rows = [row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id]
+                    rows[0]["task_id"], rows[1]["task_id"] = valid["id"], malformed["id"]
+                    self.store.record_judge_usage(UUID(malformed["id"]), 1, [usage])
+                self.kitaru.answer_once("GET", "/api/v1/tasks", httpx.Response(200, json={"items": [malformed, valid]}))
+
+                detail = self.status(loop_id)
+                self.assertEqual(detail["outcome"], "budget_reached")
+                self.assertEqual(detail["runs"]["used"], 1)
+                result = detail["experiments"][0]["runs"][0]["result"]
+                self.assertTrue(result["cost_incomplete"])
+                self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("1.30"))
+                if with_verdict:
+                    self.assertEqual(Decimal(result["judge_estimate_usd"]), Decimal("0.03"))
+
     def test_a_temporary_task_lookup_failure_retries_collection_before_another_run_can_start(self):
         for with_verdict in (True, False):
             with self.subTest(with_verdict=with_verdict):
