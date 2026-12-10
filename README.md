@@ -645,9 +645,10 @@ to request fewer rows. When a page provides an `oversized_replay_id`, read it wi
 `evalve_loop_replay_chunk` and pass its `revision` with each `next_offset` until the
 offset is null. The first read of a multi-chunk Replay saves its serialized chunks in PostgreSQL.
 Continuation reads reuse those chunks. A newly collected Control Run invalidates the saved
-representation because it can change which evaluations count. Changes to the Replay output
-or chunk boundaries require a bump to `REPLAY_CHUNK_FORMAT_VERSION`. The first read then
-rebuilds the chunks, including for finished Loops. Restart at zero if the revision changes.
+representation because it can change which evaluations count. A change to the serialized
+Replay schema or chunk size automatically invalidates the cache, including for finished Loops.
+Bump `REPLAY_CHUNK_FORMAT_VERSION` when verdict or serialization logic changes the text
+without changing the schema. Restart at zero if the revision changes.
 Join the chunk `text` fields in order to recover the Replay JSON, then use the evidence
 page's `next_offset` to continue through the Run. Paged responses carry all returned
 rows in `evidence` and give the Run-wide `failed_count`.

@@ -235,6 +235,9 @@ MIGRATIONS = (
         ALTER TABLE judge_usage ADD COLUMN reported_at timestamptz;
         ALTER TABLE judge_usage ALTER COLUMN reported_at SET DEFAULT now();
     """),
+    (15, """
+        ALTER TABLE replay_chunks ADD COLUMN layout_hash text;
+    """),
 )
 
 

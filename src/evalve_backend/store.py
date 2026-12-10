@@ -22,6 +22,7 @@ from psycopg.types.json import Jsonb
 
 from evalve_backend import loop_rules
 from evalve_backend.database import connection_options
+from evalve_backend.loop_models import ReplayEvidence
 from evalve_backend.settings import Settings
 from evalve_backend.task_sizing import TaskSize
 
@@ -49,8 +50,17 @@ class RunPlan:
 
 
 REPLAY_CHUNK_CHARACTERS = 4_000
-# Bump when ReplayEvidence, verdict rendering, serialization or the chunk size changes cached text or boundaries.
-REPLAY_CHUNK_FORMAT_VERSION = 1
+# Bump when verdict or serialization logic changes Replay text without changing its schema.
+REPLAY_CHUNK_FORMAT_VERSION = 2
+
+
+def _replay_chunk_layout(model: type[ReplayEvidence], chunk_size: int) -> str:
+    # Preserve the order of schema properties because model_dump emits Replay fields in declaration order.
+    layout = [model.model_json_schema(mode="serialization"), chunk_size]
+    return hashlib.sha256(json.dumps(layout, separators=(",", ":")).encode()).hexdigest()
+
+
+REPLAY_CHUNK_LAYOUT = _replay_chunk_layout(ReplayEvidence, REPLAY_CHUNK_CHARACTERS)
 
 
 class ReplayKey(NamedTuple):
@@ -655,10 +665,10 @@ class PostgresStore:
             rows = connection.execute("""
                 SELECT part, revision, total_characters, content FROM replay_chunks
                 WHERE loop_id = %s AND experiment_number = %s AND run_number = %s AND replay_id = %s
-                  AND format_version = %s AND part IN (0, %s, %s)
+                  AND format_version = %s AND layout_hash = %s AND part IN (0, %s, %s)
                   AND control_run = (SELECT coalesce(max(number), 0) FROM runs
                                      WHERE loop_id = %s AND experiment_number = 0 AND collected_at IS NOT NULL)
-            """, (*key, REPLAY_CHUNK_FORMAT_VERSION, part, part + 1, key.loop_id)).fetchall()
+            """, (*key, REPLAY_CHUNK_FORMAT_VERSION, REPLAY_CHUNK_LAYOUT, part, part + 1, key.loop_id)).fetchall()
         # Part zero supplies the length and revision even for an offset past the end.
         # Unaligned character offsets can span two adjacent parts.
         parts = {row["part"]: row for row in rows}
@@ -673,16 +683,19 @@ class PostgresStore:
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.executemany("""
                 INSERT INTO replay_chunks
-                    (loop_id, experiment_number, run_number, replay_id, part, format_version, control_run,
+                    (loop_id, experiment_number, run_number, replay_id, part, format_version, layout_hash, control_run,
                      revision, total_characters, content)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (loop_id, experiment_number, run_number, replay_id, part) DO UPDATE
-                    SET format_version = excluded.format_version, control_run = excluded.control_run,
-                        revision = excluded.revision,
+                    SET format_version = excluded.format_version, layout_hash = excluded.layout_hash,
+                        control_run = excluded.control_run, revision = excluded.revision,
                         total_characters = excluded.total_characters, content = excluded.content
                     WHERE (replay_chunks.format_version, replay_chunks.control_run)
                         < (excluded.format_version, excluded.control_run)
-            """, ((*key, part, REPLAY_CHUNK_FORMAT_VERSION, control_run, revision, len(text),
+                       OR (replay_chunks.format_version = excluded.format_version
+                           AND replay_chunks.control_run = excluded.control_run
+                           AND replay_chunks.layout_hash IS DISTINCT FROM excluded.layout_hash)
+            """, ((*key, part, REPLAY_CHUNK_FORMAT_VERSION, REPLAY_CHUNK_LAYOUT, control_run, revision, len(text),
                    text[start:start + REPLAY_CHUNK_CHARACTERS])
                   for part, start in enumerate(range(0, len(text), REPLAY_CHUNK_CHARACTERS))))
 
