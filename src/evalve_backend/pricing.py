@@ -63,17 +63,17 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
         return None
 
 
-def recorded_judge_cost(usage: list[dict], timestamp: str | None) -> Decimal | None:
-    """Return the total for a priced report, or None if usage is missing or a call cannot be priced."""
-    if not usage:
-        return None
+def recorded_judge_cost(usage: list[dict], timestamp: str | None) -> tuple[Decimal, int]:
+    """Return the subtotal of priced calls and the number of unpriced calls in the report."""
     total = Decimal(0)
+    unpriced = 0
     for call in usage:
         cost = price_call(call["model"], call["provider"], call, started_at=timestamp)
         if cost is None:
-            return None
-        total += cost
-    return total
+            unpriced += 1
+        else:
+            total += cost
+    return total, unpriced
 
 
 def judge_tokens(session: dict) -> dict[str, int]:

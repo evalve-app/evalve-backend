@@ -94,7 +94,7 @@ def _estimate_judge(session: dict, state: dict, spec: dict, *, usage_reported: b
 
 def _run_judge_cost(
     evidence: RunEvidence, state: dict, reports: dict[tuple[str, int], list[dict]], attempts: dict[str, int],
-) -> tuple[Decimal, Decimal, list[str], list[str], set[UUID]]:
+) -> tuple[Decimal, Decimal, list[str], list[str], set[UUID], bool]:
     """Charge Judge attempts for the evaluations that count toward the Run score."""
     reports_by_task = defaultdict(dict)
     for (task_id, attempt), calls in reports.items():
@@ -103,6 +103,7 @@ def _run_judge_cost(
     result_ids = {replay.get("result_session_id") for replay in evidence.replays if replay.get("result_session_id")}
     recorded = estimated = Decimal(0)
     unknown, charged, evaluated = set(), set(), set()
+    incomplete = False
     for row in evidence.evaluations:
         version_id, session_id = row.get("evaluator_version_id"), row["session_id"]
         spec = specs.get(version_id)
@@ -119,25 +120,28 @@ def _run_judge_cost(
         evaluated.add(ref)
         task_reports = reports_by_task.get(str(task_id), {})
         current_attempt = attempts.get(str(task_id), 0)
-        attempts_to_estimate = {current_attempt}
+        attempts_to_estimate = {current_attempt: Decimal(0)}
         for attempt, calls in task_reports.items():
             if attempt > current_attempt:
                 continue
-            cost = recorded_judge_cost(calls, row.get("created"))
-            if cost is None:
-                attempts_to_estimate.add(attempt)
+            cost, unpriced = recorded_judge_cost(calls, row.get("created"))
+            recorded += cost
+            if unpriced or not calls:
+                attempts_to_estimate[attempt] = cost
+                incomplete |= 0 < unpriced < len(calls)
             else:
-                recorded += cost
-                attempts_to_estimate.discard(attempt)
+                attempts_to_estimate.pop(attempt, None)
         if not attempts_to_estimate:
             continue
         cost = _estimate_judge(evidence.sessions.get(session_id, {}), state, spec, usage_reported=bool(task_reports))
         if cost is None:
             unknown.add(ref)
         else:
-            estimated += cost * len(attempts_to_estimate)
+            # The fallback is for a whole attempt. Add only the part above the known subtotal.
+            estimated += sum(max(Decimal(0), cost - subtotal) for subtotal in attempts_to_estimate.values())
     matched_tasks = {task for task in charged if isinstance(task, UUID)}
-    return recorded, estimated, sorted(unknown), sorted(evaluated), matched_tasks
+    return recorded, estimated, sorted(unknown), sorted(evaluated), matched_tasks, incomplete
+
 
 
 class LoopTaskLifecycle(Protocol):
@@ -580,7 +584,7 @@ class _Step:
                 attempts = dict(await self.api.evaluator_attempts(reported_task_ids))
             except (KitaruTransient, KitaruRejected):
                 attempts = {}
-            judge_recorded, judge_estimate, unknown_judges, judge_evaluated, matched_tasks = _run_judge_cost(
+            judge_recorded, judge_estimate, unknown_judges, judge_evaluated, matched_tasks, judge_cost_incomplete = _run_judge_cost(
                 evidence, state, reports, attempts,
             )
             matched_ids = {str(task_id) for task_id in matched_tasks}
@@ -590,8 +594,7 @@ class _Step:
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
                                           filled_costs, judge_recorded=judge_recorded, judge_estimate=judge_estimate,
                                           unknown_judges=unknown_judges, judge_evaluated=judge_evaluated)
-            if matched_reports_missing:
-                result["cost_incomplete"] = True
+            result["cost_incomplete"] |= judge_cost_incomplete or bool(matched_reports_missing)
             skipped_report_ids = reported_task_ids - matched_ids
             # Kitaru creates evaluator tasks only after a Replay has a result session.
             missing_verdict = result["outcome"] == "incomplete" and any(
@@ -726,10 +729,11 @@ class _Step:
             if attempt > task["attempt"]:
                 incomplete = True
                 continue
-            cost = recorded_judge_cost(calls, task.get("updated"))
-            if cost is not None:
-                recorded += cost
+            subtotal, unpriced = recorded_judge_cost(calls, task.get("updated"))
+            recorded += subtotal
+            if calls and not unpriced:
                 continue
+            incomplete |= 0 < unpriced < len(calls)
             version, session = task.get("plugin_version_id"), task.get("input_session_id")
             spec = specs.get(version) if isinstance(version, str) else None
             if spec is None:
@@ -742,7 +746,7 @@ class _Step:
                 incomplete = True
                 unknown.add(loop_rules.evaluator_ref(spec))
             else:
-                estimated += cost
+                estimated += max(Decimal(0), cost - subtotal)
         if incomplete:
             logger.warning("Could not account for all unmatched Judge usage for Loop %s, Run %s.", self.loop_id, run_id)
         return recorded, estimated, unknown, incomplete
