@@ -40,6 +40,16 @@ class MemoryStore(Store):
         self._catalog_attempts = {}
         self._catalog_numbers = count(1)
         self._catalogs = {}
+        self._judge_usage = {}
+        self._judge_usage_lock = threading.Lock()
+
+    def record_judge_usage(self, task_id, call_id, usage):
+        with self._judge_usage_lock:
+            key = (task_id, call_id)
+            if key in self._judge_usage:
+                return "replayed" if self._judge_usage[key] == usage else "conflict"
+            self._judge_usage[key] = deepcopy(usage)
+            return "saved"
 
     def begin_model_catalog_attempt(self, version_id, request_id, owner, run_spec_fingerprint,
                                     binding_revisions, started_at):

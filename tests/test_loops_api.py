@@ -730,6 +730,8 @@ class OpenApiTest(unittest.TestCase):
                     self.assertEqual(operation["security"], [{"LoopTaskSecret": []}])
                     self.assertEqual((schemes["LoopTaskSecret"]["in"], schemes["LoopTaskSecret"]["name"]),
                                      ("header", "Authorization"))
+                elif path == "/evalve/v1/evaluator-tasks/{task_id}/usage":
+                    self.assertEqual(operation["security"], [{"KitaruTaskBearer": []}])
                 elif "/model-catalog/attempts/" in path:
                     self.assertEqual(operation["security"], [{"HTTPBearer": []}], path)
                 else:

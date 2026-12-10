@@ -622,6 +622,15 @@ database: do not restore a snapshot from a release before 0.6.0 into it. The
 [end state check](docs/runbooks/loop-ends-check.md) and the [live check](docs/runbooks/loop-steps-live-check.md)
 apply to 0.6.0 and later.
 
+## Judge usage reporting
+
+An evaluator can send one provider call to `POST /evalve/v1/evaluator-tasks/{task_id}/usage`
+using its Kitaru task bearer token. Send a stable `call_id`, the provider and exact model ID,
+and the input, cached input and output token counts from the provider. Cached input is a subset
+of total input. Evalve verifies the evaluator task through Kitaru and stores the report in its
+own database. An identical retry returns 204. Reusing the same call ID for different usage
+returns 409. Send the report before returning the verdict.
+
 ## Tests
 
 ```bash

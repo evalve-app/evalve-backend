@@ -109,7 +109,12 @@ CATALOG_ATTEMPT_RETENTION = timedelta(days=7)
 CATALOG_ATTEMPT_PRUNE_BATCH = 100
 
 
+JudgeUsageWrite = Literal["saved", "replayed", "conflict"]
+
+
 class Store(Protocol):
+    def record_judge_usage(self, task_id: UUID, call_id: str, usage: dict) -> JudgeUsageWrite: ...
+
     def begin_model_catalog_attempt(
         self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,
         binding_revisions: dict[str, str | None] | None, started_at: datetime,
@@ -388,6 +393,20 @@ class PostgresStore:
 
     def _connect(self):
         return psycopg.connect(**self._options, row_factory=dict_row)
+
+    def record_judge_usage(self, task_id: UUID, call_id: str, usage: dict) -> JudgeUsageWrite:
+        with self._connect() as connection:
+            inserted = connection.execute("""
+                INSERT INTO judge_usage (task_id, call_id, usage) VALUES (%s, %s, %s)
+                ON CONFLICT (task_id, call_id) DO NOTHING
+                RETURNING 1
+            """, (task_id, call_id, Jsonb(usage))).fetchone()
+            if inserted:
+                return "saved"
+            existing = connection.execute("""
+                SELECT usage FROM judge_usage WHERE task_id = %s AND call_id = %s
+            """, (task_id, call_id)).fetchone()
+            return "replayed" if existing["usage"] == usage else "conflict"
 
     def begin_model_catalog_attempt(
         self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,

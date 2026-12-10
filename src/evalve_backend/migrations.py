@@ -201,6 +201,14 @@ MIGRATIONS = (
                 REFERENCES model_catalog_attempts (agent_version_id, number)
         );
     """),
+    (10, """
+        CREATE TABLE judge_usage (
+            task_id uuid NOT NULL,
+            call_id text NOT NULL,
+            usage jsonb NOT NULL,
+            PRIMARY KEY (task_id, call_id)
+        );
+    """),
 )
 
 

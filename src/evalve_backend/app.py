@@ -15,6 +15,7 @@ from evalve_backend.agent_images_api import router as agent_images_router
 from evalve_backend.auth import CSRF_HEADER, Account, require_account
 from evalve_backend.fargate_loop_tasks import FargateLoopTaskLifecycle
 from evalve_backend.loop_task_api import SECURITY_SCHEME as LOOP_TASK_SECRET, router as loop_task_router
+from evalve_backend.judge_usage_api import router as judge_usage_router
 from evalve_backend.loops_api import router as loops_router
 from evalve_backend.loop_steps import LoopSteps
 from evalve_backend.model_catalog_api import router as model_catalog_router
@@ -98,6 +99,7 @@ def create_app(
     app.include_router(loop_task_router, prefix=PREFIX)
     app.include_router(agent_images_router, prefix=PREFIX)
     app.include_router(model_catalog_router, prefix=PREFIX)
+    app.include_router(judge_usage_router, prefix=PREFIX)
     build_contract = app.openapi
 
     def contract() -> dict:

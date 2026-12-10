@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import json
 import logging
+from uuid import UUID
 
 import httpx
 
-from evalve_backend.auth import Credential
+from evalve_backend.auth import ACCOUNT_PATH, Credential
 
 logger = logging.getLogger(__name__)
 
@@ -268,6 +269,32 @@ class KitaruApi:
         the same job. A task has `kind`, `status` and `worker_id`: the worker of its last attempt."""
         of_job = condition("job_id", job_id)
         return await self._list("/api/v1/tasks", of_job if kind is None else {"and": [of_job, condition("kind", kind)]})
+
+    async def verify_evaluator_task(self, task_id: UUID) -> None:
+        """Verify both the credential's principal and its access to this evaluator task."""
+        headers = dict(self._credential.headers)
+        try:
+            # The task GET also accepts accounts, including the anonymous account of auth=none.
+            # Stock Kitaru uses distinct account-route denials for task and worker credentials.
+            account = await self._client.get(ACCOUNT_PATH, headers=headers)
+            if account.status_code in (200, 401):
+                raise KitaruForbidden
+            if account.status_code != 403:
+                raise KitaruTransient
+            if _detail(account) != "Task credentials are not accepted on this route.":
+                raise KitaruForbidden
+            task = await self._client.get(f"/api/v1/tasks/{task_id}", headers=headers)
+            if task.status_code in (401, 403, 404):
+                raise KitaruForbidden
+            if task.status_code != 200:
+                raise KitaruTransient
+            data = task.json()
+        except (httpx.HTTPError, ValueError):
+            raise KitaruTransient from None
+        if not isinstance(data, dict) or data.get("id") != str(task_id):
+            raise KitaruTransient
+        if data.get("kind") != "evaluator":
+            raise KitaruForbidden
 
     # The evidence of one run.
 

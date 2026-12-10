@@ -90,6 +90,7 @@ class FakeKitaru:
         self.evaluations: dict[str, dict] = {}
         self.jobs: dict[str, dict] = {}
         self.tasks: dict[str, dict] = {}
+        self.task_credentials: dict[str, str] = {}
         # The workers that are registered now, and the token of each worker that was registered.
         self.workers: dict[str, dict] = {}
         self.worker_tokens: dict[str, str] = {}
@@ -239,9 +240,17 @@ class FakeKitaru:
         else:
             session = (request.headers.get("cookie"), request.headers.get("x-csrf-token"))
             account = self.dashboard_sessions.get(session)
-        if account is None:
-            return httpx.Response(401, json={"detail": "Not authenticated."})
         path = request.url.path
+        task_id = self.task_credentials.get(request.headers.get("authorization"))
+        if task_id is not None:
+            # Kitaru's account route rejects task principals. Its task GET accepts
+            # the task principal only for the task named by the credential.
+            if path == "/api/v1/accounts/me":
+                return httpx.Response(403, json={"detail": "Task credentials are not accepted on this route."})
+            if path != f"/api/v1/tasks/{task_id}":
+                return httpx.Response(403, json={"detail": "Task access denied."})
+        elif account is None:
+            return httpx.Response(401, json={"detail": "Not authenticated."})
         if path == "/api/v1/accounts/me":
             return httpx.Response(200, json=account)
         for method, pattern, callback in self._observers:
@@ -312,6 +321,7 @@ class FakeKitaru:
             ("GET", r"/api/v1/workers", lambda r: self._page(r, [w for w in self.workers.values() if w["live"]])),
             ("DELETE", r"/api/v1/workers/([^/]+)", self._delete_worker),
             ("GET", r"/api/v1/tasks", lambda r: self._page(r, self.tasks.values())),
+            ("GET", r"/api/v1/tasks/([^/]+)", lambda r, i: self._one(self.tasks, i)),
             ("GET", r"/api/v1/replays", lambda r: self._page(r, self.replays.values())),
             ("GET", r"/api/v1/evaluations", lambda r: self._page(r, self.evaluations.values())),
         )
