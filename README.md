@@ -666,8 +666,9 @@ Send one complete usage report to `POST /evalve/v1/evaluator-tasks/{task_id}/usa
 returning the verdict. Use the Kitaru task bearer token and send a `calls` array covering
 all of the task's provider calls. Each entry includes a stable `call_id`, provider, exact
 model ID, total input tokens and output tokens. Include cache reads in `cached_input_tokens`
-and cache writes in `cache_write_input_tokens`. Both counts default to zero and are
-disjoint parts of `input_tokens`. Calls with cache writes use the provider catalog's pricing.
+and all cache writes in `cache_write_input_tokens`. These are disjoint parts of `input_tokens`.
+For one-hour writes, also send the portion of that write total in `cache_write_1h_input_tokens`.
+All three counts default to zero. The provider catalog prices one-hour writes and the remaining writes separately.
 Send each call's `started_at` as a timestamp with a UTC offset to select the rate in effect
 when it ran. If a call omits it, Evalve uses the time it first received that attempt's report.
 Reports stored before receipt times were recorded use the Kitaru verdict or task timestamp.

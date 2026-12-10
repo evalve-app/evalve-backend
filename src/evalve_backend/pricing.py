@@ -39,9 +39,11 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
     if cache_read_tokens is None:
         cache_read_tokens = 0
     cache_write_tokens = tokens.get("cache_write_input_tokens", 0)
-    if any(type(count) is not int or count < 0 for count in (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)):
+    cache_write_1h_tokens = tokens.get("cache_write_1h_input_tokens", 0)
+    counts = (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens)
+    if any(type(count) is not int or count < 0 for count in counts):
         return None
-    if cache_read_tokens + cache_write_tokens > input_tokens:
+    if cache_read_tokens + cache_write_tokens > input_tokens or cache_write_1h_tokens > cache_write_tokens:
         return None
 
     provider_key = (provider or "").strip().casefold()
@@ -60,7 +62,7 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
                 + cache_read_tokens * cache_read_rate) / 1_000_000
 
     usage = Usage(input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read_tokens,
-                  cache_write_tokens=cache_write_tokens)
+                  cache_write_tokens=cache_write_tokens, cache_write_1h_tokens=cache_write_1h_tokens)
     options = {"provider_id": provider_id} if provider_id else {}
     try:
         timestamp = datetime.fromisoformat(started_at) if started_at else None

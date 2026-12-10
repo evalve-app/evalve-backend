@@ -30,7 +30,12 @@ class JudgeCallUsage(Input):
     model: Identifier
     input_tokens: Tokens
     cached_input_tokens: Tokens = Field(default=0, description="Input tokens read from the provider cache.")
-    cache_write_input_tokens: Tokens = Field(default=0, description="Input tokens written to the provider cache.")
+    cache_write_input_tokens: Tokens = Field(
+        default=0, description="Total input tokens written to the provider cache, including one-hour writes.",
+    )
+    cache_write_1h_input_tokens: Tokens = Field(
+        default=0, description="Subset of cache_write_input_tokens written with a one-hour lifetime.",
+    )
     output_tokens: Tokens
     started_at: AwareDatetime | None = Field(default=None, description="Time the provider call started, including its UTC offset.")
 
@@ -47,6 +52,8 @@ class JudgeCallUsage(Input):
     def cached_tokens_are_part_of_input(self):
         if self.cached_input_tokens + self.cache_write_input_tokens > self.input_tokens:
             raise ValueError("Cache reads and writes together cannot exceed total input tokens.")
+        if self.cache_write_1h_input_tokens > self.cache_write_input_tokens:
+            raise ValueError("One-hour cache writes cannot exceed total cache writes.")
         return self
 
     def stored_call(self) -> dict:

@@ -52,6 +52,13 @@ class JudgeUsageTest(unittest.TestCase):
         self.store.record_judge_usage(UUID(self.task), 1, [USAGE])
         self.assertEqual(self.report(USAGE | {"cache_write_input_tokens": 0}).status_code, 204)
 
+    def test_one_hour_writes_are_a_subset_of_total_writes_and_part_of_report_identity(self):
+        call = USAGE | {"cache_write_input_tokens": 8}
+        self.assertEqual(self.report(call | {"cache_write_1h_input_tokens": 9}).status_code, 422)
+        self.assertEqual(self.report(call).status_code, 204)
+        self.assertEqual(self.report(call | {"cache_write_1h_input_tokens": 0}).status_code, 204)
+        self.assertEqual(self.report(call | {"cache_write_1h_input_tokens": 3}).status_code, 409)
+
     def test_call_times_require_a_timezone_and_compare_by_instant_on_retry(self):
         self.assertEqual(self.report(USAGE | {"started_at": "2026-03-13T00:00:00"}).status_code, 422)
         self.assertEqual(self.report(USAGE | {"started_at": "2026-03-13T00:00:00Z"}).status_code, 204)

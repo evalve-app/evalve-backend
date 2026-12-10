@@ -1963,6 +1963,32 @@ class RunJudgeCostTest(unittest.TestCase):
 
 
 class ModelSpendTest(StepsTest):
+    def test_cache_write_lifetime_changes_whether_the_next_run_fits_the_budget(self):
+        for hourly, expected_cost, expected_runs in ((0, "0.390", 2), (100000, "0.615", 1)):
+            with self.subTest(hourly=hourly):
+                loop_id = self.started(key=str(hourly), name=f"Cache writes {hourly}", n=2, k=1,
+                                       budget_usd="1.00", control_estimate_usd="0.10")
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, "fail", cost="0.005")
+                verdict = next(row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id)
+                task_id = str(uuid4())
+                verdict["task_id"] = task_id
+                self.kitaru.tasks[task_id] = {"id": task_id, "kind": "evaluator", "attempt": 1}
+                credential = fake_task_credential(task_id, 1)
+                self.kitaru.task_credentials[credential] = task_id
+                call = {"call_id": "sonnet", "provider": "anthropic", "model": "claude-sonnet-4-5",
+                        "input_tokens": 100000, "cache_write_input_tokens": 100000, "output_tokens": 1000}
+                if hourly:
+                    call["cache_write_1h_input_tokens"] = hourly
+                reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": [call]},
+                                      headers={"Authorization": credential})
+                self.assertEqual(reply.status_code, 204, reply.text)
+                detail = self.status(loop_id)
+                self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), Decimal(expected_cost))
+                self.assertEqual(detail["runs"]["used"], expected_runs)
+                if hourly:
+                    self.assertEqual(detail["outcome"], "budget_reached")
+
     def test_requeued_judges_use_each_calls_rate_with_and_without_a_verdict(self):
         loop_id = self.started(n=1, k=1)
         self.kitaru.finish(self.latest_run(), results={(1, "policy"): []})

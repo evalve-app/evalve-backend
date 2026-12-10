@@ -140,6 +140,10 @@ class PricingTest(unittest.TestCase):
         call = {"provider": "anthropic", "model": "claude-sonnet-4-5", "input_tokens": 100000,
                 "cache_write_input_tokens": 100000, "output_tokens": 1000}
         self.assertEqual(recorded_judge_cost([call], None), (Decimal("0.390"), 0))
+        mixed = call | {"cached_input_tokens": 10000, "input_tokens": 120000, "cache_write_1h_input_tokens": 40000}
+        # 10k ordinary inputs, 10k reads, 60k standard writes, 40k hourly writes and 1k outputs.
+        self.assertEqual(recorded_judge_cost([mixed], None), (Decimal("0.513"), 0))
+        self.assertEqual(recorded_judge_cost([call | {"cache_write_1h_input_tokens": 100001}], None), (0, 1))
         # The override has no cache-write price, so a metered write still uses the catalog.
         with patch.dict(MODEL_PRICES, {call["model"]: (Decimal("1"), Decimal("2"), Decimal("1"))}):
             self.assertEqual(recorded_judge_cost([call], None), (Decimal("0.390"), 0))
