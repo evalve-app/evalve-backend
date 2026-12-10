@@ -41,7 +41,9 @@ from evalve_backend.control_baseline import ControlBaselineError, resolve_contro
 from evalve_backend.executor import (
     START_SETTLES_WITHIN, AmbiguousRun, ExecutionFailed, ExperimentSpec, KitaruExecutor, RunEvidence, RunGone, RunSpec,
 )
-from evalve_backend.kitaru_api import KitaruApi, KitaruNotFound, KitaruRejected, KitaruTransient
+from evalve_backend.kitaru_api import (
+    KitaruApi, KitaruForbidden, KitaruMalformedResponse, KitaruNotFound, KitaruRejected, KitaruTransient,
+)
 from evalve_backend.loop_steps import PreparedStart, StepUnavailable
 from evalve_backend.preflight import preflight, run_spec_hash
 from evalve_backend.pricing import fill_session_cost, judge_cost, recorded_judge_cost
@@ -582,7 +584,7 @@ class _Step:
             reported_task_ids = {task_id for task_id, _ in reports}
             try:
                 attempts = dict(await self.api.evaluator_attempts(reported_task_ids))
-            except (KitaruTransient, KitaruRejected):
+            except (KitaruForbidden, KitaruMalformedResponse, KitaruRejected):
                 attempts = {}
             judge_recorded, judge_estimate, unknown_judges, judge_evaluated, matched_tasks, judge_cost_incomplete = _run_judge_cost(
                 evidence, state, reports, attempts,
@@ -606,7 +608,7 @@ class _Step:
                     extra_recorded, extra_estimated, extra_unknown, incomplete = await self.unmatched_judge_cost(
                         run["run_id"], matched_tasks, skipped_report_ids, state, evidence,
                     )
-                except (KitaruTransient, KitaruRejected):
+                except (KitaruForbidden, KitaruMalformedResponse, KitaruRejected):
                     # Preserve the conservative Run charge if Kitaru cannot supply the task list.
                     result["cost_incomplete"] = True
                 else:

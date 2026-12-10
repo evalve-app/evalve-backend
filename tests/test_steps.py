@@ -2177,10 +2177,37 @@ class ModelSpendTest(StepsTest):
         self.assertTrue(result["cost_incomplete"])
         self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.25"))
 
-    def test_unavailable_evaluator_task_history_keeps_the_conservative_run_charge(self):
+    def test_a_temporary_task_lookup_failure_retries_collection_before_another_run_can_start(self):
+        for with_verdict in (True, False):
+            with self.subTest(with_verdict=with_verdict):
+                loop_id = self.started(key=str(with_verdict), name=f"Retry {with_verdict}", n=2, k=1,
+                                       budget_usd="0.30", control_estimate_usd="0.10")
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, cost="0.005", results={(0, "policy"): [False] if with_verdict else []})
+                job = next(job for job in self.kitaru.jobs.values() if job["experiment_run_id"] == run_id)
+                task = next(task for task in self.kitaru.tasks.values()
+                            if task["job_id"] == job["id"] and task["kind"] == "evaluator")
+                task_id = uuid4()
+                self.kitaru.tasks[str(task_id)] = task | {"id": str(task_id)}
+                if with_verdict:
+                    verdict = next(row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id)
+                    verdict["task_id"] = str(task_id)
+                self.store.record_judge_usage(task_id, 1, [{
+                    "call_id": "paid", "provider": "openai", "model": "gpt-4.1",
+                    "input_tokens": 250000, "output_tokens": 100000,
+                }])
+                self.kitaru.fail("GET", "/api/v1/tasks", 503)
+                self.assertEqual(self.api.get(f"{LOOPS}/{loop_id}", headers=OWNER).status_code, 503)
+                self.assertEqual(self.outcomes(loop_id), [[None]])
+                detail = self.status(loop_id)
+                self.assertEqual(detail["outcome"], "budget_reached")
+                self.assertEqual(detail["runs"]["used"], 1)
+                self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), Decimal("1.30"))
+
+    def test_refused_evaluator_task_history_keeps_the_conservative_run_charge(self):
         loop_id = self.started(n=1, k=1)
         self.kitaru.finish(self.latest_run(), cost="0.01", results={(0, "policy"): []})
-        self.kitaru.fail("GET", "/api/v1/tasks", 503)
+        self.kitaru.fail("GET", "/api/v1/tasks", 422)
         detail = self.status(loop_id)
         result = detail["experiments"][0]["runs"][0]["result"]
         self.assertEqual(result["outcome"], "incomplete")

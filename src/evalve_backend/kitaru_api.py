@@ -30,6 +30,10 @@ class KitaruTransient(Exception):
     """Kitaru could not answer now. The same call can succeed later."""
 
 
+class KitaruMalformedResponse(KitaruTransient):
+    """Kitaru returned a success response that does not match its API contract."""
+
+
 class KitaruForbidden(KitaruTransient):
     """Kitaru denied this credential access to the requested resource."""
 
@@ -107,12 +111,12 @@ def _evaluator_task_rows(rows: list[dict]) -> Iterator[dict]:
     """Yield evaluator rows whose IDs and attempt numbers can be used for accounting."""
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or not row["kind"]:
-            raise KitaruTransient
+            raise KitaruMalformedResponse
         if row["kind"] != "evaluator":
             continue
         task_id, attempt = row.get("id"), row.get("attempt")
         if not isinstance(task_id, str) or not task_id or type(attempt) is not int or attempt < 0:
-            raise KitaruTransient
+            raise KitaruMalformedResponse
         yield row
 
 
@@ -150,7 +154,7 @@ class KitaruApi:
                 return response.json()
             except ValueError:
                 logger.warning("Kitaru answered a %s request with a body that is not JSON.", method)
-                raise KitaruTransient from None
+                raise KitaruMalformedResponse from None
         logger.warning("Kitaru answered a %s request with HTTP %d.", method, status)
         if status == 403:
             raise KitaruForbidden
@@ -179,10 +183,10 @@ class KitaruApi:
                 params["cursor"] = cursor
             page = await self._get(path, params)
             if not isinstance(page, dict) or not isinstance(page.get("items"), list):
-                raise KitaruTransient
+                raise KitaruMalformedResponse
             cursor = page.get("next_cursor")
             if cursor is not None and not isinstance(cursor, str):
-                raise KitaruTransient
+                raise KitaruMalformedResponse
             items.extend(page["items"])
             if not cursor:
                 return items
@@ -294,7 +298,7 @@ class KitaruApi:
         jobs = await self.list_run_jobs(run_id)
         job_ids = [job.get("id") if isinstance(job, dict) else None for job in jobs]
         if any(not isinstance(job_id, str) or not job_id for job_id in job_ids):
-            raise KitaruTransient
+            raise KitaruMalformedResponse
         tasks = []
         for index in range(0, len(job_ids), 100):
             batch = job_ids[index:index + 100]
@@ -304,7 +308,7 @@ class KitaruApi:
             ]})
             for row in _evaluator_task_rows(rows):
                 if row.get("job_id") not in batch:
-                    raise KitaruTransient
+                    raise KitaruMalformedResponse
                 tasks.append(row)
         return tasks
 
@@ -360,7 +364,7 @@ class KitaruApi:
             rows = await self._list("/api/v1/tasks", {"field": "id", "op": "in", "value": batch})
             for row in _evaluator_task_rows(rows):
                 if row["id"] not in batch:
-                    raise KitaruTransient
+                    raise KitaruMalformedResponse
                 attempts.add((row["id"], row["attempt"]))
         return attempts
 

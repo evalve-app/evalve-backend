@@ -669,9 +669,9 @@ reported attempts it cannot price when Kitaru identifies the evaluator and Repla
 with both priced and unpriced calls, Evalve keeps the priced subtotal and adds only the amount
 needed to reach the whole-attempt estimate, if higher. It marks the Run cost incomplete because
 the exact total is unknown. If it cannot price or estimate an unmatched report, Evalve uses the
-conservative Run charge. It also estimates a final attempt that wrote a verdict without a report. If Kitaru cannot confirm an evaluator task attempt,
-Evalve still scores the Run and uses the Judge estimate when available. If Kitaru cannot
-list tasks for a Replay with a missing verdict, Evalve uses the conservative Run charge. The next-Run forecast uses the largest
+conservative Run charge. It also estimates a final attempt that wrote a verdict without a report. A temporary failure reading evaluator task history returns 503. The next poll retries
+collection before another Run can start. If Kitaru refuses the lookup or returns unusable task
+data, Evalve scores the Run with the available Judge estimate or the conservative Run charge. The next-Run forecast uses the largest
 applicable estimate or collected cost.
 An unexpected Kitaru account denial during verification is logged as a warning.
 
