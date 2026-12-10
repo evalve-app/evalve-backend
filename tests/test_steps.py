@@ -428,6 +428,10 @@ class PassingTest(StepsTest):
         self.assertEqual(failed["failed_count"], 2)
         self.assertEqual([row["baseline_session_id"] for row in failed["evidence"]], self.kitaru.members[7:])
         self.assertEqual(failed["failed_cases"], [])
+        first = self.api.get(path, headers=OWNER, params={"replays": "failed", "page_size": 1}).json()
+        self.assertEqual(first["evidence_page"], {"total": 2, "remaining": 1, "next_offset": 8})
+        last = self.api.get(path, headers=OWNER, params={"replays": "failed", "offset": 8}).json()
+        self.assertEqual([row["baseline_session_id"] for row in last["evidence"]], self.kitaru.members[8:])
 
     def test_compact_status_keeps_one_copy_of_the_exact_prompt(self):
         prompt = "an exact Control prompt"
@@ -899,6 +903,21 @@ class WhereAnEvaluatorAppliesTest(StepsTest):
         self.assertEqual(((reply["result"]["passed"], reply["result"]["failed"]), reply["failed_cases"]), ((2, 0), []))
         case_1 = reply["evidence"][0]
         self.assertEqual((case_1["passed"], case_1["evaluations"]["tone@1"]["counts"]), (True, False))
+
+    def test_a_failure_page_continues_after_a_later_control_run_removes_an_earlier_failure(self):
+        loop_id = self.started(**TWO_EVALUATORS, target="0.9")
+        self.finish_with(tone_1=[False], policy_2=[False])
+        self.status(loop_id)
+        path = f"{LOOPS}/{loop_id}/experiments/0/runs/1"
+        query = {"page_size": 1, "replays": "failed"}
+        first = self.api.get(path, headers=OWNER, params=query).json()
+        self.assertEqual([row["case"] for row in first["evidence"]], ["Case 1"])
+        self.assertEqual(first["evidence_page"], {"total": 2, "remaining": 1, "next_offset": 1})
+        self.finish_with(tone_1=[None])
+        self.status(loop_id)
+        second = self.api.get(path, headers=OWNER, params=query | {"offset": first["evidence_page"]["next_offset"]}).json()
+        self.assertEqual([row["case"] for row in second["evidence"]], ["Case 2"])
+        self.assertEqual(second["evidence_page"], {"total": 1, "remaining": 0, "next_offset": None})
 
     def test_replay_chunk_continuations_detect_a_changed_control_verdict(self):
         loop_id = self.started(**TWO_EVALUATORS, target="0.9")

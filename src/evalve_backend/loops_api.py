@@ -6,6 +6,7 @@ Only a Bearer credential of the Loop owner records the result of the Draft PR of
 """
 
 import base64
+from bisect import bisect_left
 from collections.abc import Awaitable, Callable
 import json
 import logging
@@ -272,31 +273,35 @@ def _totals(loop: dict) -> dict:
     }
 
 
-def _failed_cases(run: dict | None) -> list[dict]:
-    return [row for row in (run or {}).get("evidence") or [] if row["passed"] is False]
+def _failed_positions(rows: list[dict]) -> list[int]:
+    return [index for index, row in enumerate(rows) if row["passed"] is False]
 
 
 def _json_bytes(value) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode())
 
 
-def _evidence_page(total: int, next_offset: int) -> dict:
-    remaining = max(0, total - next_offset)
-    return {"total": total, "remaining": remaining, "next_offset": next_offset if remaining else None}
-
-
 def _page_evidence(
-    rows: list[dict], offset: int, page_size: int,
-) -> tuple[list[dict], dict]:
+    rows: list[dict], positions: list[int] | range, offset: int, page_size: int, *, chunk_oversized: bool,
+) -> tuple[list[dict], dict, str | None]:
+    # Positions in the stored evidence stay fixed when a later Control Run removes an earlier failure.
+    start = bisect_left(positions, offset)
     page = []
+    oversized = None
     remaining_bytes = EVIDENCE_PAGE_BYTES
-    for row in rows[offset:offset + page_size]:
+    for position in positions[start:start + page_size]:
+        row = rows[position]
         size = _json_bytes(row) + 1
         if size > remaining_bytes:
+            if not page and chunk_oversized:
+                oversized = row["replay_id"]
             break
         remaining_bytes -= size
         page.append(row)
-    return page, _evidence_page(len(rows), offset + len(page))
+    next_index = start + len(page) + int(oversized is not None)
+    remaining = len(positions) - next_index
+    return page, {"total": len(positions), "remaining": remaining,
+                  "next_offset": positions[next_index] if remaining else None}, oversized
 
 
 async def _proposal_evidence(store: Store, loop: dict) -> dict | None:
@@ -306,8 +311,9 @@ async def _proposal_evidence(store: Store, loop: dict) -> dict | None:
     experiment, number = selection
     saved = await to_thread(store.get_run, None, loop["loop_id"], experiment, number)
     decided = loop_rules.decided_run(loop, experiment, saved)
-    failures, page = _page_evidence(
-        _failed_cases(decided), 0, EVIDENCE_PAGE_SIZE,
+    rows = decided.get("evidence") or []
+    failures, page, _ = _page_evidence(
+        rows, _failed_positions(rows), 0, EVIDENCE_PAGE_SIZE, chunk_oversized=False,
     )
     return {
         "experiment_number": experiment, "run_number": number, "run_id": decided["run_id"],
@@ -736,16 +742,14 @@ async def run_evidence(
     if item is None:
         raise HTTPException(404, "Run not found.")
     decided = loop_rules.decided_run(await _load(store, loop_id), experiment, item)
-    failures = _failed_cases(decided)
+    rows = decided.get("evidence") or []
+    failures = _failed_positions(rows)
     if offset is None and page_size is None and replays == "all":
-        return {**decided, "failed_count": len(failures), "failed_cases": failures}
-    rows = failures if replays == "failed" else decided.get("evidence") or []
-    offset = offset or 0
-    page, pagination = _page_evidence(rows, offset, page_size or EVIDENCE_PAGE_SIZE)
-    oversized_replay_id = None
-    if not page and offset < len(rows):
-        oversized_replay_id = rows[offset]["replay_id"]
-        pagination = _evidence_page(len(rows), offset + 1)
+        return {**decided, "failed_count": len(failures), "failed_cases": [rows[index] for index in failures]}
+    positions = failures if replays == "failed" else range(len(rows))
+    page, pagination, oversized_replay_id = _page_evidence(
+        rows, positions, offset or 0, page_size or EVIDENCE_PAGE_SIZE, chunk_oversized=True,
+    )
     return {**decided, "evidence": page, "failed_count": len(failures),
             "failed_cases": [],
             "evidence_page": pagination, "oversized_replay_id": oversized_replay_id}

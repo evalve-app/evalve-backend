@@ -857,6 +857,7 @@
                 "type": "null"
               }
             ],
+            "description": "Position in the Run's full Replay order for the next page.",
             "title": "Next Offset"
           },
           "remaining": {

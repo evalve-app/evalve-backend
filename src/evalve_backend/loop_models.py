@@ -263,7 +263,7 @@ class ReplayEvidence(CaseEvidence):
 class EvidencePage(BaseModel):
     total: int
     remaining: int
-    next_offset: int | None
+    next_offset: int | None = Field(description="Position in the Run's full Replay order for the next page.")
 
 
 class RunDetail(RunSummary):

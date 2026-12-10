@@ -637,6 +637,8 @@ the Control prompt if the Loop requested a Draft PR. Use the Experiment prompt r
 (`GET /evalve/v1/loops/{loop_id}/experiments/{experiment}/prompt`) to read any omitted
 prompt. Use the Run evidence route
 to read any Run or continue a failure page with `replays=failed` and its `next_offset`.
+This offset is a position in the Run's full Replay order. A later Control verdict can
+remove a failure while paging, and the next page still starts at the same Replay position.
 The MCP Run evidence tool defaults to failures. Choose `replays=all` to browse passing
 and failing Replays. Paged requests limit the bytes of Replay rows. Pass `page_size`
 to request fewer rows. When a page provides an `oversized_replay_id`, read it with
