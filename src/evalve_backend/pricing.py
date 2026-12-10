@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from genai_prices import Usage, calc_price
-from genai_prices.data_snapshot import get_snapshot
+from genai_prices.data_snapshot import find_provider_by_id, get_snapshot
 
 from evalve_backend.loop_rules import SessionCost, dollars
 
@@ -30,7 +30,7 @@ PROVIDER_IDS = {
 
 
 def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
-               started_at: str | None = None) -> Decimal | None:
+               started_at: str | None = None, require_provider: bool = False) -> Decimal | None:
     if not model or not tokens:
         return None
     input_tokens = tokens.get("input_tokens")
@@ -43,13 +43,21 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
     if cache_read_tokens > input_tokens:
         return None
 
+    provider_key = (provider or "").strip().casefold()
+    provider_id = PROVIDER_IDS.get(provider_key)
+    if require_provider:
+        # A usage report identifies the vendor that billed the call, even for a model offered by several.
+        billed_provider = find_provider_by_id(get_snapshot().providers, provider_id or provider_key)
+        if billed_provider is None:
+            return None
+        provider_id = billed_provider.id
+
     if model in MODEL_PRICES:
         input_rate, output_rate, cache_read_rate = MODEL_PRICES[model]
         return ((input_tokens - cache_read_tokens) * input_rate + output_tokens * output_rate
                 + cache_read_tokens * cache_read_rate) / 1_000_000
 
     usage = Usage(input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read_tokens)
-    provider_id = PROVIDER_IDS.get((provider or "").strip().casefold())
     options = {"provider_id": provider_id} if provider_id else {}
     try:
         timestamp = datetime.fromisoformat(started_at) if started_at else None
@@ -68,7 +76,7 @@ def recorded_judge_cost(usage: list[dict], timestamp: str | None) -> tuple[Decim
     total = Decimal(0)
     unpriced = 0
     for call in usage:
-        cost = price_call(call["model"], call["provider"], call, started_at=timestamp)
+        cost = price_call(call["model"], call["provider"], call, started_at=timestamp, require_provider=True)
         if cost is None:
             unpriced += 1
         else:

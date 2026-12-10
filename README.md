@@ -662,7 +662,9 @@ collection can use the fallback estimate.
 
 Evalve verifies the task through Kitaru and stores the report atomically in its own
 database. An identical retry returns 204. A report with different usage for the same
-task attempt returns 409. Collection prices each reported attempt once, including
+task attempt returns 409. Collection uses the reported provider's catalog price, resolving provider
+aliases first. A provider absent from the catalog makes that call unpriced.
+Collection prices each reported attempt once, including
 attempts from before a requeue. It also prices reports from Run-owned tasks with a verdict
 that was skipped during scoring, or with no verdict on an incomplete Run. Evalve estimates
 reported attempts it cannot price when Kitaru identifies the evaluator and Replay. For a report

@@ -4,11 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx2
-from genai_prices import UpdatePrices, update_prices
+from genai_prices import UpdatePrices, Usage, calc_price, update_prices
 from genai_prices.data_snapshot import get_snapshot
 
 from evalve_backend.__main__ import PRICE_REFRESH_SECONDS, main
-from evalve_backend.pricing import MODEL_PRICES, fill_session_cost, judge_cost, judge_model, judge_tokens, price_call
+from evalve_backend.pricing import MODEL_PRICES, fill_session_cost, judge_cost, judge_model, judge_tokens, price_call, recorded_judge_cost
 from helpers import REFRESHED_JUDGE, refreshed_catalog
 
 TOKENS = {"input_tokens": 1_000, "output_tokens": 100, "cached_input_tokens": 200}
@@ -136,6 +136,20 @@ class JudgePricingTest(unittest.TestCase):
 
 
 class PricingTest(unittest.TestCase):
+    def test_reported_judge_calls_use_the_billing_providers_catalog_price(self):
+        usage = Usage(input_tokens=1000000, output_tokens=100000)
+        call = {"provider": "Cerebras", "model": "gpt-oss-120b",
+                "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens}
+        expected = calc_price(usage, call["model"], provider_id="cerebras").total_price
+        self.assertEqual(recorded_judge_cost([call], None), (expected, 0))
+        self.assertEqual(recorded_judge_cost([call | {"provider": "unknown-proxy"}], None), (0, 1))
+
+    def test_reported_judge_calls_recognize_provider_aliases(self):
+        call = {"provider": "gemini", "model": "gemini-2.5-flash", **TOKENS}
+        expected = price_call(call["model"], "google", TOKENS)
+        self.assertIsNotNone(expected)
+        self.assertEqual(recorded_judge_cost([call], None), (expected, 0))
+
     def test_an_override_wins_and_cached_input_is_charged_at_its_own_rate(self):
         with patch.dict(MODEL_PRICES, {"gpt-4o": (Decimal("10"), Decimal("20"), Decimal("1"))}):
             self.assertEqual(price_call("gpt-4o", "openai", TOKENS), Decimal("0.0102"))
