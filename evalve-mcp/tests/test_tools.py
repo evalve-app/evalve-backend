@@ -321,6 +321,10 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(tool=name):
                 self.assertNotIn("`warnings`", tools[name].description)
 
+        evidence = tools["evalve_loop_run_evidence"].description
+        self.assertIn("Read those rows in evidence", evidence)
+        self.assertIn("failed_cases list is empty", evidence)
+
         # sc-701: the start tells the coding agent how to fill in the Judge fields.
         start = tools["evalve_loop_start"].description
         for words in (

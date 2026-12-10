@@ -452,7 +452,8 @@ def build_server(backend: Backend) -> FastMCP:
     @tool(
         "Read one Run of one Experiment, including each Replay, the failed Replays and the evaluator explanations. "
         "Use failed and passing Replays to inform the next change and disclose observed regressions. "
-        "The default pages through failures, and failed_count gives the total for the Run. "
+        "The default pages through failures. Read those rows in evidence. The failed_cases list is empty "
+        "in failure-only pages, and failed_count gives the total for the Run. "
         "Pages bound the bytes of Replay rows in evidence. Use page_size to request fewer rows. "
         "If a page gives oversized_replay_id, call evalve_loop_replay_chunk for that Replay before continuing. "
         "Follow evidence_page.next_offset for more Replays. "
