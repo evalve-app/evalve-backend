@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPBearer
 from pydantic import Field, StrictInt, model_validator
 from starlette.types import Message
 
@@ -50,11 +50,44 @@ class JudgeUsageReport(Input):
         return self
 
 
+class JudgeUsageBearer(HTTPBearer):
+    async def __call__(self, request: Request) -> int:
+        if (verified := getattr(request.state, "judge_usage_attempt", None)) is not None:
+            return verified
+
+        unauthorized = HTTPException(
+            401, "A Kitaru credential for this evaluator task is required.", headers={"WWW-Authenticate": "Bearer"},
+        )
+        credential = read_credential(request, "")
+        if credential is None:
+            raise unauthorized
+        try:
+            task_id = UUID(request.path_params["task_id"])
+        except ValueError:
+            raise HTTPException(422, "Invalid judge usage report.") from None
+        try:
+            attempt = await KitaruApi(request.app.state.kitaru, credential).verify_evaluator_task(task_id)
+        except KitaruForbidden:
+            raise unauthorized from None
+        except KitaruTransient:
+            raise HTTPException(503, "Kitaru could not verify the evaluator task.") from None
+        request.state.judge_usage_attempt = attempt
+        return attempt
+
+
+judge_usage_bearer = JudgeUsageBearer(
+    auto_error=False, scheme_name="KitaruTaskBearer",
+    description="The Kitaru task credential provided to the evaluator process.",
+)
+
+
 class JudgeUsageRoute(APIRoute):
     def get_route_handler(self):
         handle = super().get_route_handler()
 
         async def route(request: Request) -> Response:
+            # FastAPI reads JSON before resolving dependencies. Verify once before consuming any body bytes.
+            await judge_usage_bearer(request)
             received_bytes = 0
 
             async def receive() -> Message:
@@ -83,25 +116,9 @@ router = APIRouter(
     "/{task_id}/usage", status_code=204,
 )
 async def report_judge_usage(
-    task_id: UUID, body: JudgeUsageReport, request: Request, store: LoopStore,
-    bearer: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(
-        auto_error=False, scheme_name="KitaruTaskBearer",
-        description="The Kitaru task credential provided to the evaluator process.",
-    ))],
+    task_id: UUID, body: JudgeUsageReport, store: LoopStore, attempt: Annotated[int, Depends(judge_usage_bearer)],
 ) -> Response:
     """Record all calls of one evaluator task, with a 256 KiB request limit. An identical retry returns 204."""
-    unauthorized = HTTPException(
-        401, "A Kitaru credential for this evaluator task is required.", headers={"WWW-Authenticate": "Bearer"},
-    )
-    credential = read_credential(request, "")
-    if bearer is None or credential is None:
-        raise unauthorized
-    try:
-        attempt = await KitaruApi(request.app.state.kitaru, credential).verify_evaluator_task(task_id)
-    except KitaruForbidden:
-        raise unauthorized from None
-    except KitaruTransient:
-        raise HTTPException(503, "Kitaru could not verify the evaluator task.") from None
     calls = [call.model_dump() for call in sorted(body.calls, key=lambda call: call.call_id)]
     result = await to_thread(store.record_judge_usage, task_id, attempt, calls)
     if result == "conflict":

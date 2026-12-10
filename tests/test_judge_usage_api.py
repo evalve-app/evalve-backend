@@ -83,6 +83,31 @@ class JudgeUsageTest(unittest.TestCase):
                 self.assertEqual(self.report(credential=credential).status_code, 401)
         self.assertEqual(self.report(USAGE | {"input_tokens": 12}).status_code, 204)
 
+    def test_unauthorized_reports_are_rejected_without_reading_the_body(self):
+        read = []
+
+        def body(content: bytes):
+            read.append(True)
+            yield content
+
+        with client(self.kitaru, store=self.store) as api:
+            for credential in (None, "Bearer invalid", ACCOUNT_CREDENTIAL):
+                for content in (b"{", b"x" * (MAX_REPORT_BYTES + 1)):
+                    with self.subTest(credential=credential, size=len(content)):
+                        headers = {"Content-Type": "application/json"}
+                        if credential:
+                            headers["Authorization"] = credential
+                        response = api.post(f"/evalve/v1/evaluator-tasks/{self.task}/usage",
+                                            content=body(content), headers=headers)
+                        self.assertEqual(response.status_code, 401, response.text)
+                        self.assertEqual(response.headers["WWW-Authenticate"], "Bearer")
+        self.assertEqual(read, [])
+        self.assertEqual(self.store.judge_usage_for_tasks({UUID(self.task)}), {})
+
+    def test_evaluator_credential_is_verified_only_once_per_report(self):
+        self.assertEqual(self.report().status_code, 204)
+        self.assertEqual(len(self.kitaru.requests_to("GET", f"/api/v1/tasks/{self.task}")), 1)
+
     def test_evaluator_credential_cannot_report_for_another_task(self):
         other = str(uuid4())
         self.kitaru.tasks[other] = {"id": other, "kind": "evaluator"}
