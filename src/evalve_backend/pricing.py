@@ -64,7 +64,7 @@ def price_call(model: str | None, provider: str | None, tokens: dict | None, *,
 
 
 def recorded_judge_cost(usage: list[dict], timestamp: str | None) -> Decimal | None:
-    """Price every reported call, or fall back to estimating the evaluator task as a whole."""
+    """Return the total for a priced report, or None if usage is missing or a call cannot be priced."""
     if not usage:
         return None
     total = Decimal(0)
