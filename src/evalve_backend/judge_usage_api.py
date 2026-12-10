@@ -1,6 +1,7 @@
 """Accept provider-reported usage from a Kitaru evaluator task."""
 
 from asyncio import to_thread
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -8,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPBearer
-from pydantic import Field, StrictInt, model_validator
+from pydantic import AwareDatetime, Field, StrictInt, field_validator, model_validator
 from starlette.types import Message
 
 from evalve_backend.auth import read_credential
@@ -31,6 +32,16 @@ class JudgeCallUsage(Input):
     cached_input_tokens: Tokens = Field(default=0, description="Input tokens read from the provider cache.")
     cache_write_input_tokens: Tokens = Field(default=0, description="Input tokens written to the provider cache.")
     output_tokens: Tokens
+    started_at: AwareDatetime | None = Field(default=None, description="Time the provider call started, including its UTC offset.")
+
+    @field_validator("started_at")
+    @classmethod
+    def normalize_start_time(cls, value: datetime | None) -> datetime | None:
+        # Retries can express the same instant with different offsets.
+        try:
+            return value.astimezone(UTC) if value is not None else None
+        except OverflowError:
+            raise ValueError("Call start time is outside the supported UTC range.") from None
 
     @model_validator(mode="after")
     def cached_tokens_are_part_of_input(self):
@@ -40,7 +51,7 @@ class JudgeCallUsage(Input):
 
     def stored_call(self) -> dict:
         # Reports stored before cache writes were supported already include cached_input_tokens, even at zero.
-        return self.model_dump(exclude_defaults=True) | {"cached_input_tokens": self.cached_input_tokens}
+        return self.model_dump(mode="json", exclude_defaults=True) | {"cached_input_tokens": self.cached_input_tokens}
 
 
 class JudgeUsageReport(Input):

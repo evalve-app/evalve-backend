@@ -79,7 +79,8 @@ def recorded_judge_cost(usage: list[dict], timestamp: str | None) -> tuple[Decim
     total = Decimal(0)
     unpriced = 0
     for call in usage:
-        cost = price_call(call["model"], call["provider"], call, started_at=timestamp, require_provider=True)
+        cost = price_call(call["model"], call["provider"], call,
+                          started_at=call.get("started_at") or timestamp, require_provider=True)
         if cost is None:
             unpriced += 1
         else:

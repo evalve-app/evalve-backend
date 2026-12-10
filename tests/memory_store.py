@@ -12,7 +12,7 @@ from evalve_backend import loop_rules
 from evalve_backend.store import (
     CATALOG_ATTEMPT_PRUNE_BATCH, CATALOG_ATTEMPT_RETENTION,
     REPLAY_CHUNK_CHARACTERS, LIVE_TASK_STATES, LoopStart, RunPlan, RunWorker, StartResult, Store, PollResult, dump_store_json, run_is_open,
-    task_accepts,
+    judge_calls_for_pricing, task_accepts,
     validate_task_end, validate_transition,
 )
 
@@ -49,13 +49,14 @@ class MemoryStore(Store):
         with self._judge_usage_lock:
             key = (task_id, attempt)
             if key in self._judge_usage:
-                return "replayed" if self._judge_usage[key] == calls else "conflict"
-            self._judge_usage[key] = deepcopy(calls)
+                return "replayed" if self._judge_usage[key][0] == calls else "conflict"
+            self._judge_usage[key] = (deepcopy(calls), datetime.now(timezone.utc))
             return "saved"
 
     def judge_usage_for_tasks(self, task_ids):
         with self._judge_usage_lock:
-            return {(str(task_id), attempt): deepcopy(calls) for (task_id, attempt), calls in self._judge_usage.items()
+            return {(str(task_id), attempt): judge_calls_for_pricing(calls, reported_at)
+                    for (task_id, attempt), (calls, reported_at) in self._judge_usage.items()
                     if task_id in task_ids}
 
     def begin_model_catalog_attempt(self, version_id, request_id, owner, run_spec_fingerprint,

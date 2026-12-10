@@ -1447,6 +1447,19 @@
             "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f]+$",
             "title": "Provider",
             "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time the provider call started, including its UTC offset.",
+            "title": "Started At"
           }
         },
         "required": [

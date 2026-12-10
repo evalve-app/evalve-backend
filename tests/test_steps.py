@@ -1963,6 +1963,35 @@ class RunJudgeCostTest(unittest.TestCase):
 
 
 class ModelSpendTest(StepsTest):
+    def test_requeued_judges_use_each_calls_rate_with_and_without_a_verdict(self):
+        loop_id = self.started(n=1, k=1)
+        self.kitaru.finish(self.latest_run(), results={(1, "policy"): []})
+        before, after = "2026-03-12T23:59:00Z", "2026-03-13T00:01:00Z"
+        [verdict] = self.kitaru.evaluations.values()
+        verdict["created"] = after
+        call = {"call_id": "opus", "provider": "vertex", "model": "claude-opus-4-6",
+                "input_tokens": 300000, "output_tokens": 1000}
+        for old_id, task in list(self.kitaru.tasks.items()):
+            if task["kind"] != "evaluator":
+                continue
+            task_id = str(uuid4())
+            del self.kitaru.tasks[old_id]
+            task.update(id=task_id, updated=after)
+            self.kitaru.tasks[task_id] = task
+            if task["status"] == "completed":
+                verdict["task_id"] = task_id
+            for attempt, timestamp in enumerate((before, after), start=1):
+                task["attempt"] = attempt
+                credential = fake_task_credential(task_id, attempt)
+                self.kitaru.task_credentials[credential] = task_id
+                response = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage",
+                                         json={"calls": [call | {"started_at": timestamp}]},
+                                         headers={"Authorization": credential})
+                self.assertEqual(response.status_code, 204, response.text)
+        result = self.status(loop_id)["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertEqual(Decimal(result["judge_recorded_usd"]), 2 * (Decimal("3.0375") + Decimal("1.525")))
+
     def test_collection_charges_requeued_attempts_and_estimates_an_unmetered_final_attempt(self):
         loop_id = self.started(judge_models={"policy@1": "gpt-4.1"})
         self.kitaru.finish(self.latest_run(), "pass", cost="0.02", results={(0, "policy"): [True, None]})

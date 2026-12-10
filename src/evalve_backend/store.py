@@ -282,6 +282,17 @@ def validate_transition(status: str, outcome: str) -> None:
         raise ValueError(f"Invalid terminal Loop state: {status!r}, {outcome!r}.")
 
 
+def judge_calls_for_pricing(calls: list[dict], reported_at: datetime | None) -> list[dict]:
+    """Use the first receipt of this attempt for calls that omitted their start time.
+
+    Rows stored before receipts were recorded retain the Kitaru timestamp fallback during collection.
+    """
+    if reported_at is None:
+        return calls
+    receipt = {"started_at": reported_at.isoformat()}
+    return [receipt | call for call in calls]
+
+
 def dump_store_json(value) -> str:
     """Encode persisted JSON, keeping amounts exact when callers pass a Decimal."""
     def encode(item):
@@ -430,9 +441,10 @@ class PostgresStore:
             return {}
         with self._connect() as connection:
             rows = connection.execute("""
-                SELECT task_id, attempt, calls FROM judge_usage WHERE task_id = ANY(%s)
+                SELECT task_id, attempt, calls, reported_at FROM judge_usage WHERE task_id = ANY(%s)
             """, (list(task_ids),)).fetchall()
-        return {(str(row["task_id"]), row["attempt"]): row["calls"] for row in rows}
+        return {(str(row["task_id"]), row["attempt"]): judge_calls_for_pricing(row["calls"], row["reported_at"])
+                for row in rows}
 
     def begin_model_catalog_attempt(
         self, version_id: UUID, request_id: UUID, owner: str, run_spec_fingerprint: str,

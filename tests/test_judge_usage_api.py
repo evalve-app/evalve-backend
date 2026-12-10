@@ -52,6 +52,12 @@ class JudgeUsageTest(unittest.TestCase):
         self.store.record_judge_usage(UUID(self.task), 1, [USAGE])
         self.assertEqual(self.report(USAGE | {"cache_write_input_tokens": 0}).status_code, 204)
 
+    def test_call_times_require_a_timezone_and_compare_by_instant_on_retry(self):
+        self.assertEqual(self.report(USAGE | {"started_at": "2026-03-13T00:00:00"}).status_code, 422)
+        self.assertEqual(self.report(USAGE | {"started_at": "2026-03-13T00:00:00Z"}).status_code, 204)
+        self.assertEqual(self.report(USAGE | {"started_at": "2026-03-12T17:00:00-07:00"}).status_code, 204)
+        self.assertEqual(self.report(USAGE | {"started_at": "2026-03-13T00:01:00Z"}).status_code, 409)
+
     def test_a_requeued_task_can_report_usage_only_for_its_current_attempt(self):
         self.assertEqual(self.report().status_code, 204)
         self.kitaru.tasks[self.task]["attempt"] = 2
