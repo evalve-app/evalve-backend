@@ -665,8 +665,9 @@ database. An identical retry returns 204. A report with different usage for the 
 task attempt returns 409. Collection prices each reported attempt once, including
 attempts from before a requeue and tasks in an incomplete Run that wrote no verdict.
 For tasks that wrote a verdict, Evalve estimates reported attempts it cannot price and
-a final attempt that has no report. If Kitaru cannot list tasks for a Replay with a missing verdict, Evalve uses the conservative
-Run charge. The next-Run forecast uses the largest
+a final attempt that has no report. If Kitaru cannot confirm an evaluator task attempt,
+Evalve still scores the Run and uses the Judge estimate when available. If Kitaru cannot
+list tasks for a Replay with a missing verdict, Evalve uses the conservative Run charge. The next-Run forecast uses the largest
 applicable estimate or collected cost.
 An unexpected Kitaru account denial during verification is logged as a warning.
 

@@ -569,13 +569,21 @@ class _Step:
                 filled_costs[session_id] = fill_session_cost(session, nodes)
             task_ids = {task_id for row in evidence.evaluations if (task_id := _task_uuid(row.get("task_id"))) is not None}
             reports = await to_thread(self.store.judge_usage_for_tasks, task_ids)
-            attempts = dict(await self.api.evaluator_attempts({task_id for task_id, _ in reports}))
+            attempts = {}
+            judge_history_unavailable = False
+            try:
+                attempts = dict(await self.api.evaluator_attempts({task_id for task_id, _ in reports}))
+            except (KitaruTransient, KitaruRejected):
+                logger.warning("Kitaru could not confirm Judge task attempts. Falling back to Judge estimates.")
+                judge_history_unavailable = True
             judge_recorded, judge_estimate, unknown_judges, judge_evaluated = _run_judge_cost(
                 evidence, state, reports, attempts,
             )
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
                                           filled_costs, judge_recorded=judge_recorded, judge_estimate=judge_estimate,
                                           unknown_judges=unknown_judges, judge_evaluated=judge_evaluated)
+            if judge_history_unavailable:
+                result["cost_incomplete"] = True
             # Kitaru creates evaluator tasks only after a Replay has a result session.
             if result["outcome"] == "incomplete" and any(
                 row["result_session_id"] and any(item["id"] is None for item in row["evaluations"].values())
