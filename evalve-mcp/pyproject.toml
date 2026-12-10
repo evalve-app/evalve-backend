@@ -15,9 +15,13 @@ dependencies = [
 
 [project.scripts]
 evalve-mcp = "evalve_mcp.server:main"
+evalve-install-skill = "evalve_mcp.install_skill:main"
 
 [tool.hatch.metadata]
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/evalve_mcp"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/evalve-investigation" = "evalve_mcp/skills/evalve-investigation"
