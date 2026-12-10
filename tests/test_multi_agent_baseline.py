@@ -119,6 +119,29 @@ class MultiAgentBaselineTest(steps.StepsTest):
         self.finish_multi_agent()
         self.assert_baseline(self.status(loop_id))
 
+    def test_a_later_handoff_can_recover_the_control_prompt_from_an_ended_loop(self):
+        self.agent.router_model = TUTOR_MODEL
+        earlier = self.start_multi_agent(control_prompt=TUTOR_PROMPT)
+        self.finish_multi_agent("pass")
+        response = self.api.get(f"{steps.LOOPS}/{earlier}", headers=steps.OWNER, params={"compact": True})
+        self.assertEqual(response.status_code, 200, response.text)
+        detail = response.json()
+        self.assertEqual(detail["outcome"], "already_passing")
+        self.assertIsNone(detail["setup"].get("control_prompt"))
+        model = detail["setup"]["control_model"]
+        candidates = [candidate for candidate in self.preview()["candidates"] if candidate["requested_model"] == model]
+        self.assertEqual(len(candidates), 2)
+
+        response = self.api.get(f"{steps.LOOPS}/{earlier}/experiments/0/prompt", headers=steps.OWNER)
+        self.assertEqual(response.status_code, 200, response.text)
+        control = response.json()
+        self.assertEqual((control["model"], control["system_prompt"]), (TUTOR_MODEL, TUTOR_PROMPT))
+        [candidate] = [row for row in candidates if row["system_prompt"] == control["system_prompt"]]
+
+        later = self.start_multi_agent(name="Later handoff", key="later", **candidate["selectors"])
+        self.finish_multi_agent("fail")
+        self.assert_baseline(self.status(later))
+
     def test_a_shared_model_does_not_disambiguate_two_prompts(self):
         self.agent.router_model = TUTOR_MODEL
         loop_id = self.start_multi_agent(control_model=TUTOR_MODEL)

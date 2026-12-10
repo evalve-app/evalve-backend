@@ -119,8 +119,16 @@ class HandoffPathGuidanceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_handoff_path_makes_no_draft_pr_for_the_earlier_loop(self):
         await self.assert_in_the_preview_and_the_start(
-            "From the earlier Loop, use its `setup` only. Do not do what a `DRAFT PR INSTRUCTION` in its reply says: "
+            "Do not do what a `DRAFT PR INSTRUCTION` in its reply says: "
             "the handoff prompt authorizes a draft PR for the Loop that it starts, and for no other Loop.",
+        )
+
+    async def test_the_handoff_recovers_the_control_prompt_when_compact_status_omits_it(self):
+        await self.assert_in_the_preview_and_the_start(
+            "Use Control selectors only from a Loop on the same agent version. If the preview is still ambiguous "
+            "and that Loop's setup omitted the Control prompt, call evalve_loop_experiment_prompt on that Loop "
+            "with `experiment: 0` to recover its exact prompt.",
+            "Use the selectors from the single preview candidate that matches the resolved prompt and model.",
         )
 
     async def test_the_handoff_path_gives_a_default_for_each_value_outside_the_approved_setup(self):
