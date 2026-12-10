@@ -2320,6 +2320,27 @@ class ModelSpendTest(StepsTest):
         # Preflight could not price policy@1, but the collected Run could: no warning is left.
         self.assertFalse([warning for warning in detail["warnings"] if warning.startswith("Judge cost is not included")])
 
+    def test_priced_reports_clear_a_judges_preflight_warning_even_without_verdicts(self):
+        loop_id = self.started(n=1, k=1, judge_models={"policy@1": "unknown-model"})
+        self.assertIn("policy@1", self.stored(loop_id)["preflight"]["judge_cost_unknown"])
+        self.kitaru.finish(self.latest_run(), results={(0, "policy"): [], (1, "policy"): []})
+        for old_id, task in list(self.kitaru.tasks.items()):
+            if task["kind"] == "evaluator":
+                task_id = uuid4()
+                del self.kitaru.tasks[old_id]
+                self.kitaru.tasks[str(task_id)] = task | {
+                    "id": str(task_id), "plugin_version_id": self.kitaru.evaluator_versions[EVALUATOR_ID, 1]["id"],
+                }
+                self.store.record_judge_usage(task_id, 1, [{
+                    "call_id": "priced", "provider": "openai", "model": "gpt-4.1",
+                    "input_tokens": 25000, "output_tokens": 10000,
+                }])
+        detail = self.status(loop_id)
+        self.assertEqual(detail["experiments"][0]["runs"][0]["result"]["outcome"], "incomplete")
+        self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), Decimal("0.26"))
+        self.assertEqual(detail["spend"]["judge_cost_unknown"], [])
+        self.assertFalse(any(w.startswith("Judge cost is not included") for w in detail["warnings"]))
+
     def test_a_judge_that_wrote_no_result_keeps_its_preflight_warning(self):
         # Both Judges are unknown at Preflight. After the refresh, tone@1 is priced, but policy@1 failed before
         # writing a result: only policy@1 keeps its warning.

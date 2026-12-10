@@ -606,7 +606,7 @@ class _Step:
             )
             if skipped_report_ids or missing_verdict:
                 try:
-                    extra_recorded, extra_estimated, extra_unknown, incomplete = await self.unmatched_judge_cost(
+                    extra_recorded, extra_estimated, extra_unknown, extra_evaluated, incomplete = await self.unmatched_judge_cost(
                         run["run_id"], matched_tasks, skipped_report_ids, state, evidence,
                     )
                 except (KitaruForbidden, KitaruMalformedResponse, KitaruRejected):
@@ -620,6 +620,7 @@ class _Step:
                     ):
                         result[field] = str(loop_rules.dollars(result[field]) + extra)
                     result["judge_cost_unknown"] = sorted(set(result["judge_cost_unknown"]) | extra_unknown)
+                    result["judge_evaluated"] = sorted(set(result["judge_evaluated"]) | extra_evaluated)
             if stopped_at_deadline:
                 # The run is not completed, so the score is already `incomplete`.
                 result["run_error"] = interruption or self.deadline_reason(run)
@@ -714,7 +715,7 @@ class _Step:
 
     async def unmatched_judge_cost(
         self, run_id: str, matched_tasks: set[UUID], skipped_report_ids: set[str], state: dict, evidence: RunEvidence,
-    ) -> tuple[Decimal, Decimal, set[str], bool]:
+    ) -> tuple[Decimal, Decimal, set[str], set[str], bool]:
         """Charge reports from verified Run tasks outside the scored evaluations."""
         tasks = await self.api.list_run_evaluator_tasks(run_id)
         unmatched = {
@@ -723,7 +724,7 @@ class _Step:
         }
         reports = await to_thread(self.store.judge_usage_for_tasks, set(unmatched))
         recorded = estimated = Decimal(0)
-        unknown = set()
+        unknown, evaluated = set(), set()
         incomplete = bool(skipped_report_ids - {str(task_id) for task_id in unmatched})
         specs = {spec["version_id"]: spec for spec in state["evaluators"]}
         result_ids = {replay.get("result_session_id") for replay in evidence.replays}
@@ -734,15 +735,19 @@ class _Step:
                 continue
             subtotal, unpriced = recorded_judge_cost(calls, task.get("updated"))
             recorded += subtotal
+            version = task.get("plugin_version_id")
+            spec = specs.get(version) if isinstance(version, str) else None
+            if spec is not None:
+                # A verified usage report identifies a Judge that ran even when it wrote no verdict.
+                evaluated.add(loop_rules.evaluator_ref(spec))
             if calls and not unpriced:
                 continue
             incomplete |= 0 < unpriced < len(calls)
-            version, session = task.get("plugin_version_id"), task.get("input_session_id")
-            spec = specs.get(version) if isinstance(version, str) else None
             if spec is None:
                 incomplete = True
                 continue
             # Apply an evaluator's estimate only when Kitaru identifies its version and Replay.
+            session = task.get("input_session_id")
             cost = (_estimate_judge(evidence.sessions.get(session, {}), state, spec, usage_reported=True)
                     if isinstance(session, str) and session in result_ids else None)
             if cost is None:
@@ -752,7 +757,7 @@ class _Step:
                 estimated += max(Decimal(0), cost - subtotal)
         if incomplete:
             logger.warning("Could not account for all unmatched Judge usage for Loop %s, Run %s.", self.loop_id, run_id)
-        return recorded, estimated, unknown, incomplete
+        return recorded, estimated, unknown, evaluated, incomplete
 
     async def claimed_agent_tasks(self, run: dict) -> int | None:
         """Count tasks ever claimed, not current worker IDs, which a requeue can erase."""

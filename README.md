@@ -674,7 +674,9 @@ task attempt returns 409. Collection uses the reported provider's catalog price,
 aliases first. A provider absent from the catalog makes that call unpriced.
 Collection prices each reported attempt once, including
 attempts from before a requeue. It also prices reports from Run-owned tasks with a verdict
-that was skipped during scoring, or with no verdict on an incomplete Run. Evalve estimates
+that was skipped during scoring, or with no verdict on an incomplete Run. A priced report that
+identifies its evaluator clears that Judge's Preflight cost warning. Any collected Run with an
+unknown cost for the same Judge still contributes a warning. Evalve estimates
 reported attempts it cannot price when Kitaru identifies the evaluator and Replay. For a report
 with both priced and unpriced calls, Evalve keeps the priced subtotal and adds only the amount
 needed to reach the whole-attempt estimate, if higher. It marks the Run cost incomplete because
