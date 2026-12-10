@@ -635,7 +635,8 @@ prompts once within a text budget while the Loop runs. Use the Experiment prompt
 prompt. Use the Run evidence route
 to read any Run or continue a failure page with `replays=failed` and its `next_offset`.
 The MCP Run evidence tool defaults to failures. Choose `replays=all` to browse passing
-and failing Replays. Every response includes the Run-wide `failed_count`.
+and failing Replays. Failure-only pages carry the full rows in `evidence`. Every
+response includes the Run-wide `failed_count`.
 The proposer can submit an eligible Experiment number and rationale with its edited prompt
 or model. Evalve records the selection on the new Experiment. Without an explicit selection,
 the API uses its recommended base. A retry with the same edit and base receives the

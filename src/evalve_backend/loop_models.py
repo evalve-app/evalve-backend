@@ -271,7 +271,9 @@ class RunDetail(RunSummary):
     experiment_number: int
     evidence: list[ReplayEvidence] | None
     failed_count: int = Field(description="Total failed Replays in the Run, across all pages.")
-    failed_cases: list[ReplayEvidence] = Field(description="Failed Replays in this page of evidence.")
+    failed_cases: list[ReplayEvidence] = Field(description=(
+        "Failed Replays in this page when replays=all. For replays=failed, read the failures in evidence."
+    ))
     evidence_page: EvidencePage | None = None
 
 

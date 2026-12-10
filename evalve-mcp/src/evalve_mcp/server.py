@@ -448,7 +448,7 @@ def build_server(backend: Backend) -> FastMCP:
         "Read one Run of one Experiment, including each Replay, the failed Replays and the evaluator explanations. "
         "Use failed and passing Replays to inform the next change and disclose observed regressions. "
         "The default pages through failures, and failed_count gives the total for the Run. "
-        "Each page contains original Replay values, with evidence_page.remaining and next_offset. "
+        "Each page contains original Replay values in evidence, with evidence_page.remaining and next_offset. "
         "Use replays=failed and the status page's next_offset to continue reading its failures. "
         "Use replays=all for passing and failing Replays. Experiment 0 is Control. The first Run is 1."
     )

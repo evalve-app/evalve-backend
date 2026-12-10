@@ -3382,7 +3382,7 @@
             "type": "integer"
           },
           "failed_cases": {
-            "description": "Failed Replays in this page of evidence.",
+            "description": "Failed Replays in this page when replays=all. For replays=failed, read the failures in evidence.",
             "items": {
               "$ref": "#/components/schemas/ReplayEvidence"
             },

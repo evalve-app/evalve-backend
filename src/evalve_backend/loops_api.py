@@ -729,7 +729,7 @@ async def run_evidence(
     rows = failures if replays == "failed" else decided.get("evidence") or []
     page, pagination = _page_evidence(rows, offset or 0, page_size or EVIDENCE_PAGE_SIZE)
     return {**decided, "evidence": page, "failed_count": len(failures),
-            "failed_cases": [row for row in page if row["passed"] is False],
+            "failed_cases": [row for row in page if row["passed"] is False] if replays == "all" else [],
             "evidence_page": pagination}
 
 

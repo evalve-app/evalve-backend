@@ -425,7 +425,8 @@ class PassingTest(StepsTest):
         self.assertEqual(all_replays["failed_cases"], [])
         failed = self.api.get(path, headers=OWNER, params={"offset": 0, "replays": "failed"}).json()
         self.assertEqual(failed["failed_count"], 2)
-        self.assertEqual([row["baseline_session_id"] for row in failed["failed_cases"]], self.kitaru.members[7:])
+        self.assertEqual([row["baseline_session_id"] for row in failed["evidence"]], self.kitaru.members[7:])
+        self.assertEqual(failed["failed_cases"], [])
 
     def test_compact_status_keeps_one_copy_of_the_exact_prompt(self):
         prompt = "an exact Control prompt"
@@ -463,7 +464,7 @@ class PassingTest(StepsTest):
         self.assertEqual(base["system_prompt"], prompt)
         evidence = self.api.get(f"{path}/experiments/0/runs/1", headers=OWNER,
                                 params={"replays": "failed", "offset": 0}).json()
-        self.assertEqual(evidence["failed_cases"][0]["reply"], reply)
+        self.assertEqual(evidence["evidence"][0]["reply"], reply)
 
     def test_a_later_passing_run_does_not_hide_the_previous_failure(self):
         loop_id = self.started(n=2, k=2, target="1")
