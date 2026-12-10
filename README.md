@@ -627,7 +627,12 @@ apply to 0.6.0 and later.
 When a Loop needs a change, status includes verdicts and the first page of full failures
 from the latest scored Experiment's last failing Run. If it has no failing Run, status
 uses its latest scored Run. The response includes exact prompts and models for eligible
-bases and compact verdicts in each Experiment's Run results. Use the Run evidence route
+bases and compact verdicts in each Experiment's Run results. The first page limits the
+bytes of full failure text, and its continuation can start at offset 0 when the first
+failure is too large to include. MCP polls with `compact=true`, which includes exact
+prompts once within a text budget while the Loop runs. Use the Experiment prompt route
+(`GET /evalve/v1/loops/{loop_id}/experiments/{experiment}/prompt`) to read any omitted
+prompt. Use the Run evidence route
 to read any Run or continue a failure page with `replays=failed` and its `next_offset`.
 The MCP Run evidence tool defaults to failures. Choose `replays=all` to browse passing
 and failing Replays. Every response includes the Run-wide `failed_count`.

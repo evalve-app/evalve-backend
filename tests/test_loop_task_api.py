@@ -192,6 +192,7 @@ class LoopTaskPollTest(unittest.TestCase):
         requests = [
             ("GET", "/evalve/v1/me", {}), ("GET", LOOPS, {}), ("GET", detail, {}), ("GET", f"{detail}/report", {}),
             ("GET", f"{LOOPS}/baseline-preview", {}),
+            ("GET", f"{detail}/experiments/0/prompt", {}),
             ("GET", f"{detail}/experiments/0/runs/1", {}), ("POST", LOOPS, {"json": {}}),
             ("POST", f"{detail}/experiments", {"json": {}}),
             ("POST", f"{detail}/cancel", {}),

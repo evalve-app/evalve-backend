@@ -427,6 +427,44 @@ class PassingTest(StepsTest):
         self.assertEqual(failed["failed_count"], 2)
         self.assertEqual([row["baseline_session_id"] for row in failed["failed_cases"]], self.kitaru.members[7:])
 
+    def test_compact_status_keeps_one_copy_of_the_exact_prompt(self):
+        prompt = "an exact Control prompt"
+        loop_id = self.started(n=1, k=1, target="1", control_prompt=prompt)
+        self.finish("fail")
+        for nodes in self.kitaru.session_nodes.values():
+            nodes[0]["inputs"]["instructions"] = prompt
+        normal = self.status(loop_id)
+        compact = self.api.get(f"{LOOPS}/{loop_id}", headers=OWNER, params={"compact": True}).json()
+        self.assertEqual(normal["setup"]["control_prompt"], prompt)
+        self.assertIsNone(compact["setup"].get("control_prompt"))
+        self.assertEqual(compact["needs"]["system_prompt"], prompt)
+        self.assertEqual(json.dumps(compact).count(prompt), 1)
+        self.assertTrue(compact["needs"]["eligible_bases"][0]["system_prompt_omitted"])
+
+    def test_oversized_prompts_and_failures_remain_available_by_explicit_request(self):
+        prompt = "é" * 13_000
+        reply = "é" * 18_000
+        loop_id = self.started(n=1, k=1, target="1", control_prompt=prompt)
+        self.finish("fail")
+        failed_session = next(iter(self.kitaru.replays.values()))["result_session_id"]
+        self.kitaru.sessions[failed_session]["outputs"] = reply
+        for nodes in self.kitaru.session_nodes.values():
+            nodes[0]["inputs"]["instructions"] = prompt
+        path = f"{LOOPS}/{loop_id}"
+        detail = self.api.get(path, headers=OWNER, params={"compact": True}).json()
+        needs = detail["needs"]
+        self.assertTrue(needs["system_prompt_omitted"])
+        self.assertIsNone(needs["system_prompt"])
+        page = needs["latest_run"]
+        self.assertEqual(len(page["sessions"]), 2)
+        self.assertEqual(page["failed_cases"], [])
+        self.assertEqual(page["evidence_page"], {"total": 1, "remaining": 1, "next_offset": 0})
+        base = self.api.get(f"{path}/experiments/0/prompt", headers=OWNER).json()
+        self.assertEqual(base["system_prompt"], prompt)
+        evidence = self.api.get(f"{path}/experiments/0/runs/1", headers=OWNER,
+                                params={"replays": "failed", "offset": 0}).json()
+        self.assertEqual(evidence["failed_cases"][0]["reply"], reply)
+
     def test_a_later_passing_run_does_not_hide_the_previous_failure(self):
         loop_id = self.started(n=2, k=2, target="1")
         self.finish("fail")

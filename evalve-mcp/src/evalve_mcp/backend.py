@@ -122,7 +122,7 @@ class Backend:
         block of its own after the JSON.
         """
         try:
-            text = (await self._send("GET", f"/v1/loops/{_segment(loop_id)}")).text
+            text = (await self._send("GET", f"/v1/loops/{_segment(loop_id)}", params={"compact": "true"})).text
         except BackendError as error:
             return [self._with_warning(str(error))]
         status = _json_object(text)
@@ -172,6 +172,9 @@ class Backend:
 
     async def cancel_loop(self, loop_id: str) -> str:
         return await self._call("POST", f"/v1/loops/{_segment(loop_id)}/cancel")
+
+    async def experiment_prompt(self, loop_id: str, experiment: int) -> str:
+        return await self._call("GET", f"/v1/loops/{_segment(loop_id)}/experiments/{experiment}/prompt")
 
     async def run_evidence(self, loop_id: str, experiment: int, run: int, offset: int, replays: str) -> str:
         return await self._call(

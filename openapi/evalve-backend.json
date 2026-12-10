@@ -2784,7 +2784,7 @@
             "type": "integer"
           },
           "eligible_bases": {
-            "description": "Exact prompts and models of eligible Experiments. Their compact verdicts are in experiments[].runs.",
+            "description": "Eligible Experiments and their exact prompts when included. Verdicts are in experiments[].runs.",
             "items": {
               "$ref": "#/components/schemas/ProposalBase"
             },
@@ -2887,8 +2887,13 @@
                 "type": "null"
               }
             ],
-            "description": "The exact system prompt of the base Experiment, without a preview limit.",
+            "description": "The exact system prompt of the recommended base when included.",
             "title": "System Prompt"
+          },
+          "system_prompt_omitted": {
+            "default": false,
+            "title": "System Prompt Omitted",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2936,6 +2941,11 @@
               }
             ],
             "title": "System Prompt"
+          },
+          "system_prompt_omitted": {
+            "default": false,
+            "title": "System Prompt Omitted",
+            "type": "boolean"
           }
         },
         "required": [
@@ -5138,7 +5148,7 @@
     },
     "/evalve/v1/loops/{loop_id}": {
       "get": {
-        "description": "Read saved status. A call from the Loop owner also moves a running Loop.\n\nWith a Bearer credential, the call can drive the Loop: it records a finished Run and starts the\nnext Run. With a dashboard session, the call can only refresh the Loop: it records a finished Run\nand applies an end state, and it starts no Run. After a refresh, `next.action` can be\n`start_control`, `resume_start`, `replay` or `retry`: the Loop waits for a call that drives it.\nThe wait limit applies to the two types of credential.\nBenchmark modes require the owner's Bearer credential and EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1.\nBoth driving modes include Loop task attempts. Single-Run mode will recover the current Run\nand collect it but will not start the next Run. Observe mode only reads stored state.",
+        "description": "Read saved status. A call from the Loop owner also moves a running Loop.\n\nWith a Bearer credential, the call can drive the Loop: it records a finished Run and starts the\nnext Run. With a dashboard session, the call can only refresh the Loop: it records a finished Run\nand applies an end state, and it starts no Run. After a refresh, `next.action` can be\n`start_control`, `resume_start`, `replay` or `retry`: the Loop waits for a call that drives it.\nThe wait limit applies to the two types of credential. Compact status limits prompt text\nfor active Loops. Read an individual Experiment's exact prompt from its prompt route.\nBenchmark modes require the owner's Bearer credential and EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1.\nBoth driving modes include Loop task attempts. Single-Run mode will recover the current Run\nand collect it but will not start the next Run. Observe mode only reads stored state.",
         "operationId": "loop_status_evalve_v1_loops__loop_id__get",
         "parameters": [
           {
@@ -5169,6 +5179,16 @@
                 }
               ],
               "title": "Benchmark"
+            }
+          },
+          {
+            "in": "query",
+            "name": "compact",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Compact",
+              "type": "boolean"
             }
           }
         ],
@@ -5550,6 +5570,98 @@
           }
         ],
         "summary": "Propose Experiment",
+        "tags": [
+          "Loops"
+        ]
+      }
+    },
+    "/evalve/v1/loops/{loop_id}/experiments/{experiment}/prompt": {
+      "get": {
+        "description": "Read the exact system prompt and model of an Experiment.",
+        "operationId": "experiment_prompt_evalve_v1_loops__loop_id__experiments__experiment__prompt_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "loop_id",
+            "required": true,
+            "schema": {
+              "title": "Loop Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "experiment",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Experiment",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalBase"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          },
+          {
+            "CsrfToken": [],
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Experiment Prompt",
         "tags": [
           "Loops"
         ]

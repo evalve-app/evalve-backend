@@ -271,7 +271,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         fake = FakeBackend()
         async with session(fake) as client:
             await client.call_tool("evalve_loop_status", {"loop_id": "../me?x=1"})
-        self.assertEqual(fake.requests[0].url.raw_path, b"/evalve/v1/loops/..%2Fme%3Fx%3D1")
+        self.assertEqual(fake.requests[0].url.raw_path, b"/evalve/v1/loops/..%2Fme%3Fx%3D1?compact=true")
 
     async def test_the_loop_tools_and_the_descriptions_give_the_poll_rule(self):
         async with session(FakeBackend()) as client:
@@ -279,6 +279,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(tools), {
             "evalve_loop_start", "evalve_loop_status", "evalve_loop_list",
             "evalve_loop_propose_experiment", "evalve_loop_cancel", "evalve_loop_run_evidence",
+            "evalve_loop_experiment_prompt",
             "evalve_loop_baseline_preview", "evalve_agent_build", "evalve_loop_record_draft_pr",
         })
         for name in ("evalve_loop_start", "evalve_loop_status", "evalve_loop_propose_experiment"):

@@ -138,6 +138,8 @@ Steps = Annotated[LoopSteps | None, Depends(get_steps)]
 ExperimentNumber = Annotated[int, Path(ge=0)]
 RunNumber = Annotated[int, Path(ge=1)]
 EVIDENCE_PAGE_SIZE = 6
+STATUS_FAILURE_BYTES = 24_000
+STATUS_PROMPT_BYTES = 24_000
 
 
 def _decimal_string(amount: Decimal) -> str:
@@ -272,8 +274,21 @@ def _failed_cases(run: dict | None) -> list[dict]:
     return [row for row in (run or {}).get("evidence") or [] if row["passed"] is False]
 
 
-def _page_evidence(rows: list[dict], offset: int, page_size: int) -> tuple[list[dict], dict]:
-    page = rows[offset:offset + page_size]
+def _json_bytes(value) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode())
+
+
+def _page_evidence(
+    rows: list[dict], offset: int, page_size: int, *, byte_limit: int | None = None,
+) -> tuple[list[dict], dict]:
+    page = []
+    for row in rows[offset:offset + page_size]:
+        if byte_limit is not None:
+            size = _json_bytes(row) + 1
+            if size > byte_limit:
+                break
+            byte_limit -= size
+        page.append(row)
     remaining = max(0, len(rows) - offset - len(page))
     return page, {"total": len(rows), "remaining": remaining, "next_offset": offset + len(page) if remaining else None}
 
@@ -285,7 +300,9 @@ async def _proposal_evidence(store: Store, loop: dict) -> dict | None:
     experiment, number = selection
     saved = await to_thread(store.get_run, None, loop["loop_id"], experiment, number)
     decided = loop_rules.decided_run(loop, experiment, saved)
-    failures, page = _page_evidence(_failed_cases(decided), 0, EVIDENCE_PAGE_SIZE)
+    failures, page = _page_evidence(
+        _failed_cases(decided), 0, EVIDENCE_PAGE_SIZE, byte_limit=STATUS_FAILURE_BYTES,
+    )
     return {
         "experiment_number": experiment, "run_number": number, "run_id": decided["run_id"],
         "sessions": decided["result"]["sessions"], "failed_cases": failures, "evidence_page": page,
@@ -387,7 +404,30 @@ async def _worker_warnings(request: Request, caller: Caller, loop: dict) -> list
         return []
 
 
-async def _detail(store: Store, loop: dict, request: Request, *, benchmark: bool = False) -> dict:
+def _compact_prompts(needs: dict) -> None:
+    """Keep one copy of each exact prompt, with the recommended base first in the byte allowance."""
+    seen = set()
+    remaining = STATUS_PROMPT_BYTES
+    for entry in (needs, *needs["eligible_bases"]):
+        prompt = entry["system_prompt"]
+        if prompt is None:
+            continue
+        size = _json_bytes(prompt)
+        if prompt in seen or size > remaining:
+            entry.update(system_prompt=None, system_prompt_omitted=True)
+        else:
+            seen.add(prompt)
+            remaining -= size
+    needs["overrides_tried"] = [_model_only(edit) for edit in needs["overrides_tried"]]
+
+
+def _model_only(override: dict) -> dict:
+    return {key: value for key, value in override.items() if key != "system_prompt"}
+
+
+async def _detail(
+    store: Store, loop: dict, request: Request, *, benchmark: bool = False, compact: bool = False,
+) -> dict:
     decision = _choose(loop) if loop["status"] == "running" else None
     needs = None
     if decision and decision["action"] == "needs_change":
@@ -417,6 +457,17 @@ async def _detail(store: Store, loop: dict, request: Request, *, benchmark: bool
     if checked.get("control_prompt") and checked.get("control_model"):
         setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
     best = loop_rules.named_best_experiment(loop["config"], loop, loop["outcome"])
+    if compact and loop["status"] == "running":
+        # Finished Loops keep the exact prompts needed for their Draft PR instructions.
+        setup = {key: value for key, value in setup.items() if key != "control_prompt"}
+        for experiment in experiments:
+            experiment["override"] = _model_only(experiment["override"])
+            if experiment.get("proposed_edit") is not None:
+                experiment["proposed_edit"] = _model_only(experiment["proposed_edit"])
+        if best["best_experiment"] is not None:
+            best["best_experiment"]["override"] = _model_only(best["best_experiment"]["override"])
+        if needs is not None:
+            _compact_prompts(needs)
     totals = _totals(loop)
     unknown_judges = _unknown_judges(loop)
     return {**loop, **totals, **best, "experiments": experiments, "setup": setup, "next": decision,
@@ -599,6 +650,7 @@ async def list_loops(
 async def loop_status(
     loop_id: str, request: Request, caller: SignedIn, store: LoopStore, steps: Steps,
     benchmark: Literal["single_run", "full_loop", "observe"] | None = None,
+    compact: bool = False,
 ):
     """Read saved status. A call from the Loop owner also moves a running Loop.
 
@@ -606,7 +658,8 @@ async def loop_status(
     next Run. With a dashboard session, the call can only refresh the Loop: it records a finished Run
     and applies an end state, and it starts no Run. After a refresh, `next.action` can be
     `start_control`, `resume_start`, `replay` or `retry`: the Loop waits for a call that drives it.
-    The wait limit applies to the two types of credential.
+    The wait limit applies to the two types of credential. Compact status limits prompt text
+    for active Loops. Read an individual Experiment's exact prompt from its prompt route.
     Benchmark modes require the owner's Bearer credential and EVALVE_ALLOW_TASK_SIZE_OVERRIDE=1.
     Both driving modes include Loop task attempts. Single-Run mode will recover the current Run
     and collect it but will not start the next Run. Observe mode only reads stored state.
@@ -616,7 +669,7 @@ async def loop_status(
         if not request.app.state.settings.allow_task_size_override or not can_drive(caller, loop):
             raise HTTPException(403, "Benchmark status requires the Loop owner's Bearer credential and task size overrides.")
         if benchmark == "observe":
-            return await _detail(store, loop, request, benchmark=True)
+            return await _detail(store, loop, request, benchmark=True, compact=compact)
     owned = loop["owner_account_id"] == caller.id
     moved = False
     if owned and loop["status"] == "running":
@@ -636,9 +689,21 @@ async def loop_status(
     if owned and steps is not None and not moved:
         # A drive or a refresh also does this. It changes nothing that the status shows.
         await _step(steps.delete_workers(caller.id, loop_id, caller.credential))
-    detail = await _detail(store, loop, request, benchmark=benchmark is not None)
+    detail = await _detail(store, loop, request, benchmark=benchmark is not None, compact=compact)
     detail["warnings"] += await _worker_warnings(request, caller, loop)
     return detail
+
+
+@router.get(
+    "/{loop_id}/experiments/{experiment}/prompt", response_model=models.ProposalBase, responses=errors(404),
+)
+async def experiment_prompt(loop_id: str, experiment: ExperimentNumber, caller: SignedIn, store: LoopStore):
+    """Read the exact system prompt and model of an Experiment."""
+    loop = await _load(store, loop_id)
+    if experiment >= len(loop["experiments"]):
+        raise HTTPException(404, "Experiment not found.")
+    state = _baseline_state(loop)
+    return {"experiment_number": experiment, **loop_rules.experiment_prompt_model(state, experiment, state["control_model"])}
 
 
 @router.get(

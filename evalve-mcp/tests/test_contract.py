@@ -77,6 +77,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
                                                    "base_experiment": 0, "base_rationale": "Compare against Control."},
             )
             await client.call_tool("evalve_loop_cancel", {"loop_id": "loop-1"})
+            await client.call_tool("evalve_loop_experiment_prompt", {"loop_id": "loop-1", "experiment": 0})
             await client.call_tool("evalve_loop_run_evidence", {"loop_id": "loop-1", "experiment": 0, "run": 1})
             await client.call_tool("evalve_loop_record_draft_pr", {"loop_id": "loop-1", "state": "failed", "reason": "r"})
         self.routes = [
@@ -88,7 +89,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         return shape(self.tools[name], self.tools[name])
 
     def test_each_request_is_a_route_of_the_contract_with_its_parameters(self):
-        self.assertEqual(len(self.routes), 8)
+        self.assertEqual(len(self.routes), 9)
         for request, route in self.routes:
             with self.subTest(route=f"{request.method} {request.url.path}"):
                 self.assertLessEqual(set(request.url.params), set(parameters(route, "query")))

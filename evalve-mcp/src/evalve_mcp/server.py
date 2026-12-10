@@ -41,7 +41,9 @@ POLL = (
     "Use evalve_loop_run_evidence for their full Replay text. "
     "If its evidence_page has a next_offset, use evalve_loop_run_evidence with the same Experiment and Run, "
     "replays=failed and that offset until there are no failures remaining. Compare earlier prompts in "
-    "`needs.eligible_bases` and verdicts in `experiments[].runs[].result.sessions`. Fetch any other Run "
+    "`needs.eligible_bases` and verdicts in `experiments[].runs[].result.sessions`. "
+    "Use the recommended base's prompt in `needs.system_prompt` when present. For any missing exact prompt, "
+    "call evalve_loop_experiment_prompt. Fetch any other Run "
     "when you need its full evidence. Submit one change with "
     "evalve_loop_propose_experiment before `needs.idle_deadline`. The wait limit is 24 hours; it ends "
     "the Loop as `stopped_idle`. With the Target rule, the backend sets the Target when the Control Experiment "
@@ -332,7 +334,7 @@ def build_server(backend: Backend) -> FastMCP:
     @tool(
         "Read one Loop: the status, the outcome, the next action and each Experiment with its Kitaru experiment id. "
         "When the next action is `needs_change`, use `needs.experiment` for the proposal. "
-        "`needs.base_experiment` is the recommended base, with its exact prompt and model. "
+        "`needs.base_experiment` is the recommended base. Its exact prompt is included when it fits. "
         "`needs.idle_deadline` is the wait deadline. "
         "When a change passes, `winner` has the change and separate means for its first n Runs and its "
         "n fresh confirmation Runs; both reached the Target. Control and absolute Target comparisons "
@@ -432,6 +434,13 @@ def build_server(backend: Backend) -> FastMCP:
     )
     async def evalve_loop_cancel(loop_id: str) -> str:
         return await backend.cancel_loop(loop_id)
+
+    @tool(
+        "Read one Experiment's exact system prompt and model. Use this when system_prompt_omitted is true. "
+        "Experiment 0 is the Control Experiment."
+    )
+    async def evalve_loop_experiment_prompt(loop_id: str, experiment: Annotated[int, Field(ge=0)]) -> str:
+        return await backend.experiment_prompt(loop_id, experiment)
 
     @tool(
         "Read one Run of one Experiment, including each Replay, the failed Replays and the evaluator explanations. "

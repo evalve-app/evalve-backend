@@ -475,12 +475,14 @@ class ProposalBase(BaseModel):
     experiment_number: int
     system_prompt: str | None
     model: str | None
+    system_prompt_omitted: bool = False
 
 
 class NeedsChange(BaseModel):
     experiment: int
     base_experiment: int
-    system_prompt: str | None = Field(description="The exact system prompt of the base Experiment, without a preview limit.")
+    system_prompt: str | None = Field(description="The exact system prompt of the recommended base when included.")
+    system_prompt_omitted: bool = False
     model: str | None
     mean: Decimal | None = Field(description="Mean pass^k over the base Experiment's first n complete Runs, before target-comparison rounding.")
     sessions: list[SessionScore]
@@ -492,7 +494,7 @@ class NeedsChange(BaseModel):
     idle_deadline: datetime | None
     latest_run: ProposalRunEvidence | None = None
     eligible_bases: list[ProposalBase] = Field(
-        description="Exact prompts and models of eligible Experiments. Their compact verdicts are in experiments[].runs.",
+        description="Eligible Experiments and their exact prompts when included. Verdicts are in experiments[].runs.",
     )
 
 
