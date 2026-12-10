@@ -25,6 +25,7 @@ from __future__ import annotations
 import copy
 import logging
 from asyncio import to_thread
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -83,9 +84,12 @@ def _judge_task_id(row: dict) -> UUID | None:
 
 
 def _run_judge_cost(
-    evidence: RunEvidence, state: dict, reports: dict[str, list[dict]],
+    evidence: RunEvidence, state: dict, reports: dict[tuple[str, int], list[dict]], attempts: dict[str, int],
 ) -> tuple[Decimal, Decimal, list[str], list[str]]:
-    """Charge usage once per evaluator task that wrote evaluations for a Replay in this Run."""
+    """Charge reported attempts once for each evaluator task that wrote a Run evaluation."""
+    reports_by_task = defaultdict(dict)
+    for (task_id, attempt), calls in reports.items():
+        reports_by_task[task_id][attempt] = calls
     providers = state["preflight"].get("evaluator_providers", {})
     # A Loop stored before Judge models were kept has none: it prices with the newest jev model.
     default_models = state["preflight"].get("judge_default_models", {})
@@ -107,13 +111,20 @@ def _run_judge_cost(
             continue
         charged.add(task)
         evaluated.add(ref)
-        usage = reports.get(str(task_id), [])
-        cost = recorded_judge_cost(usage, row.get("created"))
-        if cost is not None:
-            recorded += cost
+        task_reports = reports_by_task.get(str(task_id), {})
+        current_attempt = attempts.get(str(task_id), 0)
+        current_attempt_priced = False
+        for attempt, calls in task_reports.items():
+            if attempt > current_attempt:
+                continue
+            cost = recorded_judge_cost(calls, row.get("created"))
+            if cost is not None:
+                recorded += cost
+                current_attempt_priced |= attempt == current_attempt
+        if current_attempt_priced:
             continue
         evaluator = {"ref": ref, "provider": providers.get(ref), "default_model": default_models.get(ref),
-                     "usage_reported": bool(usage)}
+                     "usage_reported": bool(task_reports)}
         cost = judge_cost(evidence.sessions.get(session_id, {}), evaluator, params, state["config"])
         if cost is None:
             unknown.add(ref)
@@ -557,11 +568,9 @@ class _Step:
                 filled_costs[session_id] = fill_session_cost(session, nodes)
             task_ids = {task_id for row in evidence.evaluations if (task_id := _judge_task_id(row)) is not None}
             reports = await to_thread(self.store.judge_usage_for_tasks, task_ids)
-            attempts = await self.api.evaluator_attempts({task_id for task_id, _ in reports})
-            current_reports = {task_id: reports[task_id, attempt] for task_id, attempt in attempts
-                               if (task_id, attempt) in reports}
+            attempts = dict(await self.api.evaluator_attempts({task_id for task_id, _ in reports}))
             judge_recorded, judge_estimate, unknown_judges, judge_evaluated = _run_judge_cost(
-                evidence, state, current_reports,
+                evidence, state, reports, attempts,
             )
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
                                           filled_costs, judge_recorded=judge_recorded, judge_estimate=judge_estimate,

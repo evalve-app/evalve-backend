@@ -1767,22 +1767,22 @@ class RunJudgeCostTest(unittest.TestCase):
             "evaluators": [{"evaluator": name, "version": 1, "version_id": name}
                            for name in ("judge", "unknown", "deterministic")],
         }
-        recorded, estimate, unknown, evaluated = _run_judge_cost(evidence, state, {})
+        recorded, estimate, unknown, evaluated = _run_judge_cost(evidence, state, {}, {})
         self.assertEqual(recorded, 0)
         self.assertEqual(unknown, ["unknown@1"])
         self.assertEqual(evaluated, ["deterministic@1", "judge@1", "unknown@1"])
         # One evaluator task can write several named results for a session: the Judge ran once.
         evidence.evaluations.append({"session_id": "replay-result", "evaluator_version_id": "judge"})
-        self.assertEqual(_run_judge_cost(evidence, state, {}), (recorded, estimate, ["unknown@1"], evaluated))
+        self.assertEqual(_run_judge_cost(evidence, state, {}, {}), (recorded, estimate, ["unknown@1"], evaluated))
         evidence.evaluations.pop()
         with patch("evalve_backend.steps.judge_cost", return_value=Decimal("0.1")) as cost:
-            _run_judge_cost(evidence, state, {})
+            _run_judge_cost(evidence, state, {}, {})
         self.assertEqual(cost.call_count, 3)
         self.assertGreater(estimate, 0)
 
 
 class ModelSpendTest(StepsTest):
-    def test_collection_prices_one_report_per_call_and_estimates_the_unmetered_task(self):
+    def test_collection_charges_requeued_attempts_and_estimates_an_unmetered_final_attempt(self):
         loop_id = self.started(judge_models={"policy@1": "gpt-4.1"})
         self.kitaru.finish(self.latest_run(), "pass", cost="0.02", results={(0, "policy"): [True, None]})
         first, second, third = self.kitaru.evaluations.values()
@@ -1791,11 +1791,17 @@ class ModelSpendTest(StepsTest):
         first["task_id"] = second["task_id"] = task_id
         third["task_id"] = other_task_id
         self.kitaru.tasks[task_id] = {"id": task_id, "kind": "evaluator", "attempt": 1}
-        credential = fake_task_credential(task_id, 1)
-        self.kitaru.task_credentials[credential] = task_id
+        first_credential = fake_task_credential(task_id, 1)
+        self.kitaru.task_credentials[first_credential] = task_id
         usage = {"call_id": "call-1", "provider": "openai", "model": "gpt-4.1",
                  "input_tokens": 10, "cached_input_tokens": 2, "output_tokens": 3}
-        calls = [usage, usage | {"call_id": "call-2"}]
+        reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": [usage]},
+                              headers={"Authorization": first_credential})
+        self.assertEqual(reply.status_code, 204)
+        self.kitaru.tasks[task_id]["attempt"] = 2
+        credential = fake_task_credential(task_id, 2)
+        self.kitaru.task_credentials[credential] = task_id
+        calls = [usage | {"call_id": f"call-{index}"} for index in (2, 3)]
         for _ in range(2):
             reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": calls},
                                   headers={"Authorization": credential})
@@ -1812,7 +1818,8 @@ class ModelSpendTest(StepsTest):
         detail = self.status(loop_id)
         run = detail["experiments"][0]["runs"][0]["result"]
         self.assertEqual(run["passed"], 2)
-        metered = Decimal("0.000082")
+        # One historical call and two final calls for the first task, plus two historical calls for the second.
+        metered = Decimal("0.000205")
         estimated = judge_cost({}, {"ref": "policy@1", "provider": None}, None,
                                {"judge_models": {"policy@1": "gpt-4.1"}})
         self.assertEqual(Decimal(run["judge_recorded_usd"]), metered)
