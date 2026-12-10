@@ -460,13 +460,15 @@ async def _detail(
     if checked.get("control_prompt") and checked.get("control_model"):
         setup = setup | {"control_prompt": checked["control_prompt"], "control_model": checked["control_model"]}
     best = loop_rules.named_best_experiment(loop["config"], loop, loop["outcome"])
-    if compact and loop["status"] == "running":
-        # Finished Loops keep the exact prompts needed for their Draft PR instructions.
-        setup = {key: value for key, value in setup.items() if key != "control_prompt"}
+    if compact:
+        # Draft PR instructions use the exact Control and winning prompts, plus the kinds of edit in the history.
+        if loop["outcome"] != "passed" or not config.get("draft_pr"):
+            setup = {key: value for key, value in setup.items() if key != "control_prompt"}
         for experiment in experiments:
             experiment["override"] = _model_only(experiment["override"])
-            if experiment.get("proposed_edit") is not None:
-                experiment["proposed_edit"] = _model_only(experiment["proposed_edit"])
+            if (edit := experiment.get("proposed_edit")) is not None:
+                experiment["proposed_system_prompt_omitted"] = "system_prompt" in edit
+                experiment["proposed_edit"] = _model_only(edit)
         if best["best_experiment"] is not None:
             best["best_experiment"]["override"] = _model_only(best["best_experiment"]["override"])
         if needs is not None:

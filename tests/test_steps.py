@@ -442,6 +442,35 @@ class PassingTest(StepsTest):
         self.assertEqual(json.dumps(compact).count(prompt), 1)
         self.assertTrue(compact["needs"]["eligible_bases"][0]["system_prompt_omitted"])
 
+    def test_compact_terminal_status_omits_previous_prompts_but_preserves_a_draft_prs_inputs(self):
+        self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_COMMIT"] = "a" * 40
+        for successful in (False, True):
+            with self.subTest(successful=successful):
+                loop_id = self.waiting_for_a_change(key=f"compact-{successful}", n=1, k=1, max_experiments=2,
+                                                   draft_pr=successful)
+                tried_prompt = "Tried prompt. " * 3000
+                winning_prompt = "Winning prompt. " * 3000
+                self.assertEqual(self.propose(loop_id, CHANGE | {"system_prompt": tried_prompt}).status_code, 201)
+                self.finish("fail")
+                self.status(loop_id)
+                response = self.propose(loop_id, CHANGE | {"experiment": 2, "system_prompt": winning_prompt})
+                self.assertEqual(response.status_code, 201, response.text)
+                for _ in range(2 if successful else 1):
+                    self.finish("pass" if successful else "fail")
+                    self.status(loop_id)
+                path = f"{LOOPS}/{loop_id}"
+                compact = self.api.get(path, headers=OWNER, params={"compact": True})
+                self.assertEqual(compact.status_code, 200, compact.text[:400])
+                detail = compact.json()
+                self.assertEqual(detail["outcome"], "passed" if successful else "max_experiments")
+                self.assertNotIn(tried_prompt, compact.text)
+                self.assertEqual(compact.text.count(winning_prompt), int(successful))
+                self.assertEqual(detail["setup"]["control_prompt"], START["control_prompt"] if successful else None)
+                self.assertTrue(detail["experiments"][1]["proposed_system_prompt_omitted"])
+                self.assertEqual(detail["experiments"][1]["proposed_edit"], {})
+                self.assertEqual(self.api.get(f"{path}/experiments/1/prompt", headers=OWNER).json()["system_prompt"],
+                                 tried_prompt)
+
     def test_oversized_prompts_and_failures_remain_available_by_explicit_request(self):
         prompt = "é" * 13_000
         reply = "é" * 18_000

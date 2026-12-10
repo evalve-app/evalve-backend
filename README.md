@@ -629,8 +629,10 @@ from the latest scored Experiment's last failing Run. If it has no failing Run, 
 uses its latest scored Run. The response includes exact prompts and models for eligible
 bases and compact verdicts in each Experiment's Run results. The first page limits the
 bytes of full failure text, and its continuation can start at offset 0 when the first
-failure is too large to include. MCP polls with `compact=true`, which includes exact
-prompts once within a text budget while the Loop runs. Use the Experiment prompt route
+failure is too large to include. MCP polls with `compact=true`, which includes proposal
+prompts once within a text budget. Completed Loops also omit historical prompts from
+compact status. When a change wins, compact status keeps its exact prompt and includes
+the Control prompt if the Loop requested a Draft PR. Use the Experiment prompt route
 (`GET /evalve/v1/loops/{loop_id}/experiments/{experiment}/prompt`) to read any omitted
 prompt. Use the Run evidence route
 to read any Run or continue a failure page with `replays=failed` and its `next_offset`.

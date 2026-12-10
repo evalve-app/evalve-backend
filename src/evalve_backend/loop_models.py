@@ -316,6 +316,9 @@ class ExperimentSummary(BaseModel):
     proposed_edit: dict[ChangeType, str] | None = Field(
         default=None, description="The single prompt or model edit proposed for this Experiment. Null for Control or legacy Experiments.",
     )
+    proposed_system_prompt_omitted: bool = Field(
+        default=False, description="Compact status omitted the proposed system prompt for this Experiment.",
+    )
     change: str
     state: ExperimentState = Field(description=(
         "`running` until the Experiment has its first n complete Runs. Then `complete` when it gets no "

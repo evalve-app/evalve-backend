@@ -93,6 +93,15 @@ class InstructionTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(words, reply)
         self.assertIn("WINNING PROMPT (in full)", reply)
 
+    async def test_a_prompt_winner_keeps_its_draft_pr_instructions_with_compact_history(self):
+        experiments = [PASSED["experiments"][0]] + [
+            experiment | {"proposed_edit": {}, "proposed_system_prompt_omitted": True}
+            for experiment in PASSED["experiments"][1:]
+        ]
+        reply, _ = await status_text(answer(body=with_(experiments=experiments)), answer(body=ACCOUNT))
+        self.assertIn("WINNING PROMPT (in full)", reply)
+        self.assertIn(WINNING_PROMPT, reply)
+
     async def test_a_prompt_and_model_winner_says_the_pr_changes_the_prompt_only_and_names_the_model(self):
         override = {"system_prompt": WINNING_PROMPT, "model": "gpt-4o"}
         experiments = [
