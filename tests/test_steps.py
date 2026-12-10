@@ -1880,13 +1880,13 @@ class RunJudgeCostTest(unittest.TestCase):
             "evaluators": [{"evaluator": name, "version": 1, "version_id": name}
                            for name in ("judge", "unknown", "deterministic")],
         }
-        recorded, estimate, unknown, evaluated = _run_judge_cost(evidence, state, {}, {})
+        recorded, estimate, unknown, evaluated, matched = _run_judge_cost(evidence, state, {}, {})
         self.assertEqual(recorded, 0)
         self.assertEqual(unknown, ["unknown@1"])
         self.assertEqual(evaluated, ["deterministic@1", "judge@1", "unknown@1"])
         # One evaluator task can write several named results for a session: the Judge ran once.
         evidence.evaluations.append({"session_id": "replay-result", "evaluator_version_id": "judge"})
-        self.assertEqual(_run_judge_cost(evidence, state, {}, {}), (recorded, estimate, ["unknown@1"], evaluated))
+        self.assertEqual(_run_judge_cost(evidence, state, {}, {}), (recorded, estimate, ["unknown@1"], evaluated, matched))
         evidence.evaluations.pop()
         with patch("evalve_backend.steps.judge_cost", return_value=Decimal("0.1")) as cost:
             _run_judge_cost(evidence, state, {}, {})
@@ -1910,12 +1910,12 @@ class RunJudgeCostTest(unittest.TestCase):
                                            ({"judge_estimate_usd": "0.05"}, Decimal("0.10"), [])):
             with self.subTest(config=config):
                 self.assertEqual(_run_judge_cost(evidence, state | {"config": config}, reports, {task_id: 3}),
-                                 (Decimal("0.13"), estimated, unknown, ["judge@1"]))
+                                 (Decimal("0.13"), estimated, unknown, ["judge@1"], {UUID(task_id)}))
         # A reported but unpriceable final attempt needs one estimate, just like an absent final report.
         state["config"] = {"judge_estimate_usd": "0.05"}
         reports[task_id, 3] = unpriced
         self.assertEqual(_run_judge_cost(evidence, state, reports, {task_id: 3}),
-                         (Decimal(0), Decimal("0.15"), [], ["judge@1"]))
+                         (Decimal(0), Decimal("0.15"), [], ["judge@1"], {UUID(task_id)}))
 
 
 class ModelSpendTest(StepsTest):
@@ -1998,6 +1998,65 @@ class ModelSpendTest(StepsTest):
         self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("0.26"))
         self.assertEqual(Decimal(result["recorded_cost_usd"]), Decimal("0.34"))
         self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.34"))
+
+    def test_complete_run_charges_run_owned_reports_even_when_their_verdicts_do_not_match(self):
+        loop_id = self.started(n=1, k=1, target="1")
+        run_id = self.latest_run()
+        self.finish("pass", cost="0.04")
+        verdict = next(iter(self.kitaru.evaluations.values()))
+        owned_task = next(task for task in self.kitaru.tasks.values() if task["kind"] == "evaluator")
+        usage = {"call_id": "paid-call", "provider": "openai", "model": "gpt-4.1",
+                 "input_tokens": 25000, "output_tokens": 10000}
+        for suffix, fields, task in (
+            ("matched", {}, owned_task),
+            ("superseded", {"session_id": "superseded"}, owned_task),
+            ("wrong-params", {"evaluator_params": {"strict": False}}, owned_task),
+            ("foreign", {"evaluator_version_id": "another-version"}, owned_task | {"job_id": "another-run"}),
+        ):
+            task_id = str(uuid4())
+            row_id = f"evaluation-{suffix}"
+            self.kitaru.evaluations[row_id] = verdict | {"id": row_id, "task_id": task_id} | fields
+            self.kitaru.tasks[task_id] = task | {"id": task_id}
+            self.store.record_judge_usage(UUID(task_id), 1, [usage])
+
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(detail["outcome"], "already_passing")
+        self.assertEqual(result["passed"], 2)
+        self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("0.39"))
+        self.assertEqual(Decimal(result["recorded_cost_usd"]), Decimal("0.47"))
+        self.assertTrue(result["cost_incomplete"])
+
+    def test_unattributed_usage_on_an_incomplete_run_keeps_the_conservative_charge(self):
+        for field, value, unknown in (
+            ("plugin_version_id", "unknown-version", []),
+            ("input_session_id", "unknown-session", ["policy@1"]),
+        ):
+            with self.subTest(field=field):
+                loop_id = self.started(key=field, name=field, n=1, k=1, control_estimate_usd="0.20")
+                run_id = self.latest_run()
+                self.kitaru.finish(run_id, results={(0, "policy"): []})
+                jobs = {key for key, job in self.kitaru.jobs.items() if job["experiment_run_id"] == run_id}
+                failed_task = next(task for task in self.kitaru.tasks.values()
+                                   if task["job_id"] in jobs and task["kind"] == "evaluator" and task["status"] == "failed")
+                verdict = next(row for row in self.kitaru.evaluations.values() if row["experiment_run_id"] == run_id)
+                replay = next(row for row in self.kitaru.replays.values()
+                              if row["experiment_run_id"] == run_id and row["status"] == "failed")
+                task_id = str(uuid4())
+                self.kitaru.tasks[task_id] = failed_task | {
+                    "id": task_id, "plugin_version_id": verdict["evaluator_version_id"],
+                    "input_session_id": replay["result_session_id"], field: value,
+                }
+                self.store.record_judge_usage(UUID(task_id), 1, [{
+                    "call_id": "unpriced", "provider": "openai", "model": "unknown-model",
+                    "input_tokens": 10, "output_tokens": 1,
+                }])
+
+                detail = self.status(loop_id)
+                result = detail["experiments"][0]["runs"][0]["result"]
+                self.assertTrue(result["cost_incomplete"])
+                self.assertEqual(result["judge_cost_unknown"], unknown)
+                self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.20"))
 
     def test_unpriced_report_without_a_verdict_gets_an_estimate_or_warning(self):
         for config, estimate, unknown in (({}, Decimal(0), ["policy@1"]),
