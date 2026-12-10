@@ -654,9 +654,24 @@ collection can use the fallback estimate.
 Evalve verifies the task through Kitaru and stores the report atomically in its own
 database. An identical retry returns 204. A report with different usage for the same
 task attempt returns 409. Collection uses the complete report for the current Kitaru
-attempt that produced the verdict and prices its calls once. It estimates completed Judge tasks without usable usage. The
-next-Run forecast still uses the largest applicable estimate or collected cost.
+attempt that produced the verdict and prices its calls once. It estimates completed Judge
+tasks without usable usage. The next-Run forecast uses the largest applicable estimate or
+collected cost.
 An unexpected Kitaru account denial during verification is logged as a warning.
+
+### Kitaru task guarantees behind Judge metering
+
+- **One evaluator task per Replay and evaluator version.** Stock Kitaru 0.27.6 creates a
+  task with a single result session and plugin version. The task can emit several named
+  results for that session. Evalve charges its matching report once so those results
+  share the same Judge cost. Recheck this assumption when upgrading Kitaru.
+  [Kitaru Replay task creation](https://github.com/zenml-io/kitaru/blob/96dfb8236f09720a3d31a9c3a67cf4ac7e19ca91/src/kitaru/server/application/services/replay_pipeline.py#L340-L363)
+- **Task credentials are scoped to one task.** Evalve distinguishes task credentials
+  from account and worker credentials before asking Kitaru for the named task. Kitaru
+  compares the authenticated task ID to the requested ID, including for sibling tasks
+  in the same job. Evalve also checks the task kind and compares the authenticated
+  token's attempt with the task's current attempt before storing the report.
+  [Kitaru task authorization](https://github.com/zenml-io/kitaru/blob/96dfb8236f09720a3d31a9c3a67cf4ac7e19ca91/src/kitaru/server/application/services/task_service.py#L198-L220)
 
 ## Tests
 
