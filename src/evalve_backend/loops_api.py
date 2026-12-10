@@ -415,17 +415,20 @@ async def _worker_warnings(request: Request, caller: Caller, loop: dict) -> list
 
 def _compact_prompts(needs: dict) -> None:
     """Keep one copy of each exact prompt, with the recommended base first in the byte allowance."""
-    seen = set()
+    shown = {}
     remaining = STATUS_PROMPT_BYTES
     for entry in (needs, *needs["eligible_bases"]):
         prompt = entry["system_prompt"]
         if prompt is None:
             continue
+        if prompt in shown:
+            entry.update(system_prompt=None, system_prompt_omitted=True, system_prompt_from_experiment=shown[prompt])
+            continue
         size = _json_bytes(prompt)
-        if prompt in seen or size > remaining:
+        if size > remaining:
             entry.update(system_prompt=None, system_prompt_omitted=True)
         else:
-            seen.add(prompt)
+            shown[prompt] = entry.get("experiment_number", needs["base_experiment"])
             remaining -= size
     needs["overrides_tried"] = [
         _model_only(edit) | {"system_prompt_omitted": True} if "system_prompt" in edit else edit

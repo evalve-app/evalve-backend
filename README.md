@@ -630,7 +630,8 @@ uses its latest scored Run. The response includes exact prompts and models for e
 bases and compact verdicts in each Experiment's Run results. The first page limits the
 bytes of full failure text, and its continuation can start at offset 0 when the first
 failure is too large to include. MCP polls with `compact=true`, which includes proposal
-prompts once within a text budget. Completed Loops also omit historical prompts from
+prompts once within a text budget. An eligible base with `system_prompt_from_experiment`
+shares the prompt shown for that Experiment in the reply. Completed Loops omit historical prompts from
 compact status. When a change wins, compact status keeps its exact prompt and includes
 the Control prompt if the Loop requested a Draft PR. Use the Experiment prompt route
 (`GET /evalve/v1/loops/{loop_id}/experiments/{experiment}/prompt`) to read any omitted

@@ -430,17 +430,26 @@ class PassingTest(StepsTest):
 
     def test_compact_status_keeps_one_copy_of_the_exact_prompt(self):
         prompt = "an exact Control prompt"
-        loop_id = self.started(n=1, k=1, target="1", control_prompt=prompt)
+        loop_id = self.started(n=1, k=1, target="1", control_prompt=prompt, allowed_models=["gpt-4.1"])
         self.finish("fail")
         for nodes in self.kitaru.session_nodes.values():
             nodes[0]["inputs"]["instructions"] = prompt
+        self.status(loop_id)
+        response = self.propose(loop_id, {"experiment": 1, "change": "Compare models.", "model": "gpt-4.1",
+                                         "estimate_usd": "0.15"})
+        self.assertEqual(response.status_code, 201, response.text)
+        self.finish("fail")
         normal = self.status(loop_id)
         compact = self.api.get(f"{LOOPS}/{loop_id}", headers=OWNER, params={"compact": True}).json()
         self.assertEqual(normal["setup"]["control_prompt"], prompt)
         self.assertIsNone(compact["setup"].get("control_prompt"))
         self.assertEqual(compact["needs"]["system_prompt"], prompt)
         self.assertEqual(json.dumps(compact).count(prompt), 1)
-        self.assertTrue(compact["needs"]["eligible_bases"][0]["system_prompt_omitted"])
+        control, candidate = compact["needs"]["eligible_bases"]
+        self.assertEqual(candidate["model"], "gpt-4.1")
+        for base in (control, candidate):
+            self.assertTrue(base["system_prompt_omitted"])
+            self.assertEqual(base["system_prompt_from_experiment"], compact["needs"]["base_experiment"])
 
     def test_compact_terminal_status_omits_previous_prompts_but_preserves_a_draft_prs_inputs(self):
         self.kitaru.agent_versions[AGENT_VERSION_ID]["run_spec"]["env"]["EVALVE_COMMIT"] = "a" * 40
@@ -485,6 +494,7 @@ class PassingTest(StepsTest):
         needs = detail["needs"]
         self.assertTrue(needs["system_prompt_omitted"])
         self.assertIsNone(needs["system_prompt"])
+        self.assertIsNone(needs["eligible_bases"][0]["system_prompt_from_experiment"])
         page = needs["latest_run"]
         self.assertEqual(len(page["sessions"]), 2)
         self.assertEqual(page["failed_cases"], [])

@@ -43,9 +43,11 @@ POLL = (
     "If its evidence_page has a next_offset, use evalve_loop_run_evidence with the same Experiment and Run, "
     "replays=failed and that offset until there are no failures remaining. Compare earlier prompts in "
     "`needs.eligible_bases` and verdicts in `experiments[].runs[].result.sessions`. "
-    "Use the recommended base's prompt in `needs.system_prompt` when present. Entries in `needs.overrides_tried` "
-    "start at Experiment 1 and mark withheld prompt edits with system_prompt_omitted. For any missing exact "
-    "prompt, call evalve_loop_experiment_prompt. Fetch any other Run "
+    "Use the recommended base's prompt in `needs.system_prompt` when present. For an eligible base with "
+    "system_prompt_from_experiment, reuse the prompt shown for that Experiment in this reply. If it names "
+    "needs.base_experiment, use needs.system_prompt. Entries in `needs.overrides_tried` start at Experiment 1 "
+    "and mark withheld prompt edits with system_prompt_omitted. Call evalve_loop_experiment_prompt for exact "
+    "prompts that are absent from the reply. Fetch any other Run "
     "when you need its full evidence. Submit one change with "
     "evalve_loop_propose_experiment before `needs.idle_deadline`. The wait limit is 24 hours; it ends "
     "the Loop as `stopped_idle`. With the Target rule, the backend sets the Target when the Control Experiment "
@@ -438,7 +440,8 @@ def build_server(backend: Backend) -> FastMCP:
         return await backend.cancel_loop(loop_id)
 
     @tool(
-        "Read one Experiment's exact system prompt and model. Use this when system_prompt_omitted is true. "
+        "Read one Experiment's exact system prompt and model. Use this when the prompt is absent from status "
+        "and system_prompt_from_experiment does not point to a prompt already shown. "
         "Experiment 0 is the Control Experiment."
     )
     async def evalve_loop_experiment_prompt(loop_id: str, experiment: Annotated[int, Field(ge=0)]) -> str:

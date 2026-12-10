@@ -495,6 +495,9 @@ class ProposalBase(BaseModel):
     system_prompt: str | None
     model: str | None
     system_prompt_omitted: bool = False
+    system_prompt_from_experiment: int | None = Field(
+        default=None, description="Experiment whose identical prompt is included elsewhere in this status reply.",
+    )
 
 
 class TriedOverride(TypedDict, total=False):

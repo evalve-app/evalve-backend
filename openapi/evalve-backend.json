@@ -2960,6 +2960,18 @@
             ],
             "title": "System Prompt"
           },
+          "system_prompt_from_experiment": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Experiment whose identical prompt is included elsewhere in this status reply.",
+            "title": "System Prompt From Experiment"
+          },
           "system_prompt_omitted": {
             "default": false,
             "title": "System Prompt Omitted",
