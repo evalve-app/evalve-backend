@@ -287,14 +287,12 @@ def _evidence_page(total: int, next_offset: int) -> dict:
 
 
 def _page_evidence(
-    rows: list[dict], offset: int, page_size: int, *, duplicate_failures: bool = False,
+    rows: list[dict], offset: int, page_size: int,
 ) -> tuple[list[dict], dict]:
     page = []
     remaining_bytes = EVIDENCE_PAGE_BYTES
     for row in rows[offset:offset + page_size]:
         size = _json_bytes(row) + 1
-        if duplicate_failures and row["passed"] is False:
-            size *= 2
         if size > remaining_bytes:
             break
         remaining_bytes -= size
@@ -744,13 +742,13 @@ async def run_evidence(
         return {**decided, "failed_count": len(failures), "failed_cases": failures}
     rows = failures if replays == "failed" else decided.get("evidence") or []
     offset = offset or 0
-    page, pagination = _page_evidence(rows, offset, page_size or EVIDENCE_PAGE_SIZE, duplicate_failures=replays == "all")
+    page, pagination = _page_evidence(rows, offset, page_size or EVIDENCE_PAGE_SIZE)
     oversized_replay_id = None
     if not page and offset < len(rows):
         oversized_replay_id = rows[offset]["replay_id"]
         pagination = _evidence_page(len(rows), offset + 1)
     return {**decided, "evidence": page, "failed_count": len(failures),
-            "failed_cases": [row for row in page if row["passed"] is False] if replays == "all" else [],
+            "failed_cases": [],
             "evidence_page": pagination, "oversized_replay_id": oversized_replay_id}
 
 

@@ -642,8 +642,8 @@ and failing Replays. Paged requests limit the bytes of Replay rows. Pass `page_s
 to request fewer rows. When a page provides an `oversized_replay_id`, read it with
 `evalve_loop_replay_chunk` and pass its `revision` with each `next_offset` until the
 offset is null. Restart at zero if the revision changes. Join the chunk `text` fields in order to recover the Replay JSON, then use the evidence
-page's `next_offset` to continue through the Run. Failure-only pages carry rows in
-`evidence`. Every evidence page includes the Run-wide `failed_count`.
+page's `next_offset` to continue through the Run. Paged responses carry all returned
+rows in `evidence` and give the Run-wide `failed_count`.
 The proposer can submit an eligible Experiment number and rationale with its edited prompt
 or model. Evalve records the selection on the new Experiment. Without an explicit selection,
 the API uses its recommended base. A retry with the same edit and base receives the

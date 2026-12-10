@@ -3460,7 +3460,7 @@
             "type": "integer"
           },
           "failed_cases": {
-            "description": "Failed Replays in this page when replays=all. For replays=failed, read the failures in evidence.",
+            "description": "Failed Replays in an unpaged response. In paged responses the Replay rows are in evidence.",
             "items": {
               "$ref": "#/components/schemas/ReplayEvidence"
             },

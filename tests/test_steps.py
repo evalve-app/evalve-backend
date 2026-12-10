@@ -541,13 +541,29 @@ class PassingTest(StepsTest):
             session["outputs"] = "x" * 7_000
         self.status(loop_id)
         path = f"{LOOPS}/{loop_id}/experiments/0/runs/1"
-        for replays, count in (("failed", 3), ("all", 1)):
+        for replays in ("failed", "all"):
             page = self.api.get(path, headers=OWNER, params={"replays": replays, "offset": 0}).json()
-            self.assertEqual(len(page["evidence"]), count)
-            self.assertEqual(page["evidence_page"], {"total": 6, "remaining": 6 - count, "next_offset": count})
+            self.assertEqual(len(page["evidence"]), 3)
+            self.assertEqual(page["failed_cases"], [])
+            self.assertEqual(page["evidence_page"], {"total": 6, "remaining": 3, "next_offset": 3})
         small = self.api.get(path, headers=OWNER, params={"replays": "failed", "page_size": 1}).json()
         self.assertEqual(len(small["evidence"]), 1)
         self.assertEqual(small["evidence_page"]["next_offset"], 1)
+
+    def test_all_replay_pages_keep_a_large_failure_whole_when_it_fits_once(self):
+        loop_id = self.started(n=1, k=1, target="1")
+        self.finish("fail")
+        first = next(iter(self.kitaru.replays.values()))
+        reply = "x" * 15_000
+        self.kitaru.sessions[first["result_session_id"]]["outputs"] = reply
+        self.status(loop_id)
+        path = f"{LOOPS}/{loop_id}/experiments/0/runs/1"
+        page = self.api.get(path, headers=OWNER, params={"replays": "all", "offset": 0}).json()
+        self.assertIsNone(page["oversized_replay_id"])
+        self.assertEqual(page["evidence"][0]["reply"], reply)
+        self.assertEqual(page["failed_cases"], [])
+        unpaged = self.api.get(path, headers=OWNER).json()
+        self.assertEqual(unpaged["failed_cases"], [unpaged["evidence"][0]])
 
     def test_a_later_passing_run_does_not_hide_the_previous_failure(self):
         loop_id = self.started(n=2, k=2, target="1")
