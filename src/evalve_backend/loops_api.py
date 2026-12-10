@@ -73,8 +73,10 @@ class LoopRoute(APIRoute):
 
 def errors(*statuses: int) -> dict:
     responses = {status: {"model": models.ApiError} for status in statuses}
+    # Keep the checked-in descriptions stable across Python HTTP status phrase changes.
+    if 413 in responses:
+        responses[413]["description"] = "Request Entity Too Large"
     if 422 in responses:
-        # Python versions disagree on this HTTP phrase; the checked-in contract must not.
         responses[422]["description"] = "Unprocessable Entity"
     return responses
 
