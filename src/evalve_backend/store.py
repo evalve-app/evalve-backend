@@ -49,6 +49,8 @@ class RunPlan:
 
 
 REPLAY_CHUNK_CHARACTERS = 4_000
+# Bump when ReplayEvidence, verdict rendering, serialization or the chunk size changes cached text or boundaries.
+REPLAY_CHUNK_FORMAT_VERSION = 1
 
 
 class ReplayKey(NamedTuple):
@@ -641,10 +643,10 @@ class PostgresStore:
             rows = connection.execute("""
                 SELECT part, revision, total_characters, content FROM replay_chunks
                 WHERE loop_id = %s AND experiment_number = %s AND run_number = %s AND replay_id = %s
-                  AND part IN (0, %s, %s)
+                  AND format_version = %s AND part IN (0, %s, %s)
                   AND control_run = (SELECT coalesce(max(number), 0) FROM runs
                                      WHERE loop_id = %s AND experiment_number = 0 AND collected_at IS NOT NULL)
-            """, (*key, part, part + 1, key.loop_id)).fetchall()
+            """, (*key, REPLAY_CHUNK_FORMAT_VERSION, part, part + 1, key.loop_id)).fetchall()
         # Part zero supplies the length and revision even for an offset past the end.
         # Unaligned character offsets can span two adjacent parts.
         parts = {row["part"]: row for row in rows}
@@ -655,17 +657,21 @@ class PostgresStore:
                 "text": content[within:within + REPLAY_CHUNK_CHARACTERS]}
 
     def save_replay_chunks(self, key: ReplayKey, control_run: int, revision: str, text: str) -> None:
-        # Publish all parts atomically. An older concurrent reader cannot replace newer Control decisions.
+        # Publishing all parts atomically keeps a concurrent reader on one format and Control decision.
         with self._connect() as connection, connection.cursor() as cursor:
             cursor.executemany("""
                 INSERT INTO replay_chunks
-                    (loop_id, experiment_number, run_number, replay_id, part, control_run, revision, total_characters, content)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    (loop_id, experiment_number, run_number, replay_id, part, format_version, control_run,
+                     revision, total_characters, content)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (loop_id, experiment_number, run_number, replay_id, part) DO UPDATE
-                    SET control_run = excluded.control_run, revision = excluded.revision,
+                    SET format_version = excluded.format_version, control_run = excluded.control_run,
+                        revision = excluded.revision,
                         total_characters = excluded.total_characters, content = excluded.content
-                    WHERE replay_chunks.control_run < excluded.control_run
-            """, ((*key, part, control_run, revision, len(text), text[start:start + REPLAY_CHUNK_CHARACTERS])
+                    WHERE (replay_chunks.format_version, replay_chunks.control_run)
+                        < (excluded.format_version, excluded.control_run)
+            """, ((*key, part, REPLAY_CHUNK_FORMAT_VERSION, control_run, revision, len(text),
+                   text[start:start + REPLAY_CHUNK_CHARACTERS])
                   for part, start in enumerate(range(0, len(text), REPLAY_CHUNK_CHARACTERS))))
 
     def expire_waiting_loop(self, owner: str, loop_id: str, waiting_since: datetime, reason: str) -> bool:

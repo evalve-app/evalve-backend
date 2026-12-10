@@ -228,6 +228,9 @@ MIGRATIONS = (
                 REFERENCES runs (loop_id, experiment_number, number) ON DELETE CASCADE
         );
     """),
+    (13, """
+        ALTER TABLE replay_chunks ADD COLUMN format_version integer NOT NULL DEFAULT 1;
+    """),
 )
 
 
