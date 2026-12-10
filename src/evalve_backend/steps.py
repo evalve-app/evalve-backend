@@ -73,8 +73,7 @@ def rules_state(loop: dict) -> dict:
     }
 
 
-def _judge_task_id(row: dict) -> UUID | None:
-    task_id = row.get("task_id")
+def _task_uuid(task_id: str | None) -> UUID | None:
     if isinstance(task_id, str):
         try:
             return UUID(task_id)
@@ -105,7 +104,7 @@ def _run_judge_cost(
             continue
         ref = loop_rules.evaluator_ref(spec)
         # Older evaluation rows may omit task IDs. Their estimates use the session and evaluator.
-        task_id = _judge_task_id(row)
+        task_id = _task_uuid(row.get("task_id"))
         task = task_id or (session_id, version_id)
         if task in charged:
             continue
@@ -566,7 +565,7 @@ class _Step:
                 except KitaruRejected:
                     continue
                 filled_costs[session_id] = fill_session_cost(session, nodes)
-            task_ids = {task_id for row in evidence.evaluations if (task_id := _judge_task_id(row)) is not None}
+            task_ids = {task_id for row in evidence.evaluations if (task_id := _task_uuid(row.get("task_id"))) is not None}
             reports = await to_thread(self.store.judge_usage_for_tasks, task_ids)
             attempts = dict(await self.api.evaluator_attempts({task_id for task_id, _ in reports}))
             judge_recorded, judge_estimate, unknown_judges, judge_evaluated = _run_judge_cost(
@@ -575,6 +574,19 @@ class _Step:
             result = loop_rules.score_run(state, kitaru_run, evidence.replays, evidence.evaluations, evidence.sessions,
                                           filled_costs, judge_recorded=judge_recorded, judge_estimate=judge_estimate,
                                           unknown_judges=unknown_judges, judge_evaluated=judge_evaluated)
+            # Kitaru creates evaluator tasks only after a Replay has a result session.
+            if result["outcome"] == "incomplete" and any(
+                row["result_session_id"] and any(item["id"] is None for item in row["evaluations"].values())
+                for row in result["rows"]
+            ):
+                try:
+                    extra_cost = await self.unmatched_judge_cost(run["run_id"], task_ids)
+                except (KitaruTransient, KitaruRejected):
+                    # Preserve the conservative Run charge if Kitaru cannot supply the task list.
+                    result["cost_incomplete"] = True
+                else:
+                    for field in ("judge_recorded_usd", "recorded_cost_usd", "cost_usd"):
+                        result[field] = str(loop_rules.dollars(result[field]) + extra_cost)
             if stopped_at_deadline:
                 # The run is not completed, so the score is already `incomplete`.
                 result["run_error"] = interruption or self.deadline_reason(run)
@@ -666,6 +678,23 @@ class _Step:
             raise StepUnavailable from None
         await self.load()
         return True
+
+    async def unmatched_judge_cost(self, run_id: str, verdict_tasks: set[UUID]) -> Decimal:
+        """Count reported spend for Run tasks that finished without a verdict."""
+        tasks = await self.api.list_run_evaluator_tasks(run_id)
+        unmatched = {
+            task_id: task for task in tasks
+            if (task_id := _task_uuid(task.get("id"))) is not None and task_id not in verdict_tasks
+        }
+        reports = await to_thread(self.store.judge_usage_for_tasks, set(unmatched))
+        total = Decimal(0)
+        for (task_id, attempt), calls in reports.items():
+            task = unmatched[UUID(task_id)]
+            if attempt <= task["attempt"]:
+                cost = recorded_judge_cost(calls, task.get("updated"))
+                if cost is not None:
+                    total += cost
+        return total
 
     async def claimed_agent_tasks(self, run: dict) -> int | None:
         """Count tasks ever claimed, not current worker IDs, which a requeue can erase."""

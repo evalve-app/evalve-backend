@@ -655,9 +655,11 @@ collection can use the fallback estimate.
 
 Evalve verifies the task through Kitaru and stores the report atomically in its own
 database. An identical retry returns 204. A report with different usage for the same
-task attempt returns 409. For each Judge task that wrote a verdict, collection prices
-each reported attempt once, including reports from before a requeue. It estimates the
-final attempt when it has no usable report. The next-Run forecast uses the largest
+task attempt returns 409. Collection prices each reported attempt once, including
+attempts from before a requeue and tasks in an incomplete Run that wrote no verdict.
+It estimates a final attempt that wrote a verdict without a usable usage report. If
+Kitaru cannot list tasks for a Replay with a missing verdict, Evalve uses the conservative
+Run charge. The next-Run forecast uses the largest
 applicable estimate or collected cost.
 An unexpected Kitaru account denial during verification is logged as a warning.
 

@@ -1831,6 +1831,50 @@ class ModelSpendTest(StepsTest):
         self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.04") + metered + estimated)
         self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), metered)
 
+    def test_incomplete_run_charges_a_reported_evaluator_task_without_a_verdict(self):
+        loop_id = self.started(n=1, k=1, judge_models={"policy@1": "gpt-4.1"})
+        self.kitaru.finish(self.latest_run(), results={(0, "policy"): [], (1, "policy"): [True]})
+        failed_id, task = next((key, task) for key, task in self.kitaru.tasks.items()
+                               if task["kind"] == "evaluator" and task["status"] == "failed")
+        task_id = str(uuid4())
+        del self.kitaru.tasks[failed_id]
+        self.kitaru.tasks[task_id] = task | {"id": task_id, "status": "running"}
+        credential = fake_task_credential(task_id, 1)
+        self.kitaru.task_credentials[credential] = task_id
+        usage = {"call_id": "failed-task-call", "provider": "openai", "model": "gpt-4.1",
+                 "input_tokens": 25000, "output_tokens": 10000}
+        reply = self.api.post(f"/evalve/v1/evaluator-tasks/{task_id}/usage", json={"calls": [usage]},
+                              headers={"Authorization": credential})
+        self.assertEqual(reply.status_code, 204, reply.text)
+        self.kitaru.tasks[task_id]["status"] = "failed"
+        completed_id, completed = next((key, row) for key, row in self.kitaru.tasks.items()
+                                       if row["kind"] == "evaluator" and row["status"] == "completed")
+        completed_task = str(uuid4())
+        del self.kitaru.tasks[completed_id]
+        self.kitaru.tasks[completed_task] = completed | {"id": completed_task}
+        [verdict] = self.kitaru.evaluations.values()
+        verdict["task_id"] = completed_task
+        self.store.record_judge_usage(UUID(completed_task), 1, [usage | {"call_id": "completed-task-call"}])
+        other_task = str(uuid4())
+        self.kitaru.tasks[other_task] = task | {"id": other_task, "job_id": "another-run"}
+        self.store.record_judge_usage(UUID(other_task), 1, [usage])
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertEqual(Decimal(result["judge_recorded_usd"]), Decimal("0.26"))
+        self.assertEqual(Decimal(result["recorded_cost_usd"]), Decimal("0.34"))
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.34"))
+
+    def test_unavailable_evaluator_task_history_keeps_the_conservative_run_charge(self):
+        loop_id = self.started(n=1, k=1)
+        self.kitaru.finish(self.latest_run(), cost="0.01", results={(0, "policy"): []})
+        self.kitaru.fail("GET", "/api/v1/tasks", 503)
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["outcome"], "incomplete")
+        self.assertTrue(result["cost_incomplete"])
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.10"))
+
     def test_unknown_judge_warns_at_start_and_after_collection(self):
         warning = ("Judge cost is not included for evaluator policy@1: its model or price is unknown. "
                    "To include it, set `judge_models` or `judge_estimate_usd` when you start the next Loop.")

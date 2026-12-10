@@ -271,6 +271,17 @@ class KitaruApi:
         of_job = condition("job_id", job_id)
         return await self._list("/api/v1/tasks", of_job if kind is None else {"and": [of_job, condition("kind", kind)]})
 
+    async def list_run_evaluator_tasks(self, run_id: str) -> list[dict]:
+        """Read the evaluator tasks assigned to this Run, including tasks without verdicts."""
+        job_ids = [job["id"] for job in await self.list_run_jobs(run_id)]
+        tasks = []
+        for index in range(0, len(job_ids), 100):
+            tasks.extend(await self._list("/api/v1/tasks", {"and": [
+                {"field": "job_id", "op": "in", "value": job_ids[index:index + 100]},
+                condition("kind", "evaluator"),
+            ]}))
+        return tasks
+
     async def verify_evaluator_task(self, task_id: UUID) -> int:
         """Return the verified evaluator task attempt for this credential."""
         headers = dict(self._credential.headers)
