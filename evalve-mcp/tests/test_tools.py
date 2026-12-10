@@ -286,6 +286,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
                 for words in (
                     "No tool waits", "same `loop_id`", "once a minute", "Stop polling",
                     "Bearer credential", "dashboard can refresh", "needs_change", "needs.latest_run", "remaining",
+                    "needs.failed_cases", "needs.passing_cases", "samples with shortened previews",
                     "24 hours", "stopped_idle", "already_passing",
                 ):
                     self.assertIn(words, tools[name].description)
@@ -329,7 +330,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
 
         for name, tool in tools.items():
             with self.subTest(tool=name):
-                description = tool.description.lower().replace("failed_cases", "").replace("worst case", "")
+                description = tool.description.lower().replace("failed_cases", "").replace("passing_cases", "").replace("worst case", "")
                 for phrase in ("idle limit", "moves a running loop forward"):
                     self.assertNotIn(phrase, description)
                 self.assertNotRegex(description, r"\bcases?\b")

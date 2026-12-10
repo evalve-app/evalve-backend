@@ -37,6 +37,8 @@ POLL = (
     "while the Loop is running. Stop polling when the Loop ends. Starting the next Run requires a call "
     "with the Loop owner's Bearer credential. The dashboard can refresh the Loop. "
     "When the next action is `needs_change`, review all verdicts and full failures in `needs.latest_run`. "
+    "`needs.failed_cases` and `needs.passing_cases` are samples with shortened previews. "
+    "Use evalve_loop_run_evidence for their full Replay text. "
     "If its evidence_page has a next_offset, use evalve_loop_run_evidence with the same Experiment and Run, "
     "replays=failed and that offset until there are no failures remaining. Compare earlier prompts in "
     "`needs.eligible_bases` and verdicts in `experiments[].runs[].result.sessions`. Fetch any other Run "
