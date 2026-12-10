@@ -1867,6 +1867,30 @@ class RunJudgeCostTest(unittest.TestCase):
         self.assertGreater(estimate, 0)
 
 
+    def test_unpriced_earlier_attempts_use_fallback_even_with_a_priced_final_attempt(self):
+        task_id = str(uuid4())
+        row = {"session_id": "result", "evaluator_version_id": "judge", "task_id": task_id}
+        evidence = RunEvidence(replays=[{"result_session_id": "result"}], evaluations=[row, row], sessions={})
+        state = {
+            "preflight": {},
+            "evaluators": [{"evaluator": "judge", "version": 1, "version_id": "judge"}],
+        }
+        call = {"provider": "openai", "model": "gpt-4.1", "input_tokens": 25000, "output_tokens": 10000}
+        unpriced = [call | {"model": "unknown-model"}]
+        reports = {(task_id, 1): unpriced, (task_id, 2): unpriced, (task_id, 3): [call]}
+
+        for config, estimated, unknown in (({}, Decimal(0), ["judge@1"]),
+                                           ({"judge_estimate_usd": "0.05"}, Decimal("0.10"), [])):
+            with self.subTest(config=config):
+                self.assertEqual(_run_judge_cost(evidence, state | {"config": config}, reports, {task_id: 3}),
+                                 (Decimal("0.13"), estimated, unknown, ["judge@1"]))
+        # A reported but unpriceable final attempt needs one estimate, just like an absent final report.
+        state["config"] = {"judge_estimate_usd": "0.05"}
+        reports[task_id, 3] = unpriced
+        self.assertEqual(_run_judge_cost(evidence, state, reports, {task_id: 3}),
+                         (Decimal(0), Decimal("0.15"), [], ["judge@1"]))
+
+
 class ModelSpendTest(StepsTest):
     def test_collection_charges_requeued_attempts_and_estimates_an_unmetered_final_attempt(self):
         loop_id = self.started(judge_models={"policy@1": "gpt-4.1"})

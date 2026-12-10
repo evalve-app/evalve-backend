@@ -112,15 +112,17 @@ def _run_judge_cost(
         evaluated.add(ref)
         task_reports = reports_by_task.get(str(task_id), {})
         current_attempt = attempts.get(str(task_id), 0)
-        current_attempt_priced = False
+        attempts_to_estimate = {current_attempt}
         for attempt, calls in task_reports.items():
             if attempt > current_attempt:
                 continue
             cost = recorded_judge_cost(calls, row.get("created"))
-            if cost is not None:
+            if cost is None:
+                attempts_to_estimate.add(attempt)
+            else:
                 recorded += cost
-                current_attempt_priced |= attempt == current_attempt
-        if current_attempt_priced:
+                attempts_to_estimate.discard(attempt)
+        if not attempts_to_estimate:
             continue
         evaluator = {"ref": ref, "provider": providers.get(ref), "default_model": default_models.get(ref),
                      "usage_reported": bool(task_reports)}
@@ -128,7 +130,7 @@ def _run_judge_cost(
         if cost is None:
             unknown.add(ref)
         else:
-            estimated += cost
+            estimated += cost * len(attempts_to_estimate)
     return recorded, estimated, sorted(unknown), sorted(evaluated)
 
 
