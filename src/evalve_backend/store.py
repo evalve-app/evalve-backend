@@ -13,7 +13,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 from uuid import UUID, uuid4
 
 import psycopg
@@ -46,6 +46,16 @@ class RunPlan:
     cohort_version_id: str
     agent_version_id: str
     submit_started_at: datetime
+
+
+REPLAY_CHUNK_CHARACTERS = 4_000
+
+
+class ReplayKey(NamedTuple):
+    loop_id: str
+    experiment: int
+    run: int
+    replay_id: str
 
 
 @dataclass(frozen=True)
@@ -139,6 +149,8 @@ class Store(Protocol):
     def list_loops(self, owner: str | None, *, status: str | None = None, agent_id: str | None = None,
                    limit: int = 50, before: tuple[datetime, str] | None = None) -> list[dict]: ...
     def get_run(self, owner: str | None, loop_id: str, experiment: int, run: int) -> dict | None: ...
+    def get_replay_chunk(self, key: ReplayKey, offset: int) -> dict | None: ...
+    def save_replay_chunks(self, key: ReplayKey, control_run: int, revision: str, text: str) -> None: ...
     def expire_waiting_loop(self, owner: str, loop_id: str, waiting_since: datetime, reason: str) -> bool: ...
     def record_draft_pr(self, owner: str, loop_id: str, record: dict) -> bool:
         """Store the report on the Draft PR of a Loop. False when the store refuses it.
@@ -621,6 +633,40 @@ class PostgresStore:
                 WHERE (%s::text IS NULL OR loops.owner_account_id = %s) AND runs.loop_id = %s
                   AND experiment_number = %s AND number = %s
             """, (owner, owner, loop_id, experiment, run)).fetchone()
+
+    def get_replay_chunk(self, key: ReplayKey, offset: int) -> dict | None:
+        # Later Control Runs can change which evaluations count in previously collected evidence.
+        part, within = divmod(offset, REPLAY_CHUNK_CHARACTERS)
+        with self._connect() as connection:
+            rows = connection.execute("""
+                SELECT part, revision, total_characters, content FROM replay_chunks
+                WHERE loop_id = %s AND experiment_number = %s AND run_number = %s AND replay_id = %s
+                  AND part IN (0, %s, %s)
+                  AND control_run = (SELECT coalesce(max(number), 0) FROM runs
+                                     WHERE loop_id = %s AND experiment_number = 0 AND collected_at IS NOT NULL)
+            """, (*key, part, part + 1, key.loop_id)).fetchall()
+        # Part zero supplies the length and revision even for an offset past the end.
+        # Unaligned character offsets can span two adjacent parts.
+        parts = {row["part"]: row for row in rows}
+        if 0 not in parts:
+            return None
+        content = "".join(parts[n]["content"] for n in (part, part + 1) if n in parts)
+        return {"revision": parts[0]["revision"], "total_characters": parts[0]["total_characters"],
+                "text": content[within:within + REPLAY_CHUNK_CHARACTERS]}
+
+    def save_replay_chunks(self, key: ReplayKey, control_run: int, revision: str, text: str) -> None:
+        # Publish all parts atomically. An older concurrent reader cannot replace newer Control decisions.
+        with self._connect() as connection, connection.cursor() as cursor:
+            cursor.executemany("""
+                INSERT INTO replay_chunks
+                    (loop_id, experiment_number, run_number, replay_id, part, control_run, revision, total_characters, content)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (loop_id, experiment_number, run_number, replay_id, part) DO UPDATE
+                    SET control_run = excluded.control_run, revision = excluded.revision,
+                        total_characters = excluded.total_characters, content = excluded.content
+                    WHERE replay_chunks.control_run < excluded.control_run
+            """, ((*key, part, control_run, revision, len(text), text[start:start + REPLAY_CHUNK_CHARACTERS])
+                  for part, start in enumerate(range(0, len(text), REPLAY_CHUNK_CHARACTERS))))
 
     def expire_waiting_loop(self, owner: str, loop_id: str, waiting_since: datetime, reason: str) -> bool:
         """Only expire the wait we observed. A concurrent proposal may have cleared it."""

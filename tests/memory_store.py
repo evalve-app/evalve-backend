@@ -11,7 +11,7 @@ from uuid import uuid4
 from evalve_backend import loop_rules
 from evalve_backend.store import (
     CATALOG_ATTEMPT_PRUNE_BATCH, CATALOG_ATTEMPT_RETENTION,
-    LIVE_TASK_STATES, LoopStart, RunPlan, RunWorker, StartResult, Store, PollResult, dump_store_json, run_is_open,
+    REPLAY_CHUNK_CHARACTERS, LIVE_TASK_STATES, LoopStart, RunPlan, RunWorker, StartResult, Store, PollResult, dump_store_json, run_is_open,
     task_accepts,
     validate_task_end, validate_transition,
 )
@@ -40,6 +40,8 @@ class MemoryStore(Store):
         self._catalog_attempts = {}
         self._catalog_numbers = count(1)
         self._catalogs = {}
+        self._replay_chunks = {}
+        self._replay_chunk_lock = threading.Lock()
         self._judge_usage = {}
         self._judge_usage_lock = threading.Lock()
 
@@ -193,6 +195,25 @@ class MemoryStore(Store):
         parent = self._find_experiment(loop, experiment)
         saved = self._find_run(parent, run)
         return deepcopy(saved) | {"loop_id": loop_id, "experiment_number": experiment} if saved else None
+
+    def get_replay_chunk(self, key, offset):
+        with self._replay_chunk_lock:
+            cached = self._replay_chunks.get(key)
+            if cached is None:
+                return None
+            runs = self._loops[key.loop_id]["experiments"][0]["runs"]
+            control_run = max((run["number"] for run in runs if run["collected_at"] is not None), default=0)
+            generation, revision, text = cached
+            if generation != control_run:
+                return None
+            return {"revision": revision, "total_characters": len(text),
+                    "text": text[offset:offset + REPLAY_CHUNK_CHARACTERS]}
+
+    def save_replay_chunks(self, key, control_run, revision, text):
+        with self._replay_chunk_lock:
+            current = self._replay_chunks.get(key)
+            if current is None or current[0] < control_run:
+                self._replay_chunks[key] = (control_run, revision, text)
 
     def expire_waiting_loop(self, owner, loop_id, waiting_since, reason):
         loop = self._running_loop(owner, loop_id)

@@ -514,6 +514,7 @@ class PassingTest(StepsTest):
         self.assertIsNone(next_page["evidence_page"]["next_offset"])
 
         chunk_path = f"{run_path}/replays/{first_replay['id']}/chunk"
+        read_run = self.enterContext(patch.object(self.store, "get_run", wraps=self.store.get_run))
         chunks, offset, revision = [], 0, None
         while offset is not None:
             query = {"offset": offset, "revision": revision} if revision is not None else {"offset": offset}
@@ -526,6 +527,7 @@ class PassingTest(StepsTest):
             if data["next_offset"] is not None:
                 self.assertEqual(data["next_offset"], offset + len(data["text"]))
             offset = data["next_offset"]
+        read_run.assert_called_once_with(None, loop_id, 0, 1)
         original = self.api.get(run_path, headers=OWNER).json()["evidence"][0]
         self.assertEqual(original["reply"], reply)
         self.assertEqual(json.loads("".join(chunks)), original)
@@ -891,6 +893,23 @@ class WhereAnEvaluatorAppliesTest(StepsTest):
         self.assertEqual(((reply["result"]["passed"], reply["result"]["failed"]), reply["failed_cases"]), ((2, 0), []))
         case_1 = reply["evidence"][0]
         self.assertEqual((case_1["passed"], case_1["evaluations"]["tone@1"]["counts"]), (True, False))
+
+    def test_replay_chunk_continuations_detect_a_changed_control_verdict(self):
+        loop_id = self.started(**TWO_EVALUATORS, target="0.9")
+        self.finish_with(tone_1=[False])
+        replay = next(iter(self.kitaru.replays.values()))
+        self.kitaru.sessions[replay["result_session_id"]]["outputs"] = "x" * 9000
+        self.status(loop_id)
+        path = f"{LOOPS}/{loop_id}/experiments/0/runs/1/replays/{replay['id']}/chunk"
+        first = self.api.get(path, headers=OWNER).json()
+        self.finish_with(tone_1=[None])
+        self.status(loop_id)
+        continuation = self.api.get(path, headers=OWNER, params={
+            "offset": first["next_offset"], "revision": first["revision"],
+        })
+        self.assertEqual(continuation.status_code, 409)
+        fresh = self.api.get(path, headers=OWNER).json()
+        self.assertNotEqual(fresh["revision"], first["revision"])
 
     def test_needs_change_uses_finalized_control_applicability_to_pick_the_first_failure(self):
         loop_id = self.started(**TWO_EVALUATORS, target="0.9")

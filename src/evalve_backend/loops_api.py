@@ -28,7 +28,7 @@ from evalve_backend.auth import Account, Credential, request_credential, require
 from evalve_backend.kitaru_api import KitaruApi, KitaruRejected, KitaruTransient
 from evalve_backend.loop_steps import LoopSteps, PreflightRejected, StepUnavailable
 from evalve_backend.preflight import inspect_baseline
-from evalve_backend.store import LoopStart, RunPlan, Store
+from evalve_backend.store import REPLAY_CHUNK_CHARACTERS, LoopStart, ReplayKey, RunPlan, Store
 from evalve_backend.task_failures import task_summary
 from evalve_backend.task_sizing import TaskSize, choose_task_size, read_task_size, supports_fargate_size
 
@@ -141,7 +141,6 @@ ExperimentNumber = Annotated[int, Path(ge=0)]
 RunNumber = Annotated[int, Path(ge=1)]
 EVIDENCE_PAGE_SIZE = 6
 EVIDENCE_PAGE_BYTES = 24_000
-REPLAY_CHUNK_CHARACTERS = 4_000
 STATUS_PROMPT_BYTES = 24_000
 
 
@@ -762,21 +761,34 @@ async def replay_chunk(
     revision: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
 ):
     """Read one chunk of a Replay as JSON text, with offsets measured in characters."""
-    item = await to_thread(store.get_run, None, loop_id, experiment, run)
-    if item is None:
-        raise HTTPException(404, "Run not found.")
-    row = next((entry for entry in item.get("evidence") or [] if entry["replay_id"] == replay_id), None)
-    if row is None:
-        raise HTTPException(404, "Replay not found in this Run.")
-    decided = loop_rules.decided_run(await _load(store, loop_id), experiment, item | {"evidence": [row]})
-    data = models.ReplayEvidence.model_validate(decided["evidence"][0]).model_dump(mode="json")
-    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    current_revision = sha256(text.encode()).hexdigest()
-    if offset and revision != current_revision:
+    key = ReplayKey(loop_id, experiment, run, replay_id)
+    chunk = await to_thread(store.get_replay_chunk, key, offset)
+    if chunk is None:
+        chunk = await _prepare_replay_chunk(store, key, offset)
+    if offset and revision != chunk["revision"]:
         raise HTTPException(409, "The Replay revision changed or was omitted. Start at offset 0.")
     end = offset + REPLAY_CHUNK_CHARACTERS
-    return {"replay_id": replay_id, "offset": offset, "text": text[offset:end], "revision": current_revision,
-            "total_characters": len(text), "next_offset": end if end < len(text) else None}
+    return {**chunk, "replay_id": replay_id, "offset": offset,
+            "next_offset": end if end < chunk["total_characters"] else None}
+
+
+async def _prepare_replay_chunk(store: Store, key: ReplayKey, offset: int) -> dict:
+    item = await to_thread(store.get_run, None, key.loop_id, key.experiment, key.run)
+    if item is None:
+        raise HTTPException(404, "Run not found.")
+    row = next((entry for entry in item.get("evidence") or [] if entry["replay_id"] == key.replay_id), None)
+    if row is None:
+        raise HTTPException(404, "Replay not found in this Run.")
+    loop = await _load(store, key.loop_id)
+    decided = loop_rules.decided_run(loop, key.experiment, item | {"evidence": [row]})
+    data = models.ReplayEvidence.model_validate(decided["evidence"][0]).model_dump(mode="json")
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    revision = sha256(text.encode()).hexdigest()
+    if len(text) > REPLAY_CHUNK_CHARACTERS:
+        control_runs = loop["experiments"][0]["runs"]
+        control_run = max((run["number"] for run in control_runs if run["collected_at"] is not None), default=0)
+        await to_thread(store.save_replay_chunks, key, control_run, revision, text)
+    return {"revision": revision, "total_characters": len(text), "text": text[offset:offset + REPLAY_CHUNK_CHARACTERS]}
 
 
 def _proposal(loop: dict, body: models.ProposeExperiment, override: dict, now: datetime) -> tuple[dict, RunPlan]:

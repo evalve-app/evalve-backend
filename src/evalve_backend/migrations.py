@@ -212,6 +212,22 @@ MIGRATIONS = (
     (11, """
         ALTER TABLE experiments ADD COLUMN base_rationale text;
     """),
+    (12, """
+        CREATE TABLE replay_chunks (
+            loop_id text NOT NULL,
+            experiment_number integer NOT NULL,
+            run_number integer NOT NULL,
+            replay_id text NOT NULL,
+            part integer NOT NULL,
+            control_run integer NOT NULL,
+            revision text NOT NULL,
+            total_characters integer NOT NULL,
+            content text NOT NULL,
+            PRIMARY KEY (loop_id, experiment_number, run_number, replay_id, part),
+            FOREIGN KEY (loop_id, experiment_number, run_number)
+                REFERENCES runs (loop_id, experiment_number, number) ON DELETE CASCADE
+        );
+    """),
 )
 
 
