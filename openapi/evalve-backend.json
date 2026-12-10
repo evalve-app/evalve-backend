@@ -1398,8 +1398,17 @@
       "JudgeCallUsage": {
         "additionalProperties": false,
         "properties": {
+          "cache_write_input_tokens": {
+            "default": 0,
+            "description": "Input tokens written to the provider cache.",
+            "maximum": 9.223372036854776e+18,
+            "minimum": 0.0,
+            "title": "Cache Write Input Tokens",
+            "type": "integer"
+          },
           "cached_input_tokens": {
             "default": 0,
+            "description": "Input tokens read from the provider cache.",
             "maximum": 9.223372036854776e+18,
             "minimum": 0.0,
             "title": "Cached Input Tokens",

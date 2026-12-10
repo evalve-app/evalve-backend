@@ -136,6 +136,14 @@ class JudgePricingTest(unittest.TestCase):
 
 
 class PricingTest(unittest.TestCase):
+    def test_reported_cache_writes_use_the_provider_write_price(self):
+        call = {"provider": "anthropic", "model": "claude-sonnet-4-5", "input_tokens": 100000,
+                "cache_write_input_tokens": 100000, "output_tokens": 1000}
+        self.assertEqual(recorded_judge_cost([call], None), (Decimal("0.390"), 0))
+        # The override has no cache-write price, so a metered write still uses the catalog.
+        with patch.dict(MODEL_PRICES, {call["model"]: (Decimal("1"), Decimal("2"), Decimal("1"))}):
+            self.assertEqual(recorded_judge_cost([call], None), (Decimal("0.390"), 0))
+
     def test_reported_judge_calls_use_the_billing_providers_catalog_price(self):
         usage = Usage(input_tokens=1000000, output_tokens=100000)
         call = {"provider": "Cerebras", "model": "gpt-oss-120b",

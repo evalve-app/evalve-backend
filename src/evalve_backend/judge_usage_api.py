@@ -28,14 +28,19 @@ class JudgeCallUsage(Input):
     provider: Identifier
     model: Identifier
     input_tokens: Tokens
-    cached_input_tokens: Tokens = 0
+    cached_input_tokens: Tokens = Field(default=0, description="Input tokens read from the provider cache.")
+    cache_write_input_tokens: Tokens = Field(default=0, description="Input tokens written to the provider cache.")
     output_tokens: Tokens
 
     @model_validator(mode="after")
     def cached_tokens_are_part_of_input(self):
-        if self.cached_input_tokens > self.input_tokens:
-            raise ValueError("Cached input tokens cannot exceed total input tokens.")
+        if self.cached_input_tokens + self.cache_write_input_tokens > self.input_tokens:
+            raise ValueError("Cache reads and writes together cannot exceed total input tokens.")
         return self
+
+    def stored_call(self) -> dict:
+        # Reports stored before cache writes were supported already include cached_input_tokens, even at zero.
+        return self.model_dump(exclude_defaults=True) | {"cached_input_tokens": self.cached_input_tokens}
 
 
 class JudgeUsageReport(Input):
@@ -119,7 +124,7 @@ async def report_judge_usage(
     task_id: UUID, body: JudgeUsageReport, store: LoopStore, attempt: Annotated[int, Depends(judge_usage_bearer)],
 ) -> Response:
     """Record all calls of one evaluator task, with a 256 KiB request limit. An identical retry returns 204."""
-    calls = [call.model_dump() for call in sorted(body.calls, key=lambda call: call.call_id)]
+    calls = [call.stored_call() for call in sorted(body.calls, key=lambda call: call.call_id)]
     result = await to_thread(store.record_judge_usage, task_id, attempt, calls)
     if result == "conflict":
         raise HTTPException(409, "This evaluator task attempt already reported different usage.")

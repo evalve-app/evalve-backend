@@ -43,6 +43,15 @@ class JudgeUsageTest(unittest.TestCase):
         self.assertEqual(self.report().status_code, 409)
         self.assertEqual(self.report(USAGE | {"input_tokens": 12}).status_code, 409)
 
+    def test_cache_writes_and_reads_must_fit_in_total_input(self):
+        self.assertEqual(self.report(USAGE | {"cache_write_input_tokens": 9}).status_code, 422)
+        self.assertEqual(self.report(USAGE | {"cache_write_input_tokens": 8}).status_code, 204)
+        self.assertEqual(self.report(USAGE | {"cache_write_input_tokens": 7}).status_code, 409)
+
+    def test_retry_with_zero_cache_writes_matches_a_report_stored_before_cache_writes(self):
+        self.store.record_judge_usage(UUID(self.task), 1, [USAGE])
+        self.assertEqual(self.report(USAGE | {"cache_write_input_tokens": 0}).status_code, 204)
+
     def test_a_requeued_task_can_report_usage_only_for_its_current_attempt(self):
         self.assertEqual(self.report().status_code, 204)
         self.kitaru.tasks[self.task]["attempt"] = 2
