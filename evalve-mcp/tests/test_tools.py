@@ -288,6 +288,7 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
                     "No tool waits", "same `loop_id`", "once a minute", "Stop polling",
                     "Bearer credential", "dashboard can refresh", "needs_change", "needs.latest_run", "remaining",
                     "needs.failed_cases", "needs.passing_cases", "samples with shortened previews",
+                    "with needs.base_experiment and the sample's run_number",
                     "For passing samples, use replays=all",
                     "24 hours", "stopped_idle", "already_passing",
                 ):
