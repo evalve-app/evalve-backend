@@ -591,6 +591,17 @@ class PassingTest(StepsTest):
         self.assertEqual(self.propose(loop_id, body).json()["experiment_id"], reply.json()["experiment_id"])
         self.assertEqual(self.propose(loop_id, body | {"base_experiment": 1}).status_code, 409)
 
+    def test_retry_can_name_the_original_default_base_without_rewriting_its_rationale(self):
+        loop_id = self.waiting_for_a_change(n=1, k=1)
+        original = self.propose(loop_id)
+        self.assertEqual(original.status_code, 201, original.text)
+        request = CHANGE | {"base_experiment": 0, "base_rationale": "It is the recorded Control prompt."}
+        retried = self.propose(loop_id, request)
+        self.assertEqual(retried.status_code, 201, retried.text)
+        self.assertEqual(retried.json(), original.json())
+        self.assertIsNone(self.status(loop_id)["experiments"][1]["base_rationale"])
+        self.assertEqual(self.propose(loop_id, request | {"base_experiment": 1}).status_code, 409)
+
     def test_proposer_cannot_select_an_incomplete_experiment_or_omit_the_rationale(self):
         loop_id = self.waiting_for_a_change(n=1, k=1)
         self.assertEqual(self.propose(loop_id).status_code, 201)

@@ -686,10 +686,12 @@ def _existing_experiment(loop: dict, body: models.ProposeExperiment, override: d
     existing = next((item for item in loop["experiments"] if item["number"] == body.experiment), None)
     if existing and (existing.get("proposed_edit") or existing["override"]) != override:
         raise HTTPException(409, "This Experiment number already has a different change.")
-    if existing and body.base_experiment is not None and (
-        body.base_experiment != existing.get("base_experiment") or body.base_rationale != existing.get("base_rationale")
-    ):
-        raise HTTPException(409, "This Experiment number already has a different base selection.")
+    if existing and body.base_experiment is not None:
+        stored_rationale = existing.get("base_rationale")
+        if body.base_experiment != existing.get("base_experiment") or (
+            stored_rationale is not None and body.base_rationale != stored_rationale
+        ):
+            raise HTTPException(409, "This Experiment number already has a different base selection.")
     return existing
 
 

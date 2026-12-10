@@ -633,7 +633,8 @@ The MCP Run evidence tool defaults to failures. Choose `replays=all` to browse p
 and failing Replays. Every response includes the Run-wide `failed_count`.
 The proposer can submit an eligible Experiment number and rationale with its edited prompt
 or model. Evalve records the selection on the new Experiment. Without an explicit selection,
-the API uses its recommended base. Related edits can span sections when they serve one
+the API uses its recommended base. A retry can name that same base and receives the
+original acceptance. Related edits can span sections when they serve one
 behavioral goal and preserve unrelated instructions.
 
 ## Judge usage reporting
