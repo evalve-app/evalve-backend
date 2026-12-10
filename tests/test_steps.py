@@ -1910,7 +1910,7 @@ class RunJudgeCostTest(unittest.TestCase):
                                            ({"judge_estimate_usd": "0.05"}, Decimal("0.10"), [])):
             with self.subTest(config=config):
                 self.assertEqual(_run_judge_cost(evidence, state | {"config": config}, reports, {task_id: 3}),
-                                 (Decimal("0.13"), estimated, unknown, ["judge@1"], {UUID(task_id)}, False))
+                                 (Decimal("0.13"), estimated, unknown, ["judge@1"], {UUID(task_id)}, bool(unknown)))
         # A reported but unpriceable final attempt needs one estimate, just like an absent final report.
         state["config"] = {"judge_estimate_usd": "0.05"}
         reports[task_id, 3] = unpriced
@@ -1964,6 +1964,26 @@ class ModelSpendTest(StepsTest):
         self.assertEqual(Decimal(run["recorded_cost_usd"]), Decimal("0.04") + metered)
         self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.04") + metered + estimated)
         self.assertEqual(Decimal(detail["spend"]["judge_recorded_usd"]), metered)
+
+    def test_an_entirely_unpriced_report_uses_the_run_estimate_for_the_budget(self):
+        loop_id = self.started(n=2, k=1, budget_usd="0.15", control_estimate_usd="0.10")
+        self.finish("fail", cost="0.005")
+        verdict = next(iter(self.kitaru.evaluations.values()))
+        task_id = uuid4()
+        verdict["task_id"] = str(task_id)
+        self.kitaru.tasks[str(task_id)] = {"id": str(task_id), "kind": "evaluator", "attempt": 1}
+        self.store.record_judge_usage(task_id, 1, [{
+            "call_id": "unpriced", "provider": "openai", "model": "unknown-model",
+            "input_tokens": 1000, "output_tokens": 100,
+        }])
+        detail = self.status(loop_id)
+        result = detail["experiments"][0]["runs"][0]["result"]
+        self.assertEqual(result["outcome"], "complete")
+        self.assertEqual(result["judge_cost_unknown"], ["policy@1"])
+        self.assertTrue(result["cost_incomplete"])
+        self.assertEqual(Decimal(detail["spend"]["accounted_usd"]), Decimal("0.10"))
+        self.assertEqual(detail["outcome"], "budget_reached")
+        self.assertEqual(detail["runs"]["used"], 1)
 
     def test_mixed_price_judge_reports_keep_known_spend_and_only_add_the_estimate_gap(self):
         for with_verdict, estimate, top_up in ((True, "0.03", "0"), (False, "0.18", "0.05"),

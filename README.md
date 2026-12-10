@@ -668,8 +668,8 @@ that was skipped during scoring, or with no verdict on an incomplete Run. Evalve
 reported attempts it cannot price when Kitaru identifies the evaluator and Replay. For a report
 with both priced and unpriced calls, Evalve keeps the priced subtotal and adds only the amount
 needed to reach the whole-attempt estimate, if higher. It marks the Run cost incomplete because
-the exact total is unknown. If it cannot price or estimate an unmatched report, Evalve uses the
-conservative Run charge. It also estimates a final attempt that wrote a verdict without a report. A temporary failure reading evaluator task history returns 503. The next poll retries
+the exact total is unknown. If a reported attempt has neither a price nor a usable estimate, the Run cost is
+incomplete and the conservative Run charge applies. It also estimates a final attempt that wrote a verdict without a report. A temporary failure reading evaluator task history returns 503. The next poll retries
 collection before another Run can start. If Kitaru refuses the lookup or returns unusable task
 data, Evalve scores the Run with the available Judge estimate or the conservative Run charge. The next-Run forecast uses the largest
 applicable estimate or collected cost.

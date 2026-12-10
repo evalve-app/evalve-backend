@@ -138,6 +138,7 @@ def _run_judge_cost(
         cost = _estimate_judge(evidence.sessions.get(session_id, {}), state, spec, usage_reported=bool(task_reports))
         if cost is None:
             unknown.add(ref)
+            incomplete |= bool(task_reports)
         else:
             # The fallback is for a whole attempt. Add only the part above the known subtotal.
             estimated += sum(max(Decimal(0), cost - subtotal) for subtotal in attempts_to_estimate.values())
