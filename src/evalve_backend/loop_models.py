@@ -325,6 +325,7 @@ class ExperimentSummary(BaseModel):
     )
     base_rationale: str | None = Field(default=None, description="Why the proposer chose this base.")
     override: dict[ChangeType, str] = Field(description="The prompt and model override sent to Kitaru.")
+    system_prompt_omitted: bool = Field(default=False, description="Compact status omitted the system prompt from override.")
     proposed_edit: dict[ChangeType, str] | None = Field(
         default=None, description="The single prompt or model edit proposed for this Experiment. Null for Control or legacy Experiments.",
     )
@@ -405,6 +406,7 @@ class BestExperiment(BaseModel):
     experiment: int
     experiment_id: str | None
     override: dict[ChangeType, str]
+    system_prompt_omitted: bool = Field(default=False, description="Compact status omitted the system prompt from override.")
     change: str
     mean: Decimal = Field(description=(
         "The mean pass^k over each complete Run of the Experiment, its confirmation Runs too, before target-comparison rounding."

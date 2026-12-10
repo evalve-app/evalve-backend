@@ -252,6 +252,12 @@
             "description": "The complete Runs behind `mean`.",
             "title": "Runs",
             "type": "integer"
+          },
+          "system_prompt_omitted": {
+            "default": false,
+            "description": "Compact status omitted the system prompt from override.",
+            "title": "System Prompt Omitted",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1195,6 +1201,12 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "system_prompt_omitted": {
+            "default": false,
+            "description": "Compact status omitted the system prompt from override.",
+            "title": "System Prompt Omitted",
+            "type": "boolean"
           },
           "worse_sessions": {
             "anyOf": [

@@ -337,6 +337,8 @@ def build_server(backend: Backend) -> FastMCP:
 
     @tool(
         "Read one Loop: the status, the outcome, the next action and each Experiment with its Kitaru experiment id. "
+        "When best_experiment or an Experiment has system_prompt_omitted, use evalve_loop_experiment_prompt "
+        "to fetch its exact prompt. The Best Experiment number is best_experiment.experiment. "
         "When the next action is `needs_change`, use `needs.experiment` for the proposal. "
         "`needs.base_experiment` is the recommended base. Its exact prompt is included when it fits. "
         "`needs.idle_deadline` is the wait deadline. "

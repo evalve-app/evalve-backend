@@ -1587,9 +1587,19 @@ class LoopResultTest(StepsTest):
                          ("max_experiments", None, False))
         best = {"experiment": 1, "experiment_id": detail["experiments"][1]["experiment_id"],
                 "override": {"system_prompt": CHANGE["system_prompt"], "model": CONTROL_MODEL}, "change": CHANGE["change"],
-                "mean": "0.6666666666666666666666666667", "runs": 3, "control_mean": "0.5000", "control_runs": 3}
+                "mean": "0.6666666666666666666666666667", "runs": 3, "control_mean": "0.5000", "control_runs": 3,
+                "system_prompt_omitted": False}
         self.assertEqual(detail["best_experiment"], best)
         self.assertEqual(self.report(loop_id)["best_experiment"], best)
+        path = f"{LOOPS}/{loop_id}"
+        compact = self.api.get(path, headers=OWNER, params={"compact": True}).json()
+        self.assertEqual(compact["best_experiment"], best | {
+            "override": {"model": CONTROL_MODEL}, "system_prompt_omitted": True,
+        })
+        self.assertTrue(compact["experiments"][1]["system_prompt_omitted"])
+        self.assertFalse(compact["experiments"][0]["system_prompt_omitted"])
+        prompt = self.api.get(f"{path}/experiments/1/prompt", headers=OWNER).json()
+        self.assertEqual(prompt["system_prompt"], CHANGE["system_prompt"])
         item = self.list_item()
         self.assertEqual((item["control_mean"], item["winner_mean"]), ("0.5000", None))
 

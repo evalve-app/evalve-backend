@@ -477,12 +477,14 @@ async def _detail(
         if loop["outcome"] != "passed" or not config.get("draft_pr"):
             setup = {key: value for key, value in setup.items() if key != "control_prompt"}
         for experiment in experiments:
+            experiment["system_prompt_omitted"] = "system_prompt" in experiment["override"]
             experiment["override"] = _model_only(experiment["override"])
             if (edit := experiment.get("proposed_edit")) is not None:
                 experiment["proposed_system_prompt_omitted"] = "system_prompt" in edit
                 experiment["proposed_edit"] = _model_only(edit)
-        if best["best_experiment"] is not None:
-            best["best_experiment"]["override"] = _model_only(best["best_experiment"]["override"])
+        if (best_experiment := best["best_experiment"]) is not None:
+            best_experiment["system_prompt_omitted"] = "system_prompt" in best_experiment["override"]
+            best_experiment["override"] = _model_only(best_experiment["override"])
         if needs is not None:
             _compact_prompts(needs)
     totals = _totals(loop)
