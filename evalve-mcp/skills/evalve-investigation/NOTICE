@@ -1,1 +1,1 @@
-This skill incorporates Kitaru investigation instructions by ZenML GmbH (https://github.com/zenml-io/kitaru), distributed under Apache-2.0. Evalve modified the skill name and evaluator usage-reporting guidance.
+This skill delegates to the separately installed Kitaru investigation skill by ZenML GmbH (https://github.com/zenml-io/kitaru).

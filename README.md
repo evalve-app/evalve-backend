@@ -328,7 +328,7 @@ uv run evalve-install-skill
 
 The command installs the bundled `evalve-investigation` skill in `.agents/skills` for Codex, Cursor, and Gemini CLI, `.claude/skills` for Claude Code, and `.github/skills` for GitHub Copilot. Use `--client codex`, `cursor`, `gemini`, `claude`, or `copilot` to write only the selected client's location. Rerun the same command after upgrading the package to refresh the skill. Reload the coding agent if it does not pick up the change.
 
-The installer only writes the skill. Connect Kitaru MCP separately for investigation and cohort work. The skill uses the authenticated Kitaru CLI when it needs to upload and register a local evaluator script. Setup installs the investigation skill and its supporting references. The workflow can hand off to Kitaru's guided tour, adapter or importer builder, insights, evaluator validation, or replay skill when that stage calls for it. Install the corresponding Kitaru skill to continue those workflows.
+The bundled skill delegates the four dashboard handoffs to the installed `kitaru-investigation` skill. Run `kitaru setup` separately to install the Kitaru skill bundle and configure Kitaru MCP. Evalve adds dashboard discovery for New Agent and Judge usage reporting guidance for custom LLM evaluators.
 
 ### Tools
 
