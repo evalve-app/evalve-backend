@@ -35,8 +35,10 @@ skill bundle with `kitaru setup` and reload their coding agent.
 
 ## User-facing wording
 
-Use Evalve as the product name in user-facing workflow messages. For a
-chat-only brief, say “This summary stays in this chat.” For investigation
+Use Evalve as the product name in user-facing workflow messages. Replace both
+of the delegated skill's chat-only notices: start the context brief with
+“This brief stays in this chat.”, and at the review handoff say “The context
+brief above stays in this chat.” For investigation
 approval, say “Create this investigation in Evalve? This will save the worklist
 on the server for review.” Use “on the server” in that approval sentence.
 Preserve the delegated skill's approval steps and explain the remote write
@@ -51,8 +53,19 @@ For a new or existing investigation, override the delegated frontend review
 destination and link wording. Use the Evalve dashboard origin supplied in the
 handoff, the investigation record's exact agent ID, and its exact investigation
 ID. If the handoff identifies an agent, verify that it matches the record.
-Return one link labeled **Preview review in Evalve** to
+The link goes to
 `<origin>/agents/<agent ID>/investigations/<investigation ID>/review`.
+
+In the delegated three-paragraph review handoff, make two changes and keep
+everything else:
+
+- Replace the link line with **Open this review now:** [Preview review in Evalve](URL).
+- In the second paragraph, replace “The context brief above remains
+  chat-only.” with “The context brief above stays in this chat.”
+
+Keep the rest of the second paragraph, which explains the text box, verdict,
+and annotation, and the third paragraph, which asks the user to return when
+ready.
 
 Keep the delegated approval, pause, and re-read of saved answers and verdicts.
 If the dashboard origin or either ID is unavailable, ask for the missing
