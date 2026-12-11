@@ -12,7 +12,7 @@ from evalve_backend import loop_rules
 from evalve_backend.store import (
     CATALOG_ATTEMPT_PRUNE_BATCH, CATALOG_ATTEMPT_RETENTION,
     REPLAY_CHUNK_CHARACTERS, LIVE_TASK_STATES, LoopStart, RunPlan, RunWorker, StartResult, Store, PollResult, dump_store_json, run_is_open,
-    judge_calls_for_pricing, task_accepts,
+    judge_calls_for_pricing, open_run_provisional, task_accepts,
     validate_task_end, validate_transition,
 )
 
@@ -154,7 +154,7 @@ class MemoryStore(Store):
             "number": number, "estimated_cost_usd": plan.estimated_cost_usd,
             "cohort_version_id": plan.cohort_version_id, "agent_version_id": plan.agent_version_id,
             "submit_started_at": plan.submit_started_at, "start_sent_at": None, "run_id": None,
-            "result": None, "evidence": None, "collected_at": None, "deadline_at": None, "loop_task_start_attempt": None, "interruption_reason": None,
+            "result": None, "evidence": None, "provisional": None, "collected_at": None, "deadline_at": None, "loop_task_start_attempt": None, "interruption_reason": None,
         }
 
     def _owned_loop(self, owner, loop_id):
@@ -179,6 +179,7 @@ class MemoryStore(Store):
             for experiment in loop["experiments"]:
                 for run in experiment["runs"]:
                     del run["evidence"]
+                    run["provisional"] = open_run_provisional(run, loop["status"])
         return loop
 
     def list_loops(self, owner, *, status=None, agent_id=None, limit=50, before=None):
@@ -195,7 +196,10 @@ class MemoryStore(Store):
         loop = self._loops.get(loop_id) if owner is None else self._owned_loop(owner, loop_id)
         parent = self._find_experiment(loop, experiment)
         saved = self._find_run(parent, run)
-        return deepcopy(saved) | {"loop_id": loop_id, "experiment_number": experiment} if saved else None
+        if saved is None:
+            return None
+        return deepcopy(saved) | {"loop_id": loop_id, "experiment_number": experiment,
+                                  "provisional": open_run_provisional(saved, loop["status"])}
 
     def get_replay_chunk(self, key, offset):
         with self._replay_chunk_lock:
@@ -300,6 +304,13 @@ class MemoryStore(Store):
         saved["run_id"] = kitaru_id
         return True
 
+    def record_provisional(self, owner, loop_id, experiment, run, sessions):
+        saved = self._find_run(self._find_experiment(self._running_loop(owner, loop_id), experiment), run)
+        if saved is None or saved["result"] is not None:
+            return False
+        saved["provisional"] = json.loads(dump_store_json(sessions))
+        return True
+
     def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change, unused_evaluators=(),
                     remove_unused=False, experiment_state="running", control_resolution=None):
         loop = self._running_loop(owner, loop_id)
@@ -311,7 +322,7 @@ class MemoryStore(Store):
         evidence = summary.pop("rows")
         if control_resolution:
             loop["preflight"].update(control_resolution)
-        saved.update(result=summary, evidence=evidence, collected_at=collected_at)
+        saved.update(result=summary, evidence=evidence, provisional=None, collected_at=collected_at)
         for worker in self._workers.get((loop_id, experiment, run), []):
             worker["worker_token"] = None
         loop.update(waiting_since=collected_at if needs_change else None, updated_at=datetime.now(timezone.utc))
@@ -335,6 +346,9 @@ class MemoryStore(Store):
             return False
         loop.update(status=to_status, outcome=outcome, reason=reason, waiting_since=None,
                     pending_change=None, updated_at=datetime.now(timezone.utc))
+        for experiment in loop["experiments"]:
+            for run in experiment["runs"]:
+                run["provisional"] = None
         for (worker_loop, _experiment, _run), workers in self._workers.items():
             if worker_loop == loop_id:
                 for worker in workers:
@@ -391,6 +405,12 @@ class MemoryStore(Store):
                 worker.update(worker_deleted_at=deleted_at, worker_token=None)
                 return True
         return False
+
+    def leave_provisional(self, loop_id, sessions):
+        """Put the value on each Run of the Loop, as a write that does not know the rule of the column."""
+        for experiment in self._loops[loop_id]["experiments"]:
+            for run in experiment["runs"]:
+                run["provisional"] = deepcopy(sessions)
 
     def seed_assignments(self, loop_id, experiment, run, deadline, workers):
         """Test setup only: a deadline and workers that `add_run_worker` does not permit, for example a worker with no token."""

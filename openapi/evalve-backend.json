@@ -3169,6 +3169,41 @@
         "title": "ProposeExperiment",
         "type": "object"
       },
+      "ProvisionalSession": {
+        "description": "The Provisional result of one session in the open Run (ADR 0014). It can change when the Run is\ncollected, and it decides nothing.",
+        "properties": {
+          "evaluations": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RunEvaluation"
+            },
+            "description": "Each evaluator by its `name@version`.",
+            "title": "Evaluations",
+            "type": "object"
+          },
+          "result": {
+            "description": "By the rules of a collected Run: `pass` when each evaluation that counts is a pass, else `fail`. `not_counted` when no evaluation counts.",
+            "enum": [
+              "pass",
+              "fail",
+              "not_counted",
+              "unscored"
+            ],
+            "title": "Result",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "result",
+          "evaluations"
+        ],
+        "title": "ProvisionalSession",
+        "type": "object"
+      },
       "PushCredential": {
         "description": "What `docker login` needs to push to the one agent image repository.",
         "properties": {
@@ -3523,6 +3558,21 @@
             "description": "Replay at this page's offset that must be read through the Replay chunk route.",
             "title": "Oversized Replay Id"
           },
+          "provisional": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProvisionalSession"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Provisional results of the open Run, in cohort order: one entry for each session that the collect of the Run would score with what Kitaru has now. They are not final and decide nothing. A status call of the Loop owner reads them again; each other call gets the stored value. Null for a Run with a result, for an open Run before the first read, and for each Run of an ended Loop.",
+            "title": "Provisional"
+          },
           "result": {
             "anyOf": [
               {
@@ -3559,6 +3609,7 @@
           "submit_started_at",
           "collected_at",
           "result",
+          "provisional",
           "loop_id",
           "experiment_number",
           "evidence",
@@ -3825,6 +3876,21 @@
             "title": "Number",
             "type": "integer"
           },
+          "provisional": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProvisionalSession"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Provisional results of the open Run, in cohort order: one entry for each session that the collect of the Run would score with what Kitaru has now. They are not final and decide nothing. A status call of the Loop owner reads them again; each other call gets the stored value. Null for a Run with a result, for an open Run before the first read, and for each Run of an ended Loop.",
+            "title": "Provisional"
+          },
           "result": {
             "anyOf": [
               {
@@ -3860,7 +3926,8 @@
           "estimated_cost_usd",
           "submit_started_at",
           "collected_at",
-          "result"
+          "result",
+          "provisional"
         ],
         "title": "RunSummary",
         "type": "object"

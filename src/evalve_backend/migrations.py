@@ -238,6 +238,11 @@ MIGRATIONS = (
     (15, """
         ALTER TABLE replay_chunks ADD COLUMN layout_hash text;
     """),
+    # A Run that is not collected keeps its Provisional results here (ADR 0014), so that a call
+    # that reads nothing from Kitaru can return them. The column is NULL for each other Run.
+    (16, """
+        ALTER TABLE runs ADD COLUMN provisional jsonb;
+    """),
 )
 
 

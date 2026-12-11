@@ -161,6 +161,24 @@ target is out of reach. An incomplete Run gets a retry and is not one of the `n`
   (`consistent_pass`, `inconsistent` or `consistent_fail`). `mean`, `pass_k` and `group` are null until
   the Experiment has its `n` complete Runs. The collect of the Run that changes the state stores the
   state in the same write as the result.
+- **The open Run in the status has Provisional results** (ADR 0014). The open Run is the Run of a
+  running Loop that has no result. Its `provisional` is a list in cohort order with `session_id`,
+  `result` and `evaluations` for each session that the collect of the Run would score with what Kitaru
+  has now: the session has one Replay, the Replay is `completed`, its result session is `completed`
+  with no error, and each evaluator has a result for it. Each other session is not in the list. The
+  rules for an N/A and for a result that counts are the rules of a collected Run. A Provisional result
+  is not final: the collect of the Run can give the session a different result. It decides nothing: it
+  changes no mean, no group, no Experiment state, no spend and no `next`. While Kitaru has the Run and
+  the Run is not terminal there, each status call of the Loop owner reads the Replays, the evaluations
+  and the result sessions of the Run from Kitaru (three list calls) and stores the list. When that read
+  fails, the call still answers, with the list that is stored, and the backend logs the warning "Could
+  not read the Provisional results of Loop …" with the kind of the error. A call of an account that is
+  not the Loop owner reads nothing from Kitaru and gets the stored list, which can be old.
+  `provisional` is `null` for an open Run before the first read, for a Run with a result, and for each
+  Run of an ended Loop. Each read applies this rule, and not only the writes: a backend from before
+  migration 16 does not clear the column, so after a return to such a backend the database can hold a
+  value for a Run that is not open, and no read gives it. The reply of
+  `GET /v1/loops/{loop_id}/experiments/{experiment}/runs/{run}` has the same field.
 
 ### Confirmation before a pass
 

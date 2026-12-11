@@ -339,6 +339,8 @@ class ToolsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(words, tools["evalve_loop_status"].description)
 
         status = tools["evalve_loop_status"].description
+        # sc-730: the status tells the coding agent that the `provisional` of the open Run decides nothing.
+        self.assertIn("Provisional results are not final and decide nothing.", status)
         for words in (
             "Kitaru experiment id", "idle_deadline", "winner", "record a finished Run",
             "start the next Run", "best_experiment", "no_experiment_did_better", "worse_sessions",

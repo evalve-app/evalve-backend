@@ -754,6 +754,22 @@ def run_sessions(state: dict, number: int, result: dict) -> list[dict]:
     return sessions
 
 
+def provisional_sessions(state: dict, run: dict, replays: list[dict], evaluations: list[dict],
+                         sessions: dict[str, dict]) -> list[dict]:
+    """The Provisional result of each session that the open Run has scored, in cohort order (ADR 0014).
+
+    `run`, `replays`, `evaluations` and `sessions` are what Kitaru has now for the run, which is the last
+    Run of the last Experiment of `state`. A session is in the list only when the collect of the Run would
+    score it with that, so `score_run` and `run_sessions` decide here as they do for a collected Run: the
+    rules for an N/A and for a result that counts are not written a second time. The cost sums of
+    `score_run` are not used, because a Provisional result decides nothing.
+    """
+    number = state["experiments"][-1]["number"]
+    scored = run_sessions(state, number, score_run(state, run, replays, evaluations, sessions))
+    return [{"session_id": session["session_id"], "result": session["result"], "evaluations": session["evaluations"]}
+            for session in scored if session["result"] != "unscored"]
+
+
 def decided_run(state: dict, number: int, run: dict) -> dict:
     """One collected Run of Experiment `number` as the Control Experiment decides it now: one decision for each
     session of the cohort (`run_sessions`) gives the result of each session, the counts `passed`, `failed`
