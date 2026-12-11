@@ -13,7 +13,7 @@ from evalve_mcp.install_skill import install, main
 class InstallSkillTest(unittest.TestCase):
     def test_existing_project_can_install_and_upgrade_without_changing_mcp_configuration(self):
         with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
+            root = Path(scratch).resolve()
             bundle = root / "bundle"
             source = bundle / "skills" / "evalve-investigation" / "SKILL.md"
             source.parent.mkdir(parents=True)
@@ -39,7 +39,7 @@ class InstallSkillTest(unittest.TestCase):
 
     def test_upgrade_removes_references_the_bundle_no_longer_has(self):
         with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
+            root = Path(scratch).resolve()
             bundle = root / "bundle"
             source = bundle / "skills/evalve-investigation/SKILL.md"
             (source.parent / "references").mkdir(parents=True)
@@ -58,7 +58,7 @@ class InstallSkillTest(unittest.TestCase):
 
     def test_installed_files_are_readable_like_any_new_file(self):
         with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
+            root = Path(scratch).resolve()
             bundle = root / "bundle"
             source = bundle / "skills/evalve-investigation/SKILL.md"
             (source.parent / "references").mkdir(parents=True)
@@ -75,7 +75,7 @@ class InstallSkillTest(unittest.TestCase):
 
     def test_install_refuses_a_skill_file_symlink(self):
         with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
+            root = Path(scratch).resolve()
             bundle = root / "bundle"
             source = bundle / "skills/evalve-investigation/SKILL.md"
             source.parent.mkdir(parents=True)
@@ -92,7 +92,7 @@ class InstallSkillTest(unittest.TestCase):
 
     def test_default_command_installs_once_in_each_supported_location(self):
         with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
+            root = Path(scratch).resolve()
             bundle = root / "bundle"
             source = bundle / "skills/evalve-investigation/SKILL.md"
             source.parent.mkdir(parents=True)
