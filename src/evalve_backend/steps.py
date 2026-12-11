@@ -5,6 +5,9 @@ does at most one step with the caller's credential, and writes each fact to the 
 call that depends on it. The rules come from `loop_rules`; this module applies them.
 
 A drive (`advance`) starts a Run. A refresh records a finished Run or an end state and starts no Run.
+While Kitaru has the open Run and the Run is not terminal there, each of the two reads the Provisional
+results of the Run from Kitaru and stores them (ADR 0014). They decide nothing, and an error of that
+read does not fail the call.
 
 With the executor `fargate`, a Loop task runs the Runs. The Loop steps get the executor from `create_app`;
 the story sc-283 gives them the setting `EVALVE_EXECUTOR`. A drive registers one Kitaru worker for
@@ -274,7 +277,8 @@ class _Step:
             await self.submit(number)
 
     async def refresh(self) -> None:
-        """Record a finished Run and apply an end state. It starts no Run."""
+        """Record a finished Run and apply an end state. It starts no Run. For a Run that is not finished,
+        it stores the Provisional results."""
         if self.loop_task_workers and await self.load():
             run = self.loop["experiments"][-1]["runs"][-1]
             if run.get("interruption_reason"):
@@ -535,7 +539,8 @@ class _Step:
     # Collecting a finished Run.
 
     async def collect(self) -> bool:
-        """Score the Run in flight if it ended, or if its deadline is past. False while it is still open.
+        """Score the Run in flight if it ended, or if its deadline is past. False while it is still open:
+        then the call only reads and stores the Provisional results of the Run (`read_provisional`).
 
         The order matters: recover model costs, score, do the `worker_id` check, store the result and erase the worker
         tokens, then delete the workers. Kitaru sets the `worker_id` of a task to null when its worker
@@ -551,6 +556,7 @@ class _Step:
             stopped_at_deadline = False
             if kitaru_run["status"] not in TERMINAL_RUN_STATUSES:
                 if interruption is None and not self.past_deadline(run):
+                    await self.read_provisional(experiment, run, state, kitaru_run)
                     return False
                 # A pending task has no timeout in Kitaru, so only the backend ends such a Run.
                 try:
@@ -654,6 +660,23 @@ class _Step:
                                remove_unused=loop_rules.leaves_settings(next_action),
                                experiment_state=loop_rules.experiment_state(self.config, after, experiment["number"]),
                                control_resolution=control_resolution)
+
+    async def read_provisional(self, experiment: dict, run: dict, state: dict, kitaru_run: dict) -> None:
+        """Read what Kitaru has now for the open Run, and store its Provisional results (ADR 0014).
+
+        An error of the read or of the rules never fails the call: nothing is written, so the stored value
+        stays. No cost fill-in and no `worker_id` check run here, because a Provisional result decides nothing.
+        """
+        try:
+            evidence = await self.executor.fetch_results(run["run_id"])
+            sessions = loop_rules.provisional_sessions(state, kitaru_run, evidence.replays, evidence.evaluations,
+                                                       evidence.sessions)
+        except Exception as error:
+            # Only the type of the error: its text can repeat what Kitaru returned.
+            logger.warning("Could not read the Provisional results of Loop %s (%s).", self.loop_id, type(error).__name__)
+            return
+        await to_thread(self.store.record_provisional, self.owner, self.loop_id, experiment["number"], run["number"],
+                        sessions)
 
     async def control_baseline(self, experiment: dict, result: dict) -> dict:
         rows = list(result["rows"])

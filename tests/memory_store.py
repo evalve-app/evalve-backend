@@ -154,7 +154,7 @@ class MemoryStore(Store):
             "number": number, "estimated_cost_usd": plan.estimated_cost_usd,
             "cohort_version_id": plan.cohort_version_id, "agent_version_id": plan.agent_version_id,
             "submit_started_at": plan.submit_started_at, "start_sent_at": None, "run_id": None,
-            "result": None, "evidence": None, "collected_at": None, "deadline_at": None, "loop_task_start_attempt": None, "interruption_reason": None,
+            "result": None, "evidence": None, "provisional": None, "collected_at": None, "deadline_at": None, "loop_task_start_attempt": None, "interruption_reason": None,
         }
 
     def _owned_loop(self, owner, loop_id):
@@ -300,6 +300,13 @@ class MemoryStore(Store):
         saved["run_id"] = kitaru_id
         return True
 
+    def record_provisional(self, owner, loop_id, experiment, run, sessions):
+        saved = self._find_run(self._find_experiment(self._running_loop(owner, loop_id), experiment), run)
+        if saved is None or saved["result"] is not None:
+            return False
+        saved["provisional"] = json.loads(dump_store_json(sessions))
+        return True
+
     def collect_run(self, owner, loop_id, experiment, run, result, collected_at, *, needs_change, unused_evaluators=(),
                     remove_unused=False, experiment_state="running", control_resolution=None):
         loop = self._running_loop(owner, loop_id)
@@ -311,7 +318,7 @@ class MemoryStore(Store):
         evidence = summary.pop("rows")
         if control_resolution:
             loop["preflight"].update(control_resolution)
-        saved.update(result=summary, evidence=evidence, collected_at=collected_at)
+        saved.update(result=summary, evidence=evidence, provisional=None, collected_at=collected_at)
         for worker in self._workers.get((loop_id, experiment, run), []):
             worker["worker_token"] = None
         loop.update(waiting_since=collected_at if needs_change else None, updated_at=datetime.now(timezone.utc))
@@ -335,6 +342,9 @@ class MemoryStore(Store):
             return False
         loop.update(status=to_status, outcome=outcome, reason=reason, waiting_since=None,
                     pending_change=None, updated_at=datetime.now(timezone.utc))
+        for experiment in loop["experiments"]:
+            for run in experiment["runs"]:
+                run["provisional"] = None
         for (worker_loop, _experiment, _run), workers in self._workers.items():
             if worker_loop == loop_id:
                 for worker in workers:

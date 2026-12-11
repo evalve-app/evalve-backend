@@ -191,6 +191,15 @@ class Store(Protocol):
         """Pin the initial Loop-task attempt of a Run once, before its first submit."""
         ...
 
+    def record_provisional(self, owner: str, loop_id: str, experiment: int, run: int, sessions: list[dict]) -> bool:
+        """Store the Provisional results of the open Run (`loop_rules.provisional_sessions`).
+
+        False, with no change, when the Run has a result or when its Loop is not running: a collected Run
+        and a Run of an ended Loop have no Provisional results (ADR 0014 points 13 and 14). The write does
+        not change `updated_at` of the Loop, because a Provisional result decides nothing.
+        """
+        ...
+
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
                     collected_at: datetime, *, needs_change: bool, unused_evaluators: list[dict] = (),
                     remove_unused: bool = False, experiment_state: str = "running",
@@ -618,8 +627,8 @@ class PostgresStore:
             by_loop[loop_id]["experiments"].append(experiment)
         for run in connection.execute("""
             SELECT loop_id, experiment_number, number, estimated_cost_usd, cohort_version_id,
-                   agent_version_id, submit_started_at, start_sent_at, run_id, result, collected_at, deadline_at,
-                   loop_task_start_attempt, interruption_reason
+                   agent_version_id, submit_started_at, start_sent_at, run_id, result, provisional, collected_at,
+                   deadline_at, loop_task_start_attempt, interruption_reason
             FROM runs WHERE loop_id = ANY(%s) ORDER BY loop_id, experiment_number, number
         """, (ids,)):
             experiments[run.pop("loop_id"), run.pop("experiment_number")]["runs"].append(run)
@@ -817,6 +826,16 @@ class PostgresStore:
                 raise
             return False
 
+    def record_provisional(self, owner: str, loop_id: str, experiment: int, run: int, sessions: list[dict]) -> bool:
+        with self._connect() as connection:
+            # The lock is on a Loop that is running, so the end of the Loop cannot clear the value before this write.
+            if _lock_running_loop(connection, owner, loop_id) is None:
+                return False
+            return connection.execute("""
+                UPDATE runs SET provisional = %s
+                WHERE loop_id = %s AND experiment_number = %s AND number = %s AND result IS NULL
+            """, (_jsonb(sessions), loop_id, experiment, run)).rowcount == 1
+
     def collect_run(self, owner: str, loop_id: str, experiment: int, run: int, result: dict,
                     collected_at: datetime, *, needs_change: bool, unused_evaluators: list[dict] = (),
                     remove_unused: bool = False, experiment_state: str = "running",
@@ -827,7 +846,7 @@ class PostgresStore:
             summary = dict(result)
             evidence = summary.pop("rows")
             updated = connection.execute("""
-                UPDATE runs SET result = %s, evidence = %s, collected_at = %s
+                UPDATE runs SET result = %s, evidence = %s, collected_at = %s, provisional = NULL
                 WHERE loop_id = %s AND experiment_number = %s AND number = %s
                   AND run_id = %s AND collected_at IS NULL
             """, (_jsonb(summary), _jsonb(evidence), collected_at, loop_id, experiment, run, summary["run_id"])
@@ -863,6 +882,8 @@ class PostgresStore:
             if ended:
                 # No Run of an ended Loop is open, so no Loop task needs a token.
                 connection.execute("UPDATE run_workers SET worker_token = NULL WHERE loop_id = %s", (loop_id,))
+                # A Run of an ended Loop gets no result, so its Provisional results would never be replaced.
+                connection.execute("UPDATE runs SET provisional = NULL WHERE loop_id = %s", (loop_id,))
             return ended
 
     def add_run_worker(self, owner: str, loop_id: str, experiment: int, run: int, worker: RunWorker) -> bool:

@@ -353,6 +353,7 @@ def build_server(backend: Backend) -> FastMCP:
         "mean over all of its complete Runs, when it is higher than the mean of the Control Experiment; else "
         "`no_experiment_did_better` is true. Each Experiment lists its `worse_sessions` and the cost of each "
         "session next to its cost in the Control Experiment, and each Run gives the result of each session. "
+        "Provisional results are not final and decide nothing. "
         "Tell the Teammate about observed regressions alongside aggregate improvement, even when an "
         "Experiment becomes the base or meets the target. The backend's mean still decides; do not add "
         "a requirement that every session improve. The first content block is the JSON. A version warning, "

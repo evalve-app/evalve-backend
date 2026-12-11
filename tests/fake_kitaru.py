@@ -15,6 +15,9 @@ removes it from its tasks.
 
 As in Kitaru, an evaluator writes one evaluation row for each named result, and `passed` is optional:
 a result can have no verdict. An evaluator task that fails writes no row, and its replay settles failed.
+
+As in Kitaru (the check sc-728), the lists of a run that is still running have each replay, result
+session and evaluation that exists then. `add_replay` makes one of them.
 """
 
 from __future__ import annotations
@@ -194,7 +197,12 @@ class FakeKitaru:
         # A run that someone started outside the backend has no job here, and gets no task.
         jobs = [job_id for job_id, job in self.jobs.items() if job["experiment_run_id"] == run_id]
         worker_of = {worker["scope"].get("job_id"): worker_id for worker_id, worker in self.workers.items()}
+        replayed = {replay["baseline_session_id"] for replay in self.replays.values()
+                    if replay["experiment_run_id"] == run_id}
         for index, baseline_id in enumerate(self.members):
+            if baseline_id in replayed:
+                # `add_replay` already made the replay of this member, so the run ends with it.
+                continue
             job_id = jobs[index] if index < len(jobs) else None
             has_result = not (outcome == "incomplete" and index == 1)
             if job_id is not None:
@@ -217,17 +225,41 @@ class FakeKitaru:
             }]
             for spec in experiment["evaluators"]:
                 written = (results or {}).get((index, spec["evaluator"]), [not (outcome == "fail" and index == 0)])
-                for number, passed in enumerate(written, 1):
-                    evaluation_id = self._new_id("evaluation")
-                    self.evaluations[evaluation_id] = {
-                        "id": evaluation_id, "name": f"{spec['evaluator']}-{number}", "session_id": result_id,
-                        "experiment_run_id": run_id, "evaluator_version_id": self._evaluator_version_id(spec),
-                        "evaluator_params": spec.get("params") or {}, "passed": passed, "explanation": "checked",
-                    }
+                self._write_results(run_id, result_id, spec, written)
                 if not written:
                     self.replays[replay_id] |= {"status": "failed", "error": "An evaluator task failed."}
                 if job_id is not None:
                     self.add_task(job_id, "evaluator", "completed" if written else "failed", worker_of.get(job_id))
+
+    def add_replay(self, run_id: str, index: int, *, status: str = "completed", session_error: str | None = None,
+                   results: dict[str, list[bool | None]] | None = None) -> str:
+        """One replay of a run that is still running, with its result session. Returns the ID of the replay.
+
+        `index` is the place of the member in the cohort. `results` is what an evaluator writes for the
+        member: `{"tone": [None]}` is one result with no verdict, and an empty list is no result yet. Each
+        other evaluator writes one pass. A second call for the same member makes a second replay of it.
+        """
+        replay_id, result_id = self._new_id("replay"), self._new_id("session")
+        self.replays[replay_id] = {
+            "id": replay_id, "experiment_run_id": run_id, "baseline_session_id": self.members[index],
+            "result_session_id": result_id, "status": status, "error": None,
+        }
+        self.sessions[result_id] = {
+            "id": result_id, "status": "completed", "error": session_error, "cost": "0.04",
+            "outputs": f"reply {index}", "experiment_run_id": run_id, "cohort_version_ids": [],
+        }
+        for spec in self.experiments[self.runs[run_id]["experiment_id"]]["evaluators"]:
+            self._write_results(run_id, result_id, spec, (results or {}).get(spec["evaluator"], [True]))
+        return replay_id
+
+    def _write_results(self, run_id: str, result_id: str, spec: dict, written: list[bool | None]) -> None:
+        for number, passed in enumerate(written, 1):
+            evaluation_id = self._new_id("evaluation")
+            self.evaluations[evaluation_id] = {
+                "id": evaluation_id, "name": f"{spec['evaluator']}-{number}", "session_id": result_id,
+                "experiment_run_id": run_id, "evaluator_version_id": self._evaluator_version_id(spec),
+                "evaluator_params": spec.get("params") or {}, "passed": passed, "explanation": "checked",
+            }
 
     def _evaluator_version_id(self, spec: dict) -> str:
         evaluator = next(item for item in self.evaluators.values() if item["name"] == spec["evaluator"])

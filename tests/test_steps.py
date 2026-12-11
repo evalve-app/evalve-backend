@@ -315,10 +315,12 @@ class DriveAndRefreshTest(StepsTest):
         self.assertEqual(self.outcomes(loop_id), [["complete", None]])
         self.assertEqual(len(self.kitaru.runs), 2)
 
-    def test_a_refresh_of_a_run_that_is_not_finished_changes_nothing(self):
+    def test_a_refresh_of_a_run_that_is_not_finished_stores_only_its_provisional_results(self):
         loop_id = self.started()
         before = copy.deepcopy(self.stored(loop_id))
         self.assertEqual(self.status(loop_id, SESSION)["next"]["action"], "collect")
+        # The refresh reads the Provisional results of the open Run (ADR 0014). No session is scored yet.
+        before["experiments"][0]["runs"][0]["provisional"] = []
         self.assertEqual(self.stored(loop_id), before)
 
     def test_a_refresh_ends_a_loop_whose_last_result_makes_it_pass(self):

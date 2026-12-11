@@ -185,6 +185,18 @@ class RunSession(BaseModel):
     evaluations: dict[str, RunEvaluation] = Field(description="Each evaluator by its `name@version`.")
 
 
+class ProvisionalSession(BaseModel):
+    """The Provisional result of one session in the open Run (ADR 0014). It can change when the Run is
+    collected, and it decides nothing."""
+
+    session_id: str
+    result: SessionResult = Field(description=(
+        "By the rules of a collected Run: `pass` when each evaluation that counts is a pass, else `fail`. "
+        "`not_counted` when no evaluation counts."
+    ))
+    evaluations: dict[str, RunEvaluation] = Field(description="Each evaluator by its `name@version`.")
+
+
 class RunResult(BaseModel):
     run_id: str
     run_status: str
@@ -222,6 +234,12 @@ class RunSummary(BaseModel):
     submit_started_at: datetime
     collected_at: datetime | None
     result: RunResult | None
+    provisional: list[ProvisionalSession] | None = Field(description=(
+        "The Provisional results of the open Run, in cohort order: one entry for each session that the collect "
+        "of the Run would score with what Kitaru has now. They are not final and decide nothing. A status call "
+        "of the Loop owner reads them again; each other call gets the stored value. Null for a Run with a "
+        "result, for an open Run before the first read, and for each Run of an ended Loop."
+    ))
 
 
 class EvaluationEvidence(BaseModel):
