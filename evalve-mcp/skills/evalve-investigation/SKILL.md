@@ -130,6 +130,25 @@ the bounded validation guidance in the evaluator reference.
 
 Begin with read-only inspection.
 
+For a **New Agent** handoff with an Evalve dashboard origin, send an
+unauthenticated `GET <origin>/api/v1/info` and read the JSON `server_url`.
+Use the dashboard origin from the handoff, without the `/evalve` API
+prefix. A usable `server_url` is an absolute HTTP(S) URL without embedded
+credentials. If the request fails or the response has no usable server URL,
+report the failure and ask for the correct dashboard origin or for its Kitaru
+discovery endpoint to be restored. Do not guess a registration target.
+
+Use the discovered server for the existing agent and session lookup before
+considering registration. Before any agent registry write, run
+`kitaru status --output json --non-interactive` with the same CLI environment
+and server selection that the write will use. Verify that status reports
+`authentication: authenticated` and a `server_url` matching the discovered
+URL (ignore a trailing slash). If the CLI is missing, unauthenticated, or
+points elsewhere, explain the specific blocker and the smallest step to
+install it or select and authenticate to the discovered server. Stop before
+writing until that check passes. Keep the existing reuse and registration
+approval steps.
+
 1. Resolve a reachable project root. For a frontend starter or `template`
    handoff, inspect the opened checkout before relying on its directory name or
    origin URL. Route to the starter-template reference when the root contains
