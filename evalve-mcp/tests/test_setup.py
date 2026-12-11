@@ -80,6 +80,16 @@ class SetupTest(unittest.TestCase):
             self.assertIn("name: evalve-investigation", target.read_text())
         self.assertEqual(json.loads(self.file.read_text())["mcpServers"]["kitaru"], KITARU)
 
+    def test_a_skill_folder_that_fails_still_leaves_the_entry_and_the_other_folders(self):
+        (self.file.parent / ".github").write_text("a file where the folder should be")
+        error = self.setup_command()
+        self.assertIn("Wrote the `evalve` entry", error)
+        self.assertIn(".github", error)
+        self.assertEqual(json.loads(self.file.read_text()), {"mcpServers": {"evalve": entry(URL)}})
+        for directory in (".agents", ".claude"):
+            target = self.file.parent / directory / "skills/evalve-investigation/SKILL.md"
+            self.assertIn("name: evalve-investigation", target.read_text())
+
     def test_it_does_not_search_the_parent_directories(self):
         parent_file = self.file
         parent_file.write_text(json.dumps({"mcpServers": {"kitaru": KITARU}}))

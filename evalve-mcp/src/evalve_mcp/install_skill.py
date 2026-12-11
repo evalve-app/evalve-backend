@@ -1,6 +1,7 @@
 """Install the bundled investigation skill for a local coding agent."""
 
 import argparse
+import os
 from collections.abc import Iterator
 from importlib.resources import files
 from pathlib import Path
@@ -24,6 +25,10 @@ def _replace(target: Path, content: bytes) -> None:
         try:
             staged.write(content)
             staged.close()
+            # The staged file is owner-only; give it the mode a new file in this project would get.
+            mask = os.umask(0)
+            os.umask(mask)
+            temporary.chmod(0o666 & ~mask)
             temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
@@ -57,12 +62,23 @@ def install(project: Path, client: str) -> Path:
             _replace(folder / relative, data)
     target = folder / "SKILL.md"
     _replace(target, content[Path("SKILL.md")])
+    # Remove references that an earlier version installed and this bundle no longer has.
+    installed = folder / "references"
+    if installed.is_dir() and not installed.is_symlink():
+        for stale in installed.glob("*.md"):
+            if stale.is_file() and not stale.is_symlink() and Path("references", stale.name) not in content:
+                stale.unlink()
     return target
+
+
+def distinct_clients() -> list[str]:
+    """One client for each distinct project skill directory."""
+    return list({directory: name for name, directory in DIRECTORIES.items()}.values())
 
 
 def install_for_clients(project: Path, client: str | None = None) -> Iterator[Path]:
     """Install once per distinct project skill directory."""
-    clients = (client,) if client else {directory: name for name, directory in DIRECTORIES.items()}.values()
+    clients = (client,) if client else distinct_clients()
     for selected in clients:
         yield install(project, selected)
 

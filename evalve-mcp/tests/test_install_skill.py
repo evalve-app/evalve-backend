@@ -1,5 +1,7 @@
 """The skill installer updates one file in the selected coding-agent directory."""
 
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,6 +36,42 @@ class InstallSkillTest(unittest.TestCase):
                 self.assertEqual(installed_reference.read_text(), "updated reference")
                 self.assertEqual(install(root, "claude"), root / ".claude/skills/evalve-investigation/SKILL.md")
             self.assertEqual(mcp.read_text(), '{"mcpServers":{"kitaru":{},"evalve":{}}}')
+
+    def test_upgrade_removes_references_the_bundle_no_longer_has(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            bundle = root / "bundle"
+            source = bundle / "skills/evalve-investigation/SKILL.md"
+            (source.parent / "references").mkdir(parents=True)
+            source.write_text("bundled")
+            (source.parent / "references/evaluator-authoring.md").write_text("kept")
+            (source.parent / "references/kitaru-operations.md").write_text("old")
+            with patch("evalve_mcp.install_skill.files", return_value=bundle):
+                target = install(root, "codex")
+                installed = target.parent / "references"
+                (installed / "notes.txt").write_text("not a reference")
+                (source.parent / "references/kitaru-operations.md").unlink()
+                install(root, "codex")
+            self.assertEqual((installed / "evaluator-authoring.md").read_text(), "kept")
+            self.assertFalse((installed / "kitaru-operations.md").exists())
+            self.assertEqual((installed / "notes.txt").read_text(), "not a reference")
+
+    def test_installed_files_are_readable_like_any_new_file(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            bundle = root / "bundle"
+            source = bundle / "skills/evalve-investigation/SKILL.md"
+            (source.parent / "references").mkdir(parents=True)
+            source.write_text("bundled")
+            (source.parent / "references/evaluator-authoring.md").write_text("reference")
+            previous = os.umask(0o022)
+            try:
+                with patch("evalve_mcp.install_skill.files", return_value=bundle):
+                    target = install(root, "claude")
+            finally:
+                os.umask(previous)
+            for installed in (target, target.parent / "references/evaluator-authoring.md"):
+                self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o644)
 
     def test_install_refuses_a_skill_file_symlink(self):
         with tempfile.TemporaryDirectory() as scratch:
