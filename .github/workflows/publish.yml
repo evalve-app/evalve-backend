@@ -38,6 +38,8 @@ jobs:
         env:
           IMAGE: ghcr.io/${{ github.repository }}
           DIGEST: ${{ steps.push.outputs.digest }}
+        # tee: the job log gets the reference too. The steps in the README of evalve-deploy
+        # read it from the log with grep.
         run: |
           {
             if [ "$RELEASE" = true ]; then
@@ -48,7 +50,7 @@ jobs:
             fi
             echo
             echo "\`$IMAGE@$DIGEST\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       # evalve-ui generates its typed client from this file. The tests already fail when the
       # committed contract differs from the app, so the job attaches it as it is.
       - name: Attach the API contract to the release
