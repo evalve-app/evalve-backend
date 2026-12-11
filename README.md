@@ -309,7 +309,7 @@ Run these steps in the agent repository.
    uv add "evalve-mcp @ git+https://github.com/evalve-app/evalve-backend@v<version>#subdirectory=evalve-mcp"
    ```
 
-3. Write the Claude Code config.
+3. Configure Evalve MCP and install the investigation skill.
 
    ```bash
    uv run evalve-mcp setup --server https://<host>/evalve
@@ -328,13 +328,25 @@ Run these steps in the agent repository.
    }
    ```
 
-   The entry holds no key, so the file is safe to commit.
+   The entry holds no key, so the file is safe to commit. The same command installs the bundled skill for all supported clients as described below. Rerun setup after a package upgrade to refresh the skill.
 
 4. Set `KITARU_API_KEY` in the environment in which Claude Code starts. This is the same variable that Kitaru uses. The server sends the key to the backend as a Bearer token and never prints or logs it. The key is required for Loop tools and for builds that publish and register an image.
 
 5. Start Claude Code. The `evalve_*` tools show next to the Kitaru tools.
 
 The server URL must use HTTPS unless the host is localhost. When the server URL changes, run the setup command again with the new URL.
+
+### Install or update the investigation skill
+
+Setup installs the skill automatically. To install or refresh just the skill, run the standalone installer from your agent repository:
+
+```bash
+uv run evalve-install-skill
+```
+
+The command installs the bundled `evalve-investigation` skill in `.agents/skills` for Codex, Cursor, and Gemini CLI, `.claude/skills` for Claude Code, and `.github/skills` for GitHub Copilot. Use `--client codex`, `cursor`, `gemini`, `claude`, or `copilot` to write only the selected client's location. Rerun the same command after upgrading the package to refresh the skill. Reload the coding agent if it does not pick up the change.
+
+The bundled skill delegates the four dashboard handoffs, plus learning the review flow on one run, finding recurring failures, and resuming an investigation, to the installed `kitaru-investigation` skill. Run `kitaru setup` separately to install the Kitaru skill bundle and configure Kitaru MCP. Evalve adds dashboard discovery for New Agent and Judge usage reporting guidance for custom LLM evaluators. Where the Kitaru workflow would hand off to a replay experiment, the skill starts an Evalve Loop instead.
 
 ### Tools
 

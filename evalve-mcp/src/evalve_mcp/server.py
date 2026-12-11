@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 
 from evalve_mcp.agent_build import register_agent_build
 from evalve_mcp.backend import Backend, BackendError, checked_server_url
-from evalve_mcp.setup import SetupError, write_entry
+from evalve_mcp.setup import SetupError, setup_project
 
 ChangeType = Literal["system_prompt", "model"]
 LoopStatus = Literal["running", "completed", "failed", "cancelled"]
@@ -488,16 +488,21 @@ def build_server(backend: Backend) -> FastMCP:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        prog="evalve-mcp", description="Run the Evalve MCP server on stdio, or write its entry in .mcp.json.",
+        prog="evalve-mcp", description="Run Evalve MCP on stdio, or configure it and install the investigation skill.",
     )
-    parser.add_argument("command", nargs="?", choices=["setup"], help="Write the `evalve` entry in ./.mcp.json.")
+    parser.add_argument(
+        "command", nargs="?", choices=["setup"], help="Configure Evalve MCP and install the bundled investigation skill.",
+    )
     parser.add_argument("--server", required=True, help="The URL of the Evalve backend, for example https://<host>/evalve.")
     options = parser.parse_args(argv)
     try:
         server_url = checked_server_url(options.server)
         if options.command == "setup":
-            path = write_entry(server_url)
+            path, skills = setup_project(server_url)
             print(f"Wrote the `evalve` entry in {path}.")
+            for skill in skills:
+                print(f"Installed evalve-investigation at {skill}.")
+            print("Reload your coding agent if needed.")
             return
     except (ValueError, SetupError) as error:
         sys.exit(f"evalve-mcp: {error}")

@@ -1,4 +1,4 @@
-"""The setup command writes only the `evalve` entry in the `.mcp.json` of the current directory."""
+"""Project setup configures Evalve MCP and installs its bundled skill."""
 
 import contextlib
 import io
@@ -65,6 +65,30 @@ class SetupTest(unittest.TestCase):
                 self.file.write_text(content)
                 self.assertIn(".mcp.json", self.setup_command())
                 self.assertEqual(self.file.read_text(), content)
+                self.assertFalse((self.file.parent / ".agents").exists())
+
+    def test_setup_installs_and_upgrades_the_skill_for_all_supported_clients(self):
+        self.file.write_text(json.dumps({"mcpServers": {"kitaru": KITARU}}))
+        self.assertEqual(self.setup_command(), "")
+        for directory in (".agents", ".claude", ".github"):
+            target = self.file.parent / directory / "skills/evalve-investigation/SKILL.md"
+            self.assertIn("name: evalve-investigation", target.read_text())
+            target.write_text("older skill")
+        self.assertEqual(self.setup_command(), "")
+        for directory in (".agents", ".claude", ".github"):
+            target = self.file.parent / directory / "skills/evalve-investigation/SKILL.md"
+            self.assertIn("name: evalve-investigation", target.read_text())
+        self.assertEqual(json.loads(self.file.read_text())["mcpServers"]["kitaru"], KITARU)
+
+    def test_a_skill_folder_that_fails_still_leaves_the_entry_and_the_other_folders(self):
+        (self.file.parent / ".github").write_text("a file where the folder should be")
+        error = self.setup_command()
+        self.assertIn("Wrote the `evalve` entry", error)
+        self.assertIn(".github", error)
+        self.assertEqual(json.loads(self.file.read_text()), {"mcpServers": {"evalve": entry(URL)}})
+        for directory in (".agents", ".claude"):
+            target = self.file.parent / directory / "skills/evalve-investigation/SKILL.md"
+            self.assertIn("name: evalve-investigation", target.read_text())
 
     def test_it_does_not_search_the_parent_directories(self):
         parent_file = self.file
