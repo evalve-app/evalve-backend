@@ -771,6 +771,6 @@ To test a branch on a deployment with no release, run the **Publish image** work
 gh workflow run publish.yml --ref <branch>
 ```
 
-The workflow pushes the image with the tag `dev-<commit sha>` and makes no release. This is also true for a run on a `v*` tag: only the push of a `v*` tag makes a release. The image is public, like the image of a release.
+The workflow pushes the image with the tag `dev-<commit sha>` and makes no release. Only the push of a `v*` tag makes a release. Do not run the workflow on `v0.11.0` or on an older tag: such a run uses the `publish.yml` of the tag, which builds the release again and moves its tag. The image is public, like the image of a release.
 
 The summary of the run shows the pinned reference of the image, in the form `ghcr.io/evalve-app/evalve-backend@sha256:...`. `evalve up --backend-image` accepts this reference and does not accept the tag. To deploy the image and to return to the release, use `evalve up --backend-image`: see the section "Evalve backend" in the README of `evalve-deploy`. The full steps of a test are in the section "Test unreleased changes on the deployment" of that README.
