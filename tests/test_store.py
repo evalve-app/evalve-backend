@@ -737,6 +737,23 @@ class StoreContract:
         self.assertEqual(self.provisional(loop_id), [None])
         self.assertIsNone(self.store.get_run(OWNER, loop_id, 0, 1)["provisional"])
 
+    def test_a_read_gives_provisional_results_only_for_the_open_run(self):
+        loop_id = self.start()
+        self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
+        self.assertTrue(self.store.collect_run(OWNER, loop_id, 0, 1, PASSED, COLLECTED, needs_change=False))
+        self.assertTrue(self.store.add_run(OWNER, loop_id, 0, 2, PLAN))
+        # A backend from before migration 16 collects a Run and ends a Loop with no write to the column.
+        self.leave_provisional(loop_id)
+        self.assertEqual(self.provisional(loop_id), [None, PROVISIONAL])
+        self.assertEqual([loop["experiments"][0]["runs"][0]["provisional"] for loop in self.store.list_loops(OWNER)],
+                         [None])
+        self.assertIsNone(self.store.get_run(OWNER, loop_id, 0, 1)["provisional"])
+        self.assertEqual(self.store.get_run(OWNER, loop_id, 0, 2)["provisional"], PROVISIONAL)
+        self.assertTrue(self.store.transition(OWNER, loop_id, ("running",), "cancelled", "stopped_by_user"))
+        self.leave_provisional(loop_id)
+        self.assertEqual(self.provisional(loop_id), [None, None])
+        self.assertIsNone(self.store.get_run(OWNER, loop_id, 0, 2)["provisional"])
+
     def test_a_collect_erases_the_tokens_and_makes_the_workers_of_the_run_ready_to_delete(self):
         loop_id = self.start()
         self.assertTrue(self.store.record_run_id(OWNER, loop_id, 0, 1, "kitaru-run-1"))
@@ -776,6 +793,10 @@ class MemoryStoreTest(StoreContract, unittest.TestCase):
     def seed_assignments(self, *run):
         self.store.seed_assignments(*run)
 
+    def leave_provisional(self, loop_id):
+        """Put Provisional results on each Run of the Loop, with no check of the Run or of the Loop."""
+        self.store.leave_provisional(loop_id, PROVISIONAL)
+
 
 @unittest.skipUnless(os.environ.get("EVALVE_TEST_DB_HOST"), "set EVALVE_TEST_DB_HOST to test against PostgreSQL")
 class PostgresStoreTest(StoreContract, unittest.TestCase):
@@ -800,6 +821,11 @@ class PostgresStoreTest(StoreContract, unittest.TestCase):
 
     def connect(self):
         return psycopg.connect(**database.connection_options(self.settings, self.settings.db_name))
+
+    def leave_provisional(self, loop_id):
+        """Put Provisional results on each Run of the Loop, with no check of the Run or of the Loop."""
+        with self.connect() as connection:
+            connection.execute("UPDATE runs SET provisional = %s WHERE loop_id = %s", (Jsonb(PROVISIONAL), loop_id))
 
     def test_a_new_replay_format_rebuilds_chunks_without_another_control_run(self):
         loop_id = self.start()

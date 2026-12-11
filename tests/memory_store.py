@@ -12,7 +12,7 @@ from evalve_backend import loop_rules
 from evalve_backend.store import (
     CATALOG_ATTEMPT_PRUNE_BATCH, CATALOG_ATTEMPT_RETENTION,
     REPLAY_CHUNK_CHARACTERS, LIVE_TASK_STATES, LoopStart, RunPlan, RunWorker, StartResult, Store, PollResult, dump_store_json, run_is_open,
-    judge_calls_for_pricing, task_accepts,
+    judge_calls_for_pricing, open_run_provisional, task_accepts,
     validate_task_end, validate_transition,
 )
 
@@ -179,6 +179,7 @@ class MemoryStore(Store):
             for experiment in loop["experiments"]:
                 for run in experiment["runs"]:
                     del run["evidence"]
+                    run["provisional"] = open_run_provisional(run, loop["status"])
         return loop
 
     def list_loops(self, owner, *, status=None, agent_id=None, limit=50, before=None):
@@ -195,7 +196,10 @@ class MemoryStore(Store):
         loop = self._loops.get(loop_id) if owner is None else self._owned_loop(owner, loop_id)
         parent = self._find_experiment(loop, experiment)
         saved = self._find_run(parent, run)
-        return deepcopy(saved) | {"loop_id": loop_id, "experiment_number": experiment} if saved else None
+        if saved is None:
+            return None
+        return deepcopy(saved) | {"loop_id": loop_id, "experiment_number": experiment,
+                                  "provisional": open_run_provisional(saved, loop["status"])}
 
     def get_replay_chunk(self, key, offset):
         with self._replay_chunk_lock:
@@ -401,6 +405,12 @@ class MemoryStore(Store):
                 worker.update(worker_deleted_at=deleted_at, worker_token=None)
                 return True
         return False
+
+    def leave_provisional(self, loop_id, sessions):
+        """Put the value on each Run of the Loop, as a write that does not know the rule of the column."""
+        for experiment in self._loops[loop_id]["experiments"]:
+            for run in experiment["runs"]:
+                run["provisional"] = deepcopy(sessions)
 
     def seed_assignments(self, loop_id, experiment, run, deadline, workers):
         """Test setup only: a deadline and workers that `add_run_worker` does not permit, for example a worker with no token."""

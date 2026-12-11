@@ -175,8 +175,10 @@ target is out of reach. An incomplete Run gets a retry and is not one of the `n`
   not read the Provisional results of Loop …" with the kind of the error. A call of an account that is
   not the Loop owner reads nothing from Kitaru and gets the stored list, which can be old.
   `provisional` is `null` for an open Run before the first read, for a Run with a result, and for each
-  Run of an ended Loop. The reply of `GET /v1/loops/{loop_id}/experiments/{experiment}/runs/{run}` has
-  the same field.
+  Run of an ended Loop. Each read applies this rule, and not only the writes: a backend from before
+  migration 16 does not clear the column, so after a return to such a backend the database can hold a
+  value for a Run that is not open, and no read gives it. The reply of
+  `GET /v1/loops/{loop_id}/experiments/{experiment}/runs/{run}` has the same field.
 
 ### Confirmation before a pass
 

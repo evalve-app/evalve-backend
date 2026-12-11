@@ -122,6 +122,15 @@ def run_is_open(run: dict | None, now: datetime) -> bool:
             and run["deadline_at"] is not None and run["deadline_at"] > now)
 
 
+def open_run_provisional(run: dict, loop_status: str) -> list | None:
+    """The Provisional results that a read gives for a Run: the stored value of the open Run, else none.
+
+    `collect_run` and `transition` clear the column. A backend from before migration 16 does neither, so
+    after a return to such a backend the column can hold a value for a Run that is not open.
+    """
+    return run["provisional"] if run["result"] is None and loop_status == "running" else None
+
+
 class LoopLock(Protocol):
     def release(self) -> None: ...
 
@@ -631,7 +640,9 @@ class PostgresStore:
                    deadline_at, loop_task_start_attempt, interruption_reason
             FROM runs WHERE loop_id = ANY(%s) ORDER BY loop_id, experiment_number, number
         """, (ids,)):
-            experiments[run.pop("loop_id"), run.pop("experiment_number")]["runs"].append(run)
+            loop_id = run.pop("loop_id")
+            run["provisional"] = open_run_provisional(run, by_loop[loop_id]["status"])
+            experiments[loop_id, run.pop("experiment_number")]["runs"].append(run)
 
     def list_loops(self, owner: str | None, *, status: str | None = None, agent_id: str | None = None,
                    limit: int = 50, before: tuple[datetime, str] | None = None) -> list[dict]:
@@ -661,11 +672,14 @@ class PostgresStore:
     def get_run(self, owner: str | None, loop_id: str, experiment: int, run: int) -> dict | None:
         """Load a Run with its evidence, including before it has a Kitaru ID."""
         with self._connect() as connection:
-            return connection.execute("""
-                SELECT runs.* FROM runs JOIN loops ON loops.id = runs.loop_id
+            saved = connection.execute("""
+                SELECT runs.*, loops.status AS loop_status FROM runs JOIN loops ON loops.id = runs.loop_id
                 WHERE (%s::text IS NULL OR loops.owner_account_id = %s) AND runs.loop_id = %s
                   AND experiment_number = %s AND number = %s
             """, (owner, owner, loop_id, experiment, run)).fetchone()
+        if saved is not None:
+            saved["provisional"] = open_run_provisional(saved, saved.pop("loop_status"))
+        return saved
 
     def get_replay_chunk(self, key: ReplayKey, offset: int) -> dict | None:
         # Later Control Runs can change which evaluations count in previously collected evidence.
