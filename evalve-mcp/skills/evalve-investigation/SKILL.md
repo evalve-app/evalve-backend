@@ -1,6 +1,6 @@
 ---
 name: evalve-investigation
-description: Route Evalve's New Agent, New Investigation, New Cohort, and New Evaluator handoffs to the installed kitaru-investigation skill.
+description: Route Evalve's New Agent, New Investigation, New Cohort, and New Evaluator handoffs, and requests to learn the review flow on one run, find recurring failures, or resume an investigation, to the installed kitaru-investigation skill.
 ---
 
 # Evalve investigation handoffs
@@ -22,6 +22,24 @@ skill bundle with `kitaru setup` and reload their coding agent.
   check and registration approval. If the workflow leads to custom LLM
   evaluator code, apply the [Evalve Judge usage requirements](references/evaluator-authoring.md).
   Apply the same requirements if any other handoff reaches custom LLM evaluator authoring.
+- **Learn the review flow** passes the selected agent ID and asks the user to
+  choose one representative complete session. Keep it a single-run walkthrough:
+  make no recurrence, cohort, or evaluator claim from it.
+- **Find recurring failures** passes the selected agent ID and any time,
+  version, or failure focus. Start with a small varied batch of sessions,
+  present the result as discovery rather than prevalence, and keep the approval
+  step before creating the investigation.
+- **Resume an investigation** passes the selected agent ID and the exact
+  investigation ID when known. Reopen that investigation and continue from
+  what reviewers already saved instead of creating a new one.
+
+## Test a change with an Evalve Loop
+
+When the Kitaru workflow reaches its handoff to `kitaru-replay-experiment`,
+start an Evalve Loop instead. Carry the exact cohort version ID, the selected
+evaluators, and the accepted behavior as the hypothesis. Follow the
+`evalve_loop_baseline_preview` and `evalve_loop_start` tool guidance for the
+direct path. Do not run a Kitaru replay experiment for that change.
 
 ## Discover Kitaru for New Agent
 
