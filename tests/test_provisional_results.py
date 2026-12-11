@@ -142,7 +142,7 @@ class ProvisionalResultsTest(StepsTest):
         run = self.newest_run(loop_id)
         self.assertEqual((run["result"], run["provisional"]), (None, None))
 
-    def test_a_read_by_a_different_account_returns_the_stored_provisional_results_and_makes_no_kitaru_call(self):
+    def test_a_read_by_a_different_account_makes_no_call_to_kitaru_apart_from_the_identity_check(self):
         loop_id = self.started()
         self.add_replay(0)
         self.assertEqual(self.provisional(loop_id), [FIRST])
