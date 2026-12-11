@@ -33,6 +33,31 @@ skill bundle with `kitaru setup` and reload their coding agent.
   investigation ID when known. Reopen that investigation and continue from
   what reviewers already saved instead of creating a new one.
 
+## User-facing wording
+
+Use Evalve as the product name in user-facing workflow messages. For a
+chat-only brief, say “This summary stays in this chat.” For investigation
+approval, say “Create this investigation in Evalve? This will save the worklist
+on the server for review.” Use “on the server” in that approval sentence.
+Preserve the delegated skill's approval steps and explain the remote write
+before asking.
+
+Name Kitaru when the user needs to act on its setup, commands, or errors, or
+when they explicitly ask where records are stored.
+
+## Preview the review in Evalve
+
+For a new or existing investigation, override the delegated frontend review
+destination and link wording. Use the Evalve dashboard origin supplied in the
+handoff, the investigation record's exact agent ID, and its exact investigation
+ID. If the handoff identifies an agent, verify that it matches the record.
+Return one link labeled **Preview review in Evalve** to
+`<origin>/agents/<agent ID>/investigations/<investigation ID>/review`.
+
+Keep the delegated approval, pause, and re-read of saved answers and verdicts.
+If the dashboard origin or either ID is unavailable, ask for the missing
+information before building the link.
+
 ## Test a change with an Evalve Loop
 
 When the Kitaru workflow reaches its handoff to `kitaru-replay-experiment`,
