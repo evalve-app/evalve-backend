@@ -13,6 +13,13 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      # A release is the push of a v* tag. A manual run is never a release, also on a v* tag:
+      # a second build has a different digest, so it must not move the tag of a release.
+      RELEASE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+      # A release keeps the name of its tag. Any other run, such as one on a story branch
+      # with "/" in its name, gets dev-<commit sha>, because a Docker tag cannot hold a "/".
+      IMAGE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('dev-{0}', github.sha) }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/login-action@v3
@@ -26,15 +33,28 @@ jobs:
           context: .
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+          tags: ghcr.io/${{ github.repository }}:${{ env.IMAGE_TAG }}
       - name: Show the pinned reference
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        # tee: the job log gets the reference too. The steps in the README of evalve-deploy
+        # read it from the log with grep.
         run: |
-          echo "Pin this in evalve-deploy:" >> "$GITHUB_STEP_SUMMARY"
-          echo '`ghcr.io/${{ github.repository }}@${{ steps.push.outputs.digest }}`' >> "$GITHUB_STEP_SUMMARY"
+          {
+            if [ "$RELEASE" = true ]; then
+              echo "Release image, tag \`$IMAGE_TAG\`. Pin this in evalve-deploy:"
+            else
+              echo "Branch image, tag \`$IMAGE_TAG\`. This is not a release: do not pin it in evalve-deploy."
+              echo "To test it, give this to \`evalve up --backend-image\`:"
+            fi
+            echo
+            echo "\`$IMAGE@$DIGEST\`"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       # evalve-ui generates its typed client from this file. The tests already fail when the
       # committed contract differs from the app, so the job attaches it as it is.
       - name: Attach the API contract to the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
